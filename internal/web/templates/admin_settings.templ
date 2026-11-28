@@ -1,0 +1,128 @@
+package templates
+
+// SettingsIndexView lists the areas of the settings pages.
+type SettingsIndexView struct {
+	Areas []string
+}
+
+// SettingsFieldView is one setting as the form shows it. Value is never set
+// for a credential: the page shows only whether one is in effect.
+type SettingsFieldView struct {
+	Key  string
+	Kind string
+	// Value is the effective value, or what the admin submitted when the
+	// form is shown again after a refusal.
+	Value     string
+	FromFile  bool
+	FromStore bool
+	Secret    bool
+	SecretSet bool
+	// Clear keeps the "use the default" or "clear" box ticked after a refusal.
+	Clear bool
+	// Options, when set, makes a text field a choice among fixed values.
+	Options []string
+	// Error is the translated refusal naming this field.
+	Error string
+}
+
+// SettingsAreaView is the data of one settings page.
+type SettingsAreaView struct {
+	Area   string
+	Fields []SettingsFieldView
+	Saved  bool
+	// Error is a translated refusal that names no field on this page.
+	Error string
+}
+
+templ AdminSettingsIndex(v SettingsIndexView, email string) {
+	@AdminLayout(t(ctx, "adminSettings.title"), email, "settings") {
+		<div class="admin-scroll">
+			@adminPageHead(t(ctx, "adminSettings.title"), t(ctx, "adminSettings.subtitle"))
+			<div class="card">
+				<div class="card-body flush">
+					<table class="admin-table data-table" aria-label={ t(ctx, "adminSettings.title") }>
+						<tbody>
+							for _, a := range v.Areas {
+								<tr data-settings-area={ a }>
+									<th scope="row"><a href={ templ.SafeURL("/admin/settings/" + a) }>{ t(ctx, "adminSettings.area."+a+".title") }</a></th>
+									<td>{ t(ctx, "adminSettings.area."+a+".help") }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</div>
+	}
+}
+
+templ AdminSettingsArea(v SettingsAreaView, email string) {
+	@AdminLayout(t(ctx, "adminSettings.area."+v.Area+".title"), email, "settings") {
+		<div class="admin-scroll">
+			<div class="admin-toolbar">
+				<a href="/admin/settings" class="btn-outline">&#8592; { t(ctx, "adminSettings.back") }</a>
+			</div>
+			@adminPageHead(t(ctx, "adminSettings.area."+v.Area+".title"), t(ctx, "adminSettings.area."+v.Area+".help"))
+			if v.Saved {
+				@FlashMessage(t(ctx, "adminSettings.saved"), "success")
+			}
+			if v.Error != "" {
+				@FlashMessage(v.Error, "error")
+			}
+			<div class="form-card">
+				<form method="post" action={ templ.SafeURL("/admin/settings/" + v.Area) } autocomplete="off">
+					<input type="hidden" name="_csrf" value={ csrfToken(ctx) }/>
+					for _, f := range v.Fields {
+						<div class="form-group" data-settings-field={ f.Key }>
+							<label for={ "set_" + f.Key } class="form-label">{ t(ctx, "adminSettings.field."+v.Area+"."+f.Key) }</label>
+							switch {
+								case f.Secret:
+									<input type="password" name={ f.Key } id={ "set_" + f.Key } class="form-input" autocomplete="new-password" maxlength="256" disabled?={ f.FromFile } aria-invalid?={ f.Error != "" }/>
+									if f.SecretSet {
+										<span class="meta" data-secret-state="set">{ t(ctx, "adminSettings.secretSet") }</span>
+									} else {
+										<span class="meta" data-secret-state="unset">{ t(ctx, "adminSettings.secretNotSet") }</span>
+									}
+									<span class="meta">{ t(ctx, "adminSettings.secretKeep") }</span>
+								case f.Kind == "bool":
+									<select name={ f.Key } id={ "set_" + f.Key } class="form-select" disabled?={ f.FromFile } aria-invalid?={ f.Error != "" }>
+										<option value="true" selected?={ f.Value == "true" }>{ t(ctx, "adminSettings.on") }</option>
+										<option value="false" selected?={ f.Value != "true" }>{ t(ctx, "adminSettings.off") }</option>
+									</select>
+								case f.Kind == "zones":
+									<textarea name={ f.Key } id={ "set_" + f.Key } rows="6" class="form-input" disabled?={ f.FromFile } aria-invalid?={ f.Error != "" }>{ f.Value }</textarea>
+									<span class="meta">{ t(ctx, "adminSettings.zonesHelp") }</span>
+								case len(f.Options) > 0:
+									<select name={ f.Key } id={ "set_" + f.Key } class="form-select" disabled?={ f.FromFile } aria-invalid?={ f.Error != "" }>
+										for _, o := range f.Options {
+											<option value={ o } selected?={ f.Value == o }>{ t(ctx, "adminSettings.option."+f.Key+"."+o) }</option>
+										}
+									</select>
+								default:
+									<input type="text" name={ f.Key } id={ "set_" + f.Key } value={ f.Value } class="form-input" autocomplete="off" maxlength="4096" disabled?={ f.FromFile } aria-invalid?={ f.Error != "" }/>
+							}
+							if f.FromFile {
+								<span class="meta" data-set-in-file="true">{ t(ctx, "adminSettings.setInFile") }</span>
+							} else if f.Secret && f.SecretSet {
+								<label class="admin-inline-label">
+									<input type="checkbox" name={ "clear_" + f.Key } value="1" checked?={ f.Clear } class="u-width-auto"/>
+									{ t(ctx, "adminSettings.clearSecret") }
+								</label>
+							} else if !f.Secret && f.FromStore {
+								<label class="admin-inline-label">
+									<input type="checkbox" name={ "clear_" + f.Key } value="1" checked?={ f.Clear } class="u-width-auto"/>
+									{ t(ctx, "adminSettings.useDefault") }
+								</label>
+							}
+							if f.Error != "" {
+								<span class="form-error" role="alert">{ f.Error }</span>
+							}
+						</div>
+					}
+					<p class="meta">{ t(ctx, "adminSettings.savedNote") }</p>
+					<button type="submit" class="btn-primary">{ t(ctx, "adminSettings.save") }</button>
+				</form>
+			</div>
+		</div>
+	}
+}

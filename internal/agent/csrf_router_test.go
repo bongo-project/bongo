@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/store"
 )
 
 // csrfBodyText is the text RequireCSRF writes on a refusal. Asserting it, and
@@ -201,6 +202,10 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"admin user features", "/admin/users/missing/features", func(string) url.Values {
 			return url.Values{"messages_per_minute": {"5"}}
 		}},
+	}
+	// Every settings area page: an empty form changes nothing once accepted.
+	for _, area := range store.SettingsAreas {
+		calls = append(calls, call{"admin settings " + area, "/admin/settings/" + area, func(string) url.Values { return url.Values{} }})
 	}
 
 	post := func(c call, tag, hdr, field string) (int, string, string) {
