@@ -31,6 +31,7 @@ import (
 
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/cluster"
+	"github.com/bongo-project/bongo/internal/config"
 	"github.com/bongo-project/bongo/internal/i18n"
 	internalmail "github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/queue"
@@ -62,6 +63,9 @@ type AdminHandler struct {
 	search       *store.SearchManager
 	domainAdmin  *store.DomainAdminStore
 	appPasswords *auth.AppPasswords // nil on a node without the service
+	// serviceCfg and servicePending feed the service overview (SetServiceOverview).
+	serviceCfg     *config.Config
+	servicePending PendingRestartReader
 	// authorizedDomainsFn resolves a user's admin scope (owned and granted
 	// domains). Set by SetDomainAdminStore; replaceable in tests.
 	authorizedDomainsFn func(userID string, isGlobalAdmin bool) ([]string, error)

@@ -17,7 +17,7 @@ type testClock struct{ t time.Time }
 
 func (c *testClock) now() time.Time { return c.t }
 
-var glSettings = greylist.Settings{Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}
+var glSettings = greylist.Settings{Enabled: true, Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}
 
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 

@@ -867,7 +867,7 @@ func TestBuildPipelineStages_SharedThresholdHolder(t *testing.T) {
 	}
 	var builtin *pipelineantispam.BuiltinProcessor
 	for _, s := range stages {
-		if b, ok := s.(*pipelineantispam.BuiltinProcessor); ok {
+		if b, ok := stageProcessor(s).(*pipelineantispam.BuiltinProcessor); ok {
 			builtin = b
 		}
 	}
@@ -931,7 +931,7 @@ func TestBuildPipelineStages_InjectsSenderAuthorizer(t *testing.T) {
 		}
 		stages, _ := a.buildPipelineStages(nil)
 		for _, s := range stages {
-			if b, ok := s.(*pipelineantispam.BuiltinProcessor); ok {
+			if b, ok := stageProcessor(s).(*pipelineantispam.BuiltinProcessor); ok {
 				return b
 			}
 		}
@@ -1027,4 +1027,12 @@ func TestReload_LogComponentsClearAndReject(t *testing.T) {
 	if f.logsDebug("imap") {
 		t.Error("removing the component did not return it to the global level")
 	}
+}
+
+// stageProcessor unwraps a swappable stage to the processor now behind it.
+func stageProcessor(s pipeline.Processor) pipeline.Processor {
+	if sw, ok := s.(*swapProcessor); ok {
+		return sw.Current()
+	}
+	return s
 }

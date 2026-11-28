@@ -26,7 +26,7 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-var testSettings = Settings{Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}
+var testSettings = Settings{Enabled: true, Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}
 
 func newTestTable(max int) (*Table, *fakeClock) {
 	c := &fakeClock{t: time.Unix(1_800_000_000, 0)}

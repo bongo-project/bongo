@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package bongo.v1;
+
+option go_package = "github.com/bongo-project/bongo/proto/bongo/v1;bongov1";
+
+// Web-editable settings, one message per area, stored at
+// /system/settings/{area}. Every scalar is `optional` so "not set" (fall back
+// to the configuration file or the default) is never read as a zero value.
+// Written only by the settings store through a plain PUT.
+
+// AntispamBuiltinSettings is /system/settings/antispam_builtin.
+message AntispamBuiltinSettings {
+  optional bool enabled = 1;
+  optional double threshold = 2;
+  optional double high_threshold = 3;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}
+
+// RspamdSettings is /system/settings/rspamd. The password is plaintext here
+// (replicated and in backups, like DKIM keys) and is never logged or shown.
+message RspamdSettings {
+  optional bool enabled = 1;
+  optional string url = 2;
+  optional string timeout = 3;
+  optional string password = 4;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}
+
+// SpamAssassinSettings is /system/settings/spamassassin.
+message SpamAssassinSettings {
+  optional bool enabled = 1;
+  optional string host = 2;
+  optional int32 port = 3;
+  optional string timeout = 4;
+  optional double threshold = 5;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}
+
+// ClamAVSettings is /system/settings/clamav.
+message ClamAVSettings {
+  optional bool enabled = 1;
+  optional string socket = 2;
+  optional string on_failure = 3;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}
+
+// DNSBLZoneSetting is one blocklist zone and its weight.
+message DNSBLZoneSetting {
+  string name = 1;
+  double weight = 2;
+}
+
+// DNSBLSettings is /system/settings/dnsbl. has_zones tells an explicitly empty
+// zone list from "not set".
+message DNSBLSettings {
+  optional bool enabled = 1;
+  optional string timeout = 2;
+  optional string cache_ttl = 3;
+  bool has_zones = 4;
+  repeated DNSBLZoneSetting zones = 5;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}
+
+// GreylistingSettings is /system/settings/greylisting.
+message GreylistingSettings {
+  optional bool enabled = 1;
+  optional string delay = 2;
+  optional string retry_window = 3;
+  optional string pass_lifetime = 4;
+  int64 updated_at = 14;
+  string updated_by = 15;
+}

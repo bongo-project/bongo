@@ -61,6 +61,7 @@ import (
 	"github.com/bongo-project/bongo/internal/queue"
 	"github.com/bongo-project/bongo/internal/rules"
 	"github.com/bongo-project/bongo/internal/security"
+	"github.com/bongo-project/bongo/internal/settings"
 	bongosmtp "github.com/bongo-project/bongo/internal/smtp"
 	"github.com/bongo-project/bongo/internal/srs"
 	"github.com/bongo-project/bongo/internal/store"
@@ -118,6 +119,16 @@ type Agent struct {
 	clamavProcs  []*pipelineantivirus.ClamAVProcessor
 	// reloader is set by EnableReload; nil means reload is not configured.
 	reloader *Reloader
+
+	// fileKeys are the keys the configuration file set explicitly (see
+	// SetFileKeys); the web-editable settings never override them.
+	fileKeys     config.FileKeys
+	settingsOnce sync.Once
+	settingsApp  *settingsApplier
+	// SettingsStore holds the web-editable settings; nil on roles with no
+	// local store. Settings is the read and save API the admin pages use.
+	SettingsStore *store.SettingsStore
+	Settings      *settings.Service
 
 	Store        *store.PebbleStore
 	Blobs        *store.BlobStore
@@ -315,6 +326,7 @@ type Agent struct {
 	previewCancel          context.CancelFunc
 	headerBackfillCancel   context.CancelFunc
 	greylistCancel         context.CancelFunc
+	settingsCancel         context.CancelFunc
 	addrVerifyCancel       context.CancelFunc
 	shareInviteCancel      context.CancelFunc
 
@@ -647,6 +659,7 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 		a.DomainQuota = store.NewDomainQuotaStore(pebbleStore, a)
 		a.AttachmentPolicy = store.NewAttachmentPolicyStore(pebbleStore, a)
 		a.JournalStore = store.NewJournalStore(pebbleStore, a)
+		a.SettingsStore = store.NewSettingsStore(pebbleStore, a)
 		a.Disclaimers = store.NewDisclaimerStore(pebbleStore, a)
 
 		// Remote-account fetch records (accounts, worker state, seen set).
@@ -663,8 +676,14 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 func (a *Agent) buildPipelineStages(resolver *store.RecipientResolver) ([]pipeline.Processor, *pipelinedeliver.DeliverProcessor) {
 	var stages []pipeline.Processor
 
+	applier := a.settingsApplierOnce()
 	for _, stageCfg := range a.Config.Pipeline.Stages {
-		if !stageCfg.Enabled {
+		// With the stage list left at its defaults the antivirus stage is
+		// always present, passing mail through while scanning is off, so the
+		// web settings can switch ClamAV on without a restart. A file that
+		// configures stages keeps exactly the stages it lists.
+		avAlways := stageCfg.Name == "antivirus" && !applier.fileSetsStages()
+		if !stageCfg.Enabled && !avAlways {
 			continue
 		}
 		switch stageCfg.Name {
@@ -680,8 +699,12 @@ func (a *Agent) buildPipelineStages(resolver *store.RecipientResolver) ([]pipeli
 			} else {
 				a.logger.Warn("antispam: no address store; DMARC bypass for authenticated submissions is unconditional")
 			}
-			antispamProc := buildAntispamProcessor(a.Config, stageCfg.Backend, scorer, bayesFilter, resolver, a.logger, a.spamThresholdHolder(), extra...)
-			stages = append(stages, antispamProc)
+			backend := stageCfg.Backend
+			holder := a.spamThresholdHolder()
+			build := func(eff *config.Config, choice antispamChoice) pipeline.Processor {
+				return buildAntispamProcessorWith(eff, backend, choice, scorer, bayesFilter, resolver, a.logger, holder, extra...)
+			}
+			stages = append(stages, a.settingsApplierOnce().registerAntispam(build))
 		case "rules":
 			if a.Rules != nil {
 				rulesProc := pipelinerules.NewRulesProcessor(a.Rules, a.logger)
@@ -699,10 +722,7 @@ func (a *Agent) buildPipelineStages(resolver *store.RecipientResolver) ([]pipeli
 			// message (runner.go, processMessage) — a message quarantined
 			// by antispam is never virus-scanned. Do not reorder stages
 			// to "fix" this; see buildAntivirusProcessor's doc comment.
-			if antivirusProc := buildAntivirusProcessor(a.Config, stageCfg.Backend, a.logger); antivirusProc != nil {
-				a.registerClamAV(antivirusProc)
-				stages = append(stages, antivirusProc)
-			}
+			stages = append(stages, applier.registerAntivirus())
 		}
 	}
 
@@ -1153,6 +1173,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// from the configured proxies.
 	a.installProxyTrust()
 
+	// The settings service exists before any route is built, so a handler
+	// that captures a.Settings never captures nil.
+	a.settingsApplierOnce()
+
 	// Set up HTTP routes.
 	r := chi.NewRouter()
 	// Refuses uploads with 507 while the disk is nearly full, before the body
@@ -1521,6 +1545,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		adminH.SetGlobalSendLimits(a.Config.SMTP.Limits.OutboundMessagesPerMinute,
 			a.Config.SMTP.Limits.OutboundRecipientsPerHour, a.Config.SMTP.Limits.MaxRecipients)
 		adminH.SetACMEStatus(a.acmeStatusReader())
+		adminH.SetServiceOverview(a.Config, a)
 
 		r.Get("/admin", adminH.Dashboard)
 		r.Get("/admin/users", adminH.ListUsers)
@@ -1589,6 +1614,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Post("/admin/queue/{id}/drop", adminH.DropMessage)
 		r.Post("/admin/queue/flush", adminH.FlushQueue)
 		r.Get("/admin/cluster", adminH.ClusterOverview)
+		r.Get("/admin/services", adminH.ServicesOverview)
 		r.Get("/admin/logs", adminH.LogViewer)
 		r.Get("/admin/logs/stream", adminH.LogStream)
 		r.Get("/admin/version", handlers.NewVersionHandler(updateStatus).ServeHTTP)
@@ -2270,6 +2296,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		// Build pipeline processors from PipelineConfig stage list.
 		var stages []pipeline.Processor
 		stages, deliverProc = a.buildPipelineStages(sharedResolver)
+		// Live apply of the web-editable settings: the FSM hook and the poll.
+		a.startSettings(ctx)
 		// iMIP replies are applied to the organiser's events by the calendar
 		// handler, which the router built above. The nil guard keeps a nil
 		// *CalendarHandler out of the interface.
@@ -2329,6 +2357,8 @@ func (a *Agent) Run(ctx context.Context) error {
 
 		// Create inbound delivery pipeline (stores blob + enqueues to spool).
 		smtpPipeline = bongosmtp.NewDeliveryPipeline(a.Blobs, spool, a.logger)
+	} else {
+		a.startSettings(ctx)
 	}
 
 	// Start SMTP server.
@@ -5381,6 +5411,9 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 	}
 	if a.greylistCancel != nil {
 		a.greylistCancel()
+	}
+	if a.settingsCancel != nil {
+		a.settingsCancel()
 	}
 	if a.addrVerifyCancel != nil {
 		a.addrVerifyCancel()

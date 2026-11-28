@@ -26,7 +26,7 @@ func newGlEnv(t *testing.T, enabled bool) *glEnv {
 	b, _, _ := testBackend("alice@hosted.example", "postmaster@hosted.example", "abuse@hosted.example")
 	b.SetHostedDomain(func(d string) bool { return d == "hosted.example" })
 	clock := &glClock{t: time.Unix(1_800_000_000, 0)}
-	table := greylist.New(greylist.Settings{Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}, 0, clock.now)
+	table := greylist.New(greylist.Settings{Enabled: true, Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}, 0, clock.now)
 	if enabled {
 		b.SetGreylister(table)
 	}

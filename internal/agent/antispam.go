@@ -47,12 +47,48 @@ func buildAntispamProcessor(
 	thresholds *pipeline.SpamThresholdHolder,
 	extra ...pipelineantispam.Option,
 ) pipeline.Processor {
+	return buildAntispamProcessorWith(cfg, backend, antispamChoice{}, scorer, bayesFilter, resolver, logger, thresholds, extra...)
+}
+
+// antispamChoice carries what the web-editable settings add to the stage
+// builder. The zero value is the behaviour of a configuration file alone.
+type antispamChoice struct {
+	// heuristicOff stops the built-in heuristic score being counted
+	// (antispam.builtin.enabled false). DMARC, DNSBL, Bayes and the Trusted
+	// rule still run.
+	heuristicOff bool
+	// rspamdStored and saStored say the scanner's enabled flag came from the
+	// stored settings. Such a scanner runs even when stage.backend names the
+	// builtin: switching it on in the web admin is the operator's choice, and
+	// the stage backend in the file predates it. A scanner whose flag the
+	// file set runs only when stage.backend names it, as before.
+	rspamdStored bool
+	saStored     bool
+}
+
+// buildAntispamProcessorWith is buildAntispamProcessor with the choices the
+// settings applier adds. Externals are composed with the builtin; both may be
+// present, and the composite uses the first that is available.
+func buildAntispamProcessorWith(
+	cfg *config.Config,
+	backend string,
+	choice antispamChoice,
+	scorer *antispam.Scorer,
+	bayesFilter *antispam.BayesFilter,
+	resolver pipelineantispam.RecipientResolver,
+	logger *slog.Logger,
+	thresholds *pipeline.SpamThresholdHolder,
+	extra ...pipelineantispam.Option,
+) pipeline.Processor {
 	builtinCfg := cfg.Antispam.Builtin
 	antispamOpts := []pipelineantispam.Option{
 		pipelineantispam.WithBayes(bayesFilter),
 		pipelineantispam.WithThreshold(builtinCfg.SpamThreshold()),
 		pipelineantispam.WithHighThreshold(builtinCfg.SpamHighThreshold()),
 		pipelineantispam.WithLogger(logger),
+	}
+	if choice.heuristicOff {
+		antispamOpts = append(antispamOpts, pipelineantispam.WithHeuristicScoring(false))
 	}
 	// The shared holder, when given, supersedes the fixed values above.
 	if thresholds != nil {
@@ -72,36 +108,7 @@ func buildAntispamProcessor(
 	builtin.SetResolver(resolver)
 
 	switch backend {
-	case "", "builtin":
-		return builtin
-
-	case "rspamd":
-		if !cfg.Antispam.Rspamd.Enabled {
-			logger.Warn("pipeline: antispam stage backend is \"rspamd\" but antispam.rspamd.enabled is false; using the builtin scorer only (enabled=false wins). Clear the stage backend or set enabled=true.")
-			return builtin
-		}
-		rspamdURL := cfg.Antispam.Rspamd.RspamdURL()
-		rspamdProc := pipelineantispam.NewRspamdProcessor(
-			pipelineantispam.WithRspamdURL(rspamdURL),
-			pipelineantispam.WithRspamdLogger(logger),
-		)
-		return pipelineantispam.NewCompositeProcessorFor(builtin, logger, rspamdProc)
-
-	case "spamassassin":
-		sa := cfg.Antispam.SpamAssassin
-		if !sa.SAEnabled() {
-			logger.Warn("pipeline: antispam stage backend is \"spamassassin\" but antispam.spamassassin.enabled is false; using the builtin scorer only (enabled=false wins). Clear the stage backend or set enabled=true.")
-			return builtin
-		}
-		saProc := pipelineantispam.NewSpamAssassinProcessor(
-			pipelineantispam.WithSAHost(sa.SAHost()),
-			pipelineantispam.WithSAPort(sa.SAPort()),
-			pipelineantispam.WithSATimeout(sa.SATimeout()),
-			pipelineantispam.WithSAThreshold(float32(sa.SAThreshold())),
-			pipelineantispam.WithSALogger(logger),
-		)
-		return pipelineantispam.NewCompositeProcessorFor(builtin, logger, saProc)
-
+	case "", "builtin", "rspamd", "spamassassin":
 	default:
 		// Config validation (knownBackends) should have already rejected an
 		// unknown backend, but keep this fallback as defence in depth in case
@@ -110,6 +117,50 @@ func buildAntispamProcessor(
 		logger.Warn("pipeline: unknown antispam backend, falling back to builtin", "backend", backend)
 		return builtin
 	}
+
+	var rspamdProc *pipelineantispam.RspamdProcessor
+	switch {
+	case cfg.Antispam.Rspamd.Enabled && (backend == "rspamd" || choice.rspamdStored):
+		rc := cfg.Antispam.Rspamd
+		ropts := []pipelineantispam.RspamdOption{
+			pipelineantispam.WithRspamdURL(rc.RspamdURL()),
+			pipelineantispam.WithRspamdTimeout(rc.RspamdTimeout()),
+			pipelineantispam.WithRspamdLogger(logger),
+		}
+		if rc.Password != "" {
+			ropts = append(ropts, pipelineantispam.WithRspamdHeaders(map[string]string{"Password": rc.Password}))
+		}
+		rspamdProc = pipelineantispam.NewRspamdProcessor(ropts...)
+	case backend == "rspamd":
+		logger.Warn("pipeline: antispam stage backend is \"rspamd\" but antispam.rspamd.enabled is false; using the builtin scorer only (enabled=false wins). Clear the stage backend or set enabled=true.")
+	}
+
+	var saProc *pipelineantispam.SpamAssassinProcessor
+	sa := cfg.Antispam.SpamAssassin
+	switch {
+	case sa.SAEnabled() && (backend == "spamassassin" || choice.saStored):
+		saProc = pipelineantispam.NewSpamAssassinProcessor(
+			pipelineantispam.WithSAHost(sa.SAHost()),
+			pipelineantispam.WithSAPort(sa.SAPort()),
+			pipelineantispam.WithSATimeout(sa.SATimeout()),
+			pipelineantispam.WithSAThreshold(float32(sa.SAThreshold())),
+			pipelineantispam.WithSALogger(logger),
+		)
+	case backend == "spamassassin":
+		logger.Warn("pipeline: antispam stage backend is \"spamassassin\" but antispam.spamassassin.enabled is false; using the builtin scorer only (enabled=false wins). Clear the stage backend or set enabled=true.")
+	}
+
+	switch {
+	case rspamdProc != nil && saProc != nil:
+		return pipelineantispam.NewCompositeProcessorFor(builtin, logger, rspamdProc, saProc)
+	case rspamdProc != nil:
+		return pipelineantispam.NewCompositeProcessorFor(builtin, logger, rspamdProc)
+	case saProc != nil:
+		return pipelineantispam.NewCompositeProcessorFor(builtin, logger, saProc)
+	}
+	// No externals: the bare builtin, not a composite with zero externals,
+	// which would copy every message into a buffer for nothing.
+	return builtin
 }
 
 // dnsblOption builds the pipelineantispam.WithDNSBL option from cfg, or returns
@@ -192,6 +243,11 @@ func (a *Agent) buildAgentAntispamProcessor() pipeline.Processor {
 		opts = append(opts, opt)
 	}
 	opts = append(opts, pipelineantispam.WithSenderAuthorizer(denyAllAuthorizer{}))
+	// An agent has no settings store, so only the file can switch the
+	// heuristic off; a file that does not set the key leaves it on.
+	if a.fileKeys.Has("antispam.builtin.enabled") && !builtin.Enabled {
+		opts = append(opts, pipelineantispam.WithHeuristicScoring(false))
+	}
 	return pipelineantispam.NewBuiltinProcessor(antispam.NewScorer(), opts...)
 }
 

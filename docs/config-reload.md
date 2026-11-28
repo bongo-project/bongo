@@ -141,6 +141,22 @@ cluster, edit the file and send the signal on every node. Cluster settings
 (`cluster.*`), ports, TLS files and `server.name` all need a restart, so a
 reload cannot change how nodes connect to each other.
 
+## Seeing what needs a restart
+
+Global admins can open **Services** (`/admin/services`) to see every protocol
+listener (SMTP, submission, IMAP, POP3, web, CalDAV, CardDAV) with its address,
+port, TLS mode and certificate source. The Restart needed column says yes when
+the configuration file differs from the running server in a key that listener
+reads only at startup. The check re-reads the file when the page opens, with
+flags and environment overrides applied, and does not apply anything, so it
+stays yes after a reload until the server restarts. The page also lists the
+names (never the values) of every pending restart setting, including ones that
+belong to no listener. The page is read-only: listeners are enabled and
+disabled in the configuration file.
+
+The Remote agents section states that this release has no agent registry, so
+remote agents cannot connect and none are listed.
+
 ## Design
 
 The classification of every key and the reasoning behind the reload flow are

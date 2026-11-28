@@ -405,15 +405,30 @@ func (g SMTPGreylisting) validate() error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case delay <= 0 || delay > time.Hour:
+	switch GreylistTimingProblem(delay, window, life) {
+	case "delay":
 		return fmt.Errorf("smtp.greylisting.delay: %s is out of range (valid: above 0 up to 1h)", g.Delay)
-	case window <= delay || window > 7*24*time.Hour:
+	case "retry_window":
 		return fmt.Errorf("smtp.greylisting.retry_window: %s is out of range (valid: above delay up to 168h)", g.RetryWindow)
-	case life < window || life > 365*24*time.Hour:
+	case "pass_lifetime":
 		return fmt.Errorf("smtp.greylisting.pass_lifetime: %s is out of range (valid: at least retry_window up to 8760h)", g.PassLifetime)
 	}
 	return nil
+}
+
+// GreylistTimingProblem names the greylisting timing ("delay", "retry_window"
+// or "pass_lifetime") that is out of range, or returns "" when all three are
+// valid. It is the one rule shared by the config file and the web settings.
+func GreylistTimingProblem(delay, window, life time.Duration) string {
+	switch {
+	case delay <= 0 || delay > time.Hour:
+		return "delay"
+	case window <= delay || window > 7*24*time.Hour:
+		return "retry_window"
+	case life < window || life > 365*24*time.Hour:
+		return "pass_lifetime"
+	}
+	return ""
 }
 
 // ParseTrustedNetworks parses TrustedNetworks into net.IPNet values once, so
@@ -915,6 +930,40 @@ func (b AntispamBuiltin) SpamHighThreshold() float32 {
 type RspamdConfig struct {
 	Enabled bool   `hcl:"enabled,optional" mapstructure:"enabled"`
 	URL     string `hcl:"url,optional" mapstructure:"url"`
+	// Timeout is a duration string (e.g. "30s"), parsed by RspamdTimeout().
+	Timeout string `hcl:"timeout,optional" mapstructure:"timeout"`
+	// Password is sent as rspamd's Password header. A secret: never written to a log.
+	Password string `hcl:"password,optional" mapstructure:"password"`
+}
+
+// defaultRspamdTimeout mirrors the unexported default in
+// internal/pipeline/antispam/rspamd.go (30s); keep the two in step by hand.
+const defaultRspamdTimeout = 30 * time.Second
+
+// RspamdTimeout parses Timeout, defaulting to 30s when unset or unparseable.
+func (r RspamdConfig) RspamdTimeout() time.Duration {
+	if r.Timeout == "" {
+		return defaultRspamdTimeout
+	}
+	d, err := time.ParseDuration(r.Timeout)
+	if err != nil || d <= 0 {
+		return defaultRspamdTimeout
+	}
+	return d
+}
+
+// validate checks the rspamd block. It never echoes the password.
+func (r RspamdConfig) validate() error {
+	if r.Timeout != "" {
+		d, err := time.ParseDuration(r.Timeout)
+		if err != nil || d < 100*time.Millisecond || d > 5*time.Minute {
+			return fmt.Errorf("antispam.rspamd.timeout: %q is not a duration between 100ms and 5m", r.Timeout)
+		}
+	}
+	if len(r.Password) > 256 || strings.ContainsFunc(r.Password, func(c rune) bool { return c < ' ' || c == 0x7f }) {
+		return fmt.Errorf("antispam.rspamd.password: must be at most 256 characters with no control characters")
+	}
+	return nil
 }
 
 // defaultRspamdURL is rspamd's stock normal-worker HTTP endpoint.
@@ -1218,6 +1267,10 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("%s: requires server.trusted_proxies to list the proxy's address; without it every client would appear to connect from the proxy (set it to the proxy's IP or network)", l.key)
 			}
 		}
+	}
+
+	if err := c.Antispam.Rspamd.validate(); err != nil {
+		return err
 	}
 
 	if !clamAVKnownFailurePolicies[c.Antivirus.ClamAV.OnFailure] {
@@ -1770,24 +1823,44 @@ func LoadFromFile(path string) (*Config, error) {
 // as read. The stamp comes from the open handle, so it describes the bytes
 // parsed even if the path is replaced a moment later.
 func LoadFile(path string) (*Config, FileStamp, error) {
+	cfg, stamp, _, err := LoadFileWithKeys(path)
+	return cfg, stamp, err
+}
+
+// MaxConfigFileBytes bounds the configuration file read. A real file is a few
+// kilobytes; the bound keeps a wrong path (a device, a huge log) from being
+// read into memory whole.
+const MaxConfigFileBytes = 1 << 20
+
+// LoadFileWithKeys is LoadFile that also returns the keys the file set
+// explicitly (see FileKeys), taken from the same read as the config.
+func LoadFileWithKeys(path string) (*Config, FileStamp, FileKeys, error) {
 	cfg := Defaults()
 	f, err := os.Open(path) // #nosec G304 -- operator-supplied config path
 	if err != nil {
-		return nil, FileStamp{}, fmt.Errorf("parsing config file: %w", err)
+		return nil, FileStamp{}, nil, fmt.Errorf("parsing config file: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, FileStamp{}, fmt.Errorf("parsing config file: %w", err)
+		return nil, FileStamp{}, nil, fmt.Errorf("parsing config file: %w", err)
 	}
-	src, err := io.ReadAll(f)
+	src, err := io.ReadAll(io.LimitReader(f, MaxConfigFileBytes+1))
 	if err != nil {
-		return nil, FileStamp{}, fmt.Errorf("parsing config file: %w", err)
+		return nil, FileStamp{}, nil, fmt.Errorf("parsing config file: %w", err)
+	}
+	if len(src) > MaxConfigFileBytes {
+		// The contents are never echoed: the file can hold secrets.
+		return nil, FileStamp{}, nil, fmt.Errorf("parsing config file: %s is larger than %d bytes", path, MaxConfigFileBytes)
 	}
 	if err := hclsimple.Decode(path, src, nil, cfg); err != nil {
-		return nil, FileStamp{}, fmt.Errorf("parsing config file: %w", err)
+		return nil, FileStamp{}, nil, fmt.Errorf("parsing config file: %w", err)
 	}
-	return cfg, FileStamp{ModTime: info.ModTime(), Size: info.Size()}, nil
+	keys, err := ParseFileKeys(path, src)
+	if err != nil {
+		return nil, FileStamp{}, nil, err
+	}
+	return cfg, FileStamp{ModTime: info.ModTime(), Size: info.Size()}, keys, nil
 }
 
 // Load returns a fully-merged config using the precedence: CLI flags > env vars > file > defaults.
@@ -1841,6 +1914,13 @@ func ApplyOverrides(v *viper.Viper, cfg *Config) {
 // LoadWithDiscovery runs config file discovery, loads the file if found, applies viper overrides,
 // and returns the config together with the resolved config file path (empty string means defaults only).
 func LoadWithDiscovery(v *viper.Viper) (*Config, string, FileStamp, error) {
+	cfg, file, stamp, _, err := LoadWithDiscoveryKeys(v)
+	return cfg, file, stamp, err
+}
+
+// LoadWithDiscoveryKeys is LoadWithDiscovery that also returns the keys the
+// config file set explicitly (empty when no file is in use).
+func LoadWithDiscoveryKeys(v *viper.Viper) (*Config, string, FileStamp, FileKeys, error) {
 	cfg := Defaults()
 
 	// Run discovery: explicit flag > BONGO_CONFIG env > ./bongo.hcl > /etc/bongo/bongo.hcl
@@ -1851,22 +1931,23 @@ func LoadWithDiscovery(v *viper.Viper) (*Config, string, FileStamp, error) {
 		var err error
 		configFile, err = DiscoverConfigFile(flagPath)
 		if err != nil {
-			return nil, "", FileStamp{}, fmt.Errorf("discovering config file: %w", err)
+			return nil, "", FileStamp{}, nil, fmt.Errorf("discovering config file: %w", err)
 		}
 	}
 
 	var stamp FileStamp
+	keys := FileKeys{}
 	if configFile != "" {
-		fileCfg, st, err := LoadFile(configFile)
+		fileCfg, st, fk, err := LoadFileWithKeys(configFile)
 		if err != nil {
-			return nil, "", FileStamp{}, err
+			return nil, "", FileStamp{}, nil, err
 		}
-		cfg, stamp = fileCfg, st
+		cfg, stamp, keys = fileCfg, st, fk
 	}
 
 	ApplyOverrides(v, cfg)
 
-	return cfg, configFile, stamp, nil
+	return cfg, configFile, stamp, keys, nil
 }
 
 // effectiveAdvertise returns the address raft and gossip tell peers to use:
