@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package bongo.v1;
+
+option go_package = "github.com/bongo-project/bongo/proto/bongo/v1;bongov1";
+
+// DomainDisclaimer is one domain's outbound disclaimer, stored at
+// /system/domain/{domain}/disclaimer. A missing key means no disclaimer.
+message DomainDisclaimer {
+  bool enabled = 1;
+  // text is the plain-text disclaimer, normalised to LF line ends.
+  string text = 2;
+  // html is the HTML disclaimer, stored only in its sanitised form.
+  string html = 3;
+  // all_recipients is false by default, which means the disclaimer goes only
+  // on copies for external recipients. It is inverted so the zero value is
+  // the safe default.
+  bool all_recipients = 4;
+  int64 updated_at = 5;
+  string updated_by = 6;
+}

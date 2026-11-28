@@ -26,6 +26,9 @@ import (
 // satisfies it. notReached names the recipients the message did not reach.
 type inviteSender interface {
 	DeliverGenerated(userID, sessionEmail, from string, rcpts []string, raw []byte) (notReached []string, err error)
+	// DeliverNotice is DeliverGenerated without the journal copy, for
+	// server-originated notices (reminders, share invitations).
+	DeliverNotice(userID, sessionEmail, from string, rcpts []string, raw []byte) (notReached []string, err error)
 }
 
 // SetInviteSender wires the delivery of iMIP invitations, updates and

@@ -62,9 +62,9 @@ type ShareInviter struct {
 	pending atomic.Int64
 }
 
-// NewShareInviter creates an inviter. sender is the compose handler's
-// DeliverGenerated; prefs supplies the recipient's stored locale and may be
-// nil (English).
+// NewShareInviter creates an inviter. sender is the compose handler; the
+// invitation goes through DeliverNotice, which keeps no journal copy. prefs
+// supplies the recipient's stored locale and may be nil (English).
 func NewShareInviter(sender inviteSender, prefs localeSource, logger *slog.Logger) *ShareInviter {
 	if logger == nil {
 		logger = slog.Default()
@@ -145,7 +145,7 @@ func (s *ShareInviter) send(j shareInviteJob) {
 		s.logger.Warn("calendar-share: invitation not sent: building message failed", "owner", j.ownerID, "grantee", j.granteeID, "error", err)
 		return
 	}
-	notReached, err := s.sender.DeliverGenerated(j.ownerID, j.ownerEmail, j.ownerEmail, []string{j.recipient}, raw)
+	notReached, err := s.sender.DeliverNotice(j.ownerID, j.ownerEmail, j.ownerEmail, []string{j.recipient}, raw)
 	if err != nil || len(notReached) > 0 {
 		s.logger.Warn("calendar-share: invitation not delivered", "owner", j.ownerID, "grantee", j.granteeID, "error", err)
 	}

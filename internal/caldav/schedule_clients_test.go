@@ -37,6 +37,10 @@ type recordingSender struct {
 	sent []mailedITIP
 }
 
+func (r *recordingSender) DeliverNotice(u, s, from string, rcpts []string, raw []byte) ([]string, error) {
+	return r.DeliverGenerated(u, s, from, rcpts, raw)
+}
+
 func (r *recordingSender) DeliverGenerated(_, _, from string, rcpts []string, raw []byte) ([]string, error) {
 	entity, err := message.Read(bytes.NewReader(raw))
 	if err != nil {

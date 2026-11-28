@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 
 	"github.com/bongo-project/bongo/internal/attpolicy"
 	"github.com/bongo-project/bongo/internal/i18n"
@@ -107,40 +106,7 @@ func (h *AdminAttachmentsHandler) Save(w http.ResponseWriter, r *http.Request) {
 // a global administrator gets 404 for a missing domain and 400 for an alias
 // domain, whose target's policy applies.
 func (h *AdminAttachmentsHandler) scoped(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "domain")))
-	scope := middleware.AdminScopeFromContext(r.Context())
-	forbidden := func() (string, bool) {
-		http.Error(w, "Forbidden", http.StatusForbidden)
-		return "", false
-	}
-	if domain == "" || strings.Contains(domain, "/") || !scope.HasDomain(domain) {
-		return forbidden()
-	}
-	hosted, err := store.DomainHosted(h.pebble, domain)
-	if err != nil {
-		h.logger.Error("admin: reading domain failed", "domain", domain, "error", err)
-		h.fail(w, r, http.StatusInternalServerError, "admin.attachments.errFailed")
-		return "", false
-	}
-	if !hosted {
-		if !scope.Global {
-			return forbidden()
-		}
-		http.Error(w, "domain not found", http.StatusNotFound)
-		return "", false
-	}
-	target, isAlias, err := store.DomainAliasOf(h.pebble, domain)
-	if err != nil {
-		h.logger.Error("admin: reading alias domain failed", "domain", domain, "error", err)
-		h.fail(w, r, http.StatusInternalServerError, "admin.attachments.errFailed")
-		return "", false
-	}
-	if isAlias {
-		msg := i18n.T(middleware.LocaleFromContext(r.Context()), "admin.attachments.aliasDomain")
-		http.Error(w, msg+" "+target, http.StatusBadRequest)
-		return "", false
-	}
-	return domain, true
+	return scopedAdminDomain(w, r, h.pebble, h.logger, "admin.attachments.errFailed", "admin.attachments.aliasDomain")
 }
 
 func (h *AdminAttachmentsHandler) formFor(domain string, pol *bongov1.AttachmentPolicy) templates.AttachmentPolicyForm {

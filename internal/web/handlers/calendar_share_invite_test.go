@@ -20,11 +20,13 @@ import (
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
-// sentMail is one DeliverGenerated call.
+// sentMail is one DeliverGenerated or DeliverNotice call.
 type sentMail struct {
 	userID, sessionEmail, from string
 	rcpts                      []string
 	raw                        []byte
+	// notice is true for DeliverNotice, which skips the journal copy.
+	notice bool
 }
 
 type fakeSender struct {
@@ -34,10 +36,18 @@ type fakeSender struct {
 	miss []string
 }
 
+func (f *fakeSender) DeliverNotice(userID, sessionEmail, from string, rcpts []string, raw []byte) ([]string, error) {
+	return f.record(sentMail{userID, sessionEmail, from, rcpts, raw, true})
+}
+
 func (f *fakeSender) DeliverGenerated(userID, sessionEmail, from string, rcpts []string, raw []byte) ([]string, error) {
+	return f.record(sentMail{userID, sessionEmail, from, rcpts, raw, false})
+}
+
+func (f *fakeSender) record(m sentMail) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sent = append(f.sent, sentMail{userID, sessionEmail, from, rcpts, raw})
+	f.sent = append(f.sent, m)
 	return f.miss, f.fail
 }
 
@@ -558,6 +568,11 @@ func TestSendPublicLink(t *testing.T) {
 	if m.from != "alice@d.test" || m.rcpts[0] != "friend@ext.test" {
 		t.Errorf("delivery = %+v", m)
 	}
+	// The owner sends it from their own address to an address they typed, so
+	// it is mail the user sends and takes the journaled path.
+	if m.notice {
+		t.Error("public link sent through DeliverNotice, which skips the journal copy")
+	}
 	if !strings.Contains(string(m.raw), "https://mail.d.test/pub/calendar/alice/"+e.calID+"/") {
 		t.Errorf("message lacks the feed link on the configured host: %s", m.raw)
 	}
@@ -664,4 +679,30 @@ func TestSendPublicLinkReportsToUser(t *testing.T) {
 	if rr.Header().Get("HX-Refresh") != "" {
 		t.Error("success refreshed the page, which would wipe the confirmation")
 	}
+}
+
+// Reminders and share invitations are server-generated notices: they go
+// through DeliverNotice and are never journaled.
+func TestRemindersAndShareInvitesAreNotJournaled(t *testing.T) {
+	t.Run("reminder", func(t *testing.T) {
+		f := &fakeSender{}
+		m := NewReminderMailer(f, nil, nil)
+		if err := m.SendReminder("u1", "me@example.com", &bongov1.Event{Title: "x"}, time.Date(2030, 5, 6, 9, 0, 0, 0, time.UTC), nil); err != nil {
+			t.Fatal(err)
+		}
+		if f.count() != 1 || !f.sent[0].notice {
+			t.Errorf("reminder deliveries = %+v, want one notice", f.sent)
+		}
+	})
+	t.Run("share invitation", func(t *testing.T) {
+		f := &fakeSender{}
+		s := NewShareInviter(f, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		s.send(shareInviteJob{
+			ownerID: "alice", ownerEmail: "alice@d.test", granteeID: "bob", recipient: "bob@d.test",
+			resourceName: "Work", host: "mail.d.test",
+		})
+		if f.count() != 1 || !f.sent[0].notice {
+			t.Errorf("invitation deliveries = %+v, want one notice", f.sent)
+		}
+	})
 }

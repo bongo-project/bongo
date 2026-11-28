@@ -48,6 +48,7 @@ type AdminHandler struct {
 	metadata     *store.MetadataManager
 	applier      store.RaftApplier
 	queueStore   *queue.QueueStore
+	journals     *store.JournalStore // nil = journal accounts are not protected from deletion
 	gossip       GossipLister
 	raftState    RaftStateGetter
 	logger       *slog.Logger
@@ -114,6 +115,10 @@ func NewAdminHandler(
 		startTime: time.Now(),
 	}
 }
+
+// SetJournalStore lets user deletion refuse an account that is a domain's
+// journal account.
+func (h *AdminHandler) SetJournalStore(js *store.JournalStore) { h.journals = js }
 
 // SetQueueStore sets the queue store for queue management.
 func (h *AdminHandler) SetQueueStore(qs *queue.QueueStore) {
@@ -725,6 +730,22 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	profile, ok := h.requireUserAccess(w, scope, userID)
 	if !ok {
 		return
+	}
+
+	// A journal account cannot be deleted while a domain's setting names it:
+	// the domain's mail would be deferred until the setting changed. The 451
+	// fail-closed behaviour remains the backstop for a race with this check.
+	if h.journals != nil {
+		domains, err := h.journals.DomainsJournaledTo(userID)
+		if err != nil {
+			h.logger.Error("admin: checking journal accounts failed", "user_id", userID, "error", err)
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.journal.errFailed"), http.StatusInternalServerError)
+			return
+		}
+		if len(domains) > 0 {
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.journal.errAccountInUse"), http.StatusConflict)
+			return
+		}
 	}
 
 	if profile.IsAdmin {

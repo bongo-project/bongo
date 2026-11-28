@@ -19,9 +19,9 @@ type ReminderMailer struct {
 	logger *slog.Logger
 }
 
-// NewReminderMailer creates a mailer. sender is the compose handler's
-// DeliverGenerated; prefs supplies the owner's stored locale and may be nil
-// (English).
+// NewReminderMailer creates a mailer. sender is the compose handler; the
+// reminder goes through DeliverNotice, which keeps no journal copy. prefs
+// supplies the owner's stored locale and may be nil (English).
 func NewReminderMailer(sender inviteSender, prefs localeSource, logger *slog.Logger) *ReminderMailer {
 	if logger == nil {
 		logger = slog.Default()
@@ -64,7 +64,7 @@ func (m *ReminderMailer) SendReminder(userID, to string, ev *bongov1.Event, star
 	if err != nil {
 		return fmt.Errorf("building reminder: %w", err)
 	}
-	notReached, err := m.sender.DeliverGenerated(userID, to, to, []string{to}, raw)
+	notReached, err := m.sender.DeliverNotice(userID, to, to, []string{to}, raw)
 	if err != nil {
 		return fmt.Errorf("delivering reminder: %w", err)
 	}

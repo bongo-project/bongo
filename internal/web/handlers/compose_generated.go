@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	netmail "net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +87,19 @@ func outboundMessage(id, userID, from string, rcpts []string, blobHash, messageI
 // logging and is nil when notReached is empty. Duplicate recipients are
 // delivered once.
 func (h *ComposeHandler) DeliverGenerated(userID, sessionEmail, from string, rcpts []string, raw []byte) (notReached []string, err error) {
+	return h.deliverGenerated(userID, sessionEmail, from, rcpts, raw, true)
+}
+
+// DeliverNotice delivers a server-originated notice (a reminder or a share
+// invitation) exactly as DeliverGenerated does but without the journal copy:
+// these are not mail the user sends, and a journal failure must not drop a
+// reminder that is already marked as sent. A public calendar link is mail the
+// user sends and goes through DeliverGenerated.
+func (h *ComposeHandler) DeliverNotice(userID, sessionEmail, from string, rcpts []string, raw []byte) (notReached []string, err error) {
+	return h.deliverGenerated(userID, sessionEmail, from, rcpts, raw, false)
+}
+
+func (h *ComposeHandler) deliverGenerated(userID, sessionEmail, from string, rcpts []string, raw []byte, journaled bool) (notReached []string, err error) {
 	seen := make(map[string]bool, len(rcpts))
 	uniq := make([]string, 0, len(rcpts))
 	for _, r := range rcpts {
@@ -189,6 +204,18 @@ func (h *ComposeHandler) DeliverGenerated(userID, sessionEmail, from string, rcp
 	if perr != nil {
 		fail(fmt.Errorf("storing message: %w", perr), append(spoolable, queueable...)...)
 		return notReached, err
+	}
+	// Journal copy before anything is enqueued; on failure nothing is sent and
+	// every recipient is reported as not reached. Notices skip it.
+	if journaled {
+		if jerr := h.journalMessage(context.Background(), journalSend{
+			userID: userID, from: from, raw: raw, rawHash: hash,
+			local: append(slices.Clone(spoolable), memberAddrs(members)...), external: queueable, groups: groupAddrs(groups),
+		}); jerr != nil {
+			h.logger.Error("web: journaling failed, generated message not sent", "user", userID, "error", jerr)
+			fail(fmt.Errorf("temporary failure: %w", jerr), append(append(slices.Clone(spoolable), memberAddrs(members)...), queueable...)...)
+			return notReached, err
+		}
 	}
 	for _, rcpt := range spoolable {
 		env := localEnvelope(uuid.NewString(), userID, from, rcpt, hash)

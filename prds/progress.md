@@ -2075,3 +2075,10 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - PATTERN: [proto] Check the real highest field number in the .proto before trusting a PRD's field numbers.
 - PATTERN: [security] Parsers of untrusted MIME need a linear-time test for every loop over remaining input, not just a size cap.
 - PATTERN: [testing] A concurrency guard needs a hook that forces the overlap; a loop that hopes for it passes without the lock.
+
+## 2026-11-28 — Phase 45 batch 2: 45.2 disclaimer, 45.4 journal copy
+- 45.2: security REJECT for quadratic header folding (again; same bug class as 45.3). Fixed with a growth-ratio test; later residuals: header-only entities corrupted, `name=` attachments rewritten, stale meta charset, unbalanced saved HTML.
+- 45.4: journaling moved to acceptance, recorded in the PRD. Review REJECT: notices journaled, resolver errors failed open, another domain's group leaked into a report.
+- Merge bug caught by hand: compose journaled the pre-disclaimer bytes when the message was stored split. Tests in smtp and handlers now pin that the journal copy is the disclaimed message.
+- PATTERN: [merge] When two parallel stories hook the same path in a fixed order, write the cross-story test at merge time; neither worker can.
+- PATTERN: [security] Every hand-written MIME header parser so far shipped with quadratic unfolding; ask for the growth-ratio test in the brief.

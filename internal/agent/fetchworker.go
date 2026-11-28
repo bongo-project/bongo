@@ -23,6 +23,7 @@ import (
 	"github.com/bongo-project/bongo/internal/fetch"
 	"github.com/bongo-project/bongo/internal/fetch/credcrypt"
 	"github.com/bongo-project/bongo/internal/fetch/pop3"
+	"github.com/bongo-project/bongo/internal/journal"
 	"github.com/bongo-project/bongo/internal/netx"
 	bongosmtp "github.com/bongo-project/bongo/internal/smtp"
 	"github.com/bongo-project/bongo/internal/store"
@@ -163,9 +164,16 @@ type fetchDeliverer interface {
 	EnqueueLocal(from string, recipients []string, blobHash string, meta *bongosmtp.InboundMeta) error
 }
 
+// fetchJournaler copies a fetched message to its domain's journal address;
+// *journal.Journaler. nil journals nothing.
+type fetchJournaler interface {
+	Journal(ctx context.Context, m journal.Message) error
+}
+
 type fetchWorker struct {
-	users   func() ([]string, error)
-	profile func(userID string) (email string, ok bool) // ok is false for a missing, disabled or non-person account
+	journaler fetchJournaler
+	users     func() ([]string, error)
+	profile   func(userID string) (email string, ok bool) // ok is false for a missing, disabled or non-person account
 
 	store      *store.FetchStore
 	keyring    *credcrypt.Keyring
@@ -787,6 +795,13 @@ loop:
 			}
 			continue
 		}
+		// Journal before the message is accepted. A failure leaves no seen
+		// record, so the next run fetches the message again.
+		if err := w.journalFetched(ctx, email, blobHash); err != nil {
+			out.err = fmt.Errorf("enqueuing fetched message: %w", err)
+			stopped = true
+			break loop
+		}
 		if err := w.deliver.EnqueueLocal("", []string{email}, blobHash, &bongosmtp.InboundMeta{FetchAccount: acct.Guid}); err != nil {
 			out.err = fmt.Errorf("enqueuing fetched message: %w", err)
 			stopped = true
@@ -1000,6 +1015,15 @@ func (w *fetchWorker) sweep(ctx context.Context) {
 	}
 }
 
+// journalFetched journals a collected message as received by its user: no
+// authenticated sender, the fetching user as the only recipient.
+func (w *fetchWorker) journalFetched(ctx context.Context, email, blobHash string) error {
+	if w.journaler == nil {
+		return nil
+	}
+	return w.journaler.Journal(ctx, journal.Message{Local: []string{email}, BlobHash: blobHash})
+}
+
 // newFetchWorker builds the production worker.
 func (a *Agent) newFetchWorker(deliver fetchDeliverer) *fetchWorker {
 	hostname := strings.TrimSpace(a.Config.SMTP.Hostname)
@@ -1012,6 +1036,7 @@ func (a *Agent) newFetchWorker(deliver fetchDeliverer) *fetchWorker {
 		hostname = "localhost"
 	}
 	return &fetchWorker{
+		journaler:  a.fetchJournaler(),
 		users:      func() ([]string, error) { return a.Metadata.System.ListUserIDs() },
 		profile:    fetchProfileLookup(a.Store),
 		store:      a.Fetch,

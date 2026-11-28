@@ -165,6 +165,12 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"attachment policy", "/admin/domains/missing.example/attachments", func(string) url.Values {
 			return url.Values{"action": {"strip"}, "extensions": {"exe"}}
 		}},
+		{"journal setting", "/admin/domains/missing.example/journal", func(string) url.Values {
+			return url.Values{"mode": {"off"}}
+		}},
+		{"disclaimer", "/admin/domains/missing.example/disclaimer", func(string) url.Values {
+			return url.Values{"enabled": {"1"}, "text": {"Confidential"}}
+		}},
 		{"domain alias", "/admin/domains", func(n string) url.Values {
 			return url.Values{"domain": {n + ".example"}, "alias_of": {"localhost"}}
 		}},

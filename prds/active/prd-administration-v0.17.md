@@ -300,21 +300,21 @@ time. DKIM signing happens in the queue worker
 enqueue sites (web compose, SMTP submission) is signed.
 
 **Acceptance Criteria:**
-- [ ] Per-domain plain-text and HTML disclaimer, edited by global and domain
+- [x] Per-domain plain-text and HTML disclaimer, edited by global and domain
       admins, with an "external recipients only" option (default on).
-- [ ] Applied to mail from the domain's users at the enqueue sites: appended
+- [x] Applied to mail from the domain's users at the enqueue sites: appended
       to `text/plain` parts and inserted before `</body>` in `text/html`
       parts (both alternatives of `multipart/alternative`); a message with
       no text part gets a `text/plain` part.
-- [ ] `multipart/signed`, `application/pkcs7-mime` and
+- [x] `multipart/signed`, `application/pkcs7-mime` and
       `multipart/encrypted` messages are left untouched (a disclaimer would
       break the signature), and a metric counts them.
-- [ ] Applied once: a message already carrying `X-Bongo-Disclaimer` for the
+- [x] Applied once: a message already carrying `X-Bongo-Disclaimer` for the
       domain is not changed again.
-- [ ] Attachment-split storage applies after the disclaimer, so the stored
+- [x] Attachment-split storage applies after the disclaimer, so the stored
       and sent bytes agree; DKIM verifies on the received copy (an
       integration test).
-- [ ] The HTML disclaimer is sanitised with the existing HTML policy on
+- [x] The HTML disclaimer is sanitised with the existing HTML policy on
       save.
 
 ### US-008: Attachment policy
@@ -340,21 +340,21 @@ enqueue sites (web compose, SMTP submission) is signed.
 **Source:** audit #40. **Size:** M.
 
 **Acceptance Criteria:**
-- [ ] A per-domain journal address (a local account or an external
+- [x] A per-domain journal address (a local account or an external
       address), set by global admins only.
-- [ ] Every message received by or sent from the domain's users is copied
+- [x] Every message received by or sent from the domain's users is copied
       to it once: inbound in the deliver stage, outbound at the enqueue
       sites. A message both sent and received within the domain is
       journaled once.
-- [ ] The copy is a journal report: a short `text/plain` part listing the
+- [x] The copy is a journal report: a short `text/plain` part listing the
       envelope sender and every envelope recipient, including Bcc, and the
       original as `message/rfc822`. Local journal copies share the original
       blob for the attached message where possible.
-- [ ] Mail to or from the journal account itself is not journaled.
-- [ ] A journal copy that cannot be written fails the delivery with a
+- [x] Mail to or from the journal account itself is not journaled.
+- [x] A journal copy that cannot be written fails the delivery with a
       temporary error (compliance requires completeness); this is stated in
       the admin page.
-- [ ] Users cannot see or disable journaling; the admin guide says that
+- [x] Users cannot see or disable journaling; the admin guide says that
       enabling it may need notice to users under local law.
 
 **Implementation note (2026-11-28):** journaling runs at acceptance (SMTP
