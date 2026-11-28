@@ -255,7 +255,7 @@ Imported 2026-11-26 from [prd-administration-v0.17.md](active/prd-administration
 | ID | Task | Source | Status | Notes |
 |----|------|--------|--------|-------|
 | 46.1 | US-010 (part 1): web-editable settings store and live apply | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size L, split in two rows. Needs: 44.3. `/system/settings/{area}` protobufs via Raft, applied live on every node; the config loader records which keys the HCL file set, and those stay authoritative; credentials write-only; each change logged with admin id, key, old and new values (credentials excepted) |
-| 46.2 | US-010 (part 2): admin pages for scorer, rspamd, SpamAssassin, ClamAV, DNSBL and greylisting | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | TODO | Size L. Needs: 46.1. `/admin/settings/`, global admins only, HCL-set keys read-only with a note, validation errors name the field; test changes a threshold and classifies one message either side |
+| 46.2 | US-010 (part 2): admin pages for scorer, rspamd, SpamAssassin, ClamAV, DNSBL and greylisting | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size L. Needs: 46.1. `/admin/settings/`, global admins only, HCL-set keys read-only with a note, validation errors name the field; test changes a threshold and classifies one message either side |
 | 46.3 | US-011: Service overview | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size S. Needs: none. Read-only `/admin/services`: each listener with state, address, port, TLS mode and pending-restart flag; connected agents for the agent role |
 
 ## Phase 47: Translation v0.17.0 (PRD Phase G)

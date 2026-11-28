@@ -5,7 +5,8 @@ without editing the configuration file. They are kept in the cluster's own
 storage, replicated to every node and applied on each node as soon as it hears
 of the change (a node also re-reads them once a minute, which covers a node
 that was restored from a snapshot). The admin pages that edit them are
-described separately; this page explains the rules they follow.
+described under [Using the admin pages](#using-the-admin-pages); the rules they
+follow are below.
 
 ## Precedence
 
@@ -149,3 +150,28 @@ Nodes with the `edge` or `agent` role keep no replicated storage and always
 use the file values; the server logs this once at start. That includes
 `antispam.builtin.enabled`: an `agent` node's antispam processor follows the
 file's value, and a file without the key leaves the heuristic on.
+
+## Using the admin pages
+
+Global administrators find the pages under **Admin, Anti-spam settings**
+(`/admin/settings`). There is one page per area: the built-in scorer, rspamd,
+SpamAssassin, ClamAV, DNSBL and greylisting. A domain administrator gets the
+same refusal as on the service overview.
+
+- Each field shows its effective value. A key the configuration file sets is
+  shown disabled with "set in the configuration file"; a crafted request that
+  names it is refused by the store as well.
+- Only the fields you change are stored, so an untouched default is never
+  pinned. A field with a stored value has a "Use the default" box that removes
+  the stored value.
+- The rspamd password is write-only. The page says whether one is set and never
+  shows it. Leave the field empty to keep the stored password, or tick "Remove
+  the stored password". Changing the rspamd address while a password is set
+  needs the password entered again, or removed, in the same save.
+- A refused save answers 422 and shows the form again with what you typed and a
+  message beside the field; the password is not carried back. A failure to
+  store the change answers 500 with a generic message and is logged as
+  `admin settings: save failed`.
+- A saved change applies on the node you used at once and on the others as they
+  hear of it. The page confirms that it was saved, not that every node has
+  applied it. Upgrade every node before anyone edits settings.

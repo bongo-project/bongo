@@ -2094,3 +2094,9 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Merge: one conflict in `internal/agent/reload.go` (both stories reworked the file load); `loadMerged` now returns the file keys too.
 - PATTERN: [security] An admin-editable endpoint paired with a stored credential must require the credential again when the endpoint changes, and its HTTP client must not follow redirects.
 - PATTERN: [wiring] A service created lazily inside Run must exist before the router is built, or expose a getter; handlers capture fields at build time.
+
+## 2026-11-29 — 46.2 admin settings pages
+- `/admin/settings` index and one page per area (static routes looped from `store.SettingsAreas`, so no clash with `/admin/settings/require-2fa`), global admin only, built on `Agent.SettingsService()` through a getter and a consumer interface. Only changed fields are sent; an empty password keeps the stored one; `clear_<key>` uses the default or removes the password; a crafted POST of a file-set key reaches the store and is refused (`set_in_file`). Errors translated from every FieldError code (a test parses spec.go so a new code cannot ship untranslated). Wiring test moves the threshold through the page and classifies one message either side.
+- Review and security MINOR. Fixed at merge: every settings area added to `TestProductionRouterCSRFGroup`; the 64 KiB form bound comment corrected (RequireCSRF parses the form first under 10 MiB; the store caps the zone list before parsing).
+- Left as is: numbers compared as strings, so "0.50" against "0.5" pins the default into the store (the "use default" box recovers); the Settings nav entry shows for domain admins, who get 403 (same as Services).
+- PATTERN: [security] A body bound in a handler is moot when middleware has already parsed the form; check what runs first before claiming a limit.

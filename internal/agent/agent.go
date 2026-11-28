@@ -1619,6 +1619,14 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Get("/admin/logs/stream", adminH.LogStream)
 		r.Get("/admin/version", handlers.NewVersionHandler(updateStatus).ServeHTTP)
 		r.Post("/admin/settings/require-2fa", adminH.ToggleRequire2FA)
+		// The settings pages go through the getter, so they never see a
+		// service that was nil when the router was built.
+		settingsH := handlers.NewAdminSettingsHandler(func() handlers.SettingsEditor { return a.SettingsService() }, a.logger)
+		r.Get("/admin/settings", settingsH.Index)
+		for _, area := range store.SettingsAreas {
+			r.Get("/admin/settings/"+area, settingsH.Show(area))
+			r.Post("/admin/settings/"+area, settingsH.Save(area))
+		}
 	})
 
 	// Quarantine admin routes are registered later (after spool init) via
