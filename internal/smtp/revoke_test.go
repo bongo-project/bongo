@@ -249,3 +249,41 @@ func TestSMTPStoreErrorRefusesCommands(t *testing.T) {
 		}
 	})
 }
+
+// An admin's change to a user's send limits reaches a session that is already
+// authenticated at its next command, not only at the next AUTH.
+func TestSMTPSessionPicksUpNewSendLimits(t *testing.T) {
+	b, ps := revokeBackend(t)
+	putSMTPProfile(t, ps, "pw", false)
+	b.senderPolicy = &fakePolicy{extra: map[string]bool{"u@example.com": true}}
+	s := newSessionForIP(b, "203.0.113.9")
+	if err := s.AuthPlain("u@example.com", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Mail("u@example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rcpt("one@example.com", nil); err != nil {
+		t.Fatalf("positive control: Rcpt = %v", err)
+	}
+
+	data, err := ps.Get([]byte("/user/uid1/profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p bongov1.UserProfile
+	if err := proto.Unmarshal(data, &p); err != nil {
+		t.Fatal(err)
+	}
+	p.SendLimits = &bongov1.SendLimits{MaxRecipients: 1}
+	if data, err = proto.Marshal(&p); err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Set([]byte("/user/uid1/profile"), data); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := smtpCode(s.Rcpt("two@example.com", nil)); code != 452 {
+		t.Fatalf("RCPT after the limit was lowered = code %d, want 452", code)
+	}
+}

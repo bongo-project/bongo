@@ -462,3 +462,9 @@ func RequireFeature(feature string) func(http.Handler) http.Handler {
 func WithDisabledFeatures(ctx context.Context, features ...string) context.Context {
 	return context.WithValue(ctx, disabledFeaturesKey, features)
 }
+
+// WithSessionStateUnavailable marks a context as RequireAuth does when the live
+// account state could not be read, for use in tests.
+func WithSessionStateUnavailable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stateUnavailableKey, true)
+}
