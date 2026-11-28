@@ -42,3 +42,29 @@ func TestSubmissionJournalCarriesTheDisclaimedMessage(t *testing.T) {
 		})
 	}
 }
+
+// Without a disclaimer and with no relay recipient the members' copy carries
+// the loop header, and the journal copy still does not.
+func TestSubmissionJournalLocalGroupCopyUnstamped(t *testing.T) {
+	e := newGroupEnv(t, 0)
+	j := &fakeJournaler{}
+	e.b.SetJournaler(j)
+	s := e.submission()
+	rcptAll(t, s, "team@example.com")
+	if err := s.Data(strings.NewReader(authedMsg)); err != nil {
+		t.Fatalf("Data: %v", err)
+	}
+	if len(j.calls) != 1 {
+		t.Fatalf("journal calls = %d, want 1", len(j.calls))
+	}
+	if got := e.blob(t, j.calls[0].BlobHash); strings.Contains(got, "X-Bongo-Group") {
+		t.Errorf("journal copy carries the group loop header:\n%s", got)
+	}
+	stamped := false
+	for _, env := range e.envelopes(t) {
+		stamped = stamped || strings.Contains(e.blob(t, env.BlobHash), "X-Bongo-Group: "+gidA)
+	}
+	if !stamped {
+		t.Error("group members lost the loop header")
+	}
+}

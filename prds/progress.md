@@ -2082,3 +2082,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Merge bug caught by hand: compose journaled the pre-disclaimer bytes when the message was stored split. Tests in smtp and handlers now pin that the journal copy is the disclaimed message.
 - PATTERN: [merge] When two parallel stories hook the same path in a fixed order, write the cross-story test at merge time; neither worker can.
 - PATTERN: [security] Every hand-written MIME header parser so far shipped with quadratic unfolding; ask for the growth-ratio test in the brief.
+
+## 2026-11-28 — Phase 45 sweep
+- Invariants: 62 enumerated, 58 kept, 54 guarded, 4 confirmed gaps (0 refuted), all now tested: an open SMTP session picks up new send limits at its next command; the journal copy of a local-only group message has no X-Bongo-Group; a Settings save with the account state unreadable keeps the forward address; a strip whose rewrite fails the second walk quarantines (headers at the 4 MiB total limit).
+- PATTERN: [testing] Every fail-closed branch on "state unknown" needs its own test; a test of the "switched off" case passes with the unknown case deleted.
