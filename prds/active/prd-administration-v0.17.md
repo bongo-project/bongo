@@ -357,6 +357,14 @@ enqueue sites (web compose, SMTP submission) is signed.
 - [ ] Users cannot see or disable journaling; the admin guide says that
       enabling it may need notice to users under local law.
 
+**Implementation note (2026-11-28):** journaling runs at acceptance (SMTP
+`DATA` and web compose), for inbound and outbound alike, not in the deliver
+stage. `EnqueueLocal` splits a transaction into one envelope per recipient,
+so the deliver stage cannot list every recipient (Bcc included), journal a
+message once, or answer with a temporary error before the 250. A journal
+write failure is a 451 at SMTP and an error before acceptance in compose.
+Server-generated notices (reminders, share invitations) are not journaled.
+
 ### Phase C: Settings in the web admin
 
 Release note: anti-spam, anti-virus, DNSBL and greylisting settings can be
