@@ -17,7 +17,7 @@ func TestInitGreylistWiring(t *testing.T) {
 	}{
 		{"enabled on a server", "server", true, true, false},
 		{"enabled in dev", "dev", true, true, false},
-		{"disabled", "server", false, true, true},
+		{"disabled still builds the table", "server", false, true, false},
 		{"smtp off", "server", true, false, true},
 		{"agent role takes no table", "agent", true, true, true},
 	}

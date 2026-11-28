@@ -542,7 +542,10 @@ caldav {
 # -----------------------------------------------------------------------------
 antispam {
   builtin {
-    enabled = true   # currently unused: nothing reads it; the builtin scorer always runs
+    # true (the default) counts the built-in heuristic content score; false stops
+    # it counting while DMARC, DNSBL, Bayes and trusted-mail handling still run.
+    # Setting it here makes it read-only in the web admin settings.
+    enabled = true
     # Score thresholds for the built-in heuristic scorer (range 0.0–1.0).
     #   threshold:      at/above this, tagged as spam and moved to Junk (default 0.5)
     #   high_threshold: at/above this, quarantined instead of delivered (default 0.9)
@@ -576,7 +579,13 @@ antispam {
   # set enabled = true AND select backend = "rspamd" below to use it.
   rspamd {
     enabled = false
-    # url   = "http://localhost:11333"
+    # url      = "http://localhost:11333"
+    # timeout  = "30s"          # 100ms to 5m
+    # password = "..."          # sent as rspamd's Password header; never logged.
+    #                           # Setting it here keeps it out of replicated storage
+    #                           # and backups. Set through the web admin it is stored
+    #                           # in Pebble and in backups; it is write-only only in
+    #                           # the UI. See docs/admin-settings.md.
   }
 
   # Offload scoring to an external SpamAssassin (spamd) instance via the

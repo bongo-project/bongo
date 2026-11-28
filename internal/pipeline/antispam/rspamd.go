@@ -84,8 +84,16 @@ func NewRspamdProcessor(opts ...RspamdOption) *RspamdProcessor {
 		url:     defaultRspamdURL,
 		timeout: defaultRspamdTimeout,
 		headers: make(map[string]string),
-		client:  &http.Client{Timeout: defaultRspamdTimeout},
-		logger:  slog.Default(),
+		client: &http.Client{
+			Timeout: defaultRspamdTimeout,
+			// Never follow a redirect: the Password header would go with
+			// it to whatever host the response names. A 3xx is then an
+			// unexpected status, handled as a scanner failure.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		logger: slog.Default(),
 	}
 	for _, opt := range opts {
 		opt(p)

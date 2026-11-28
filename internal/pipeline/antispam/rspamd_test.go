@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -248,6 +249,44 @@ func TestRspamdActionMapping(t *testing.T) {
 			}
 			if !tc.expectJunk && env.TargetMailbox == "Junk" {
 				t.Errorf("rspamd action %q: TargetMailbox unexpectedly set to Junk", tc.rspamdAction)
+			}
+		})
+	}
+}
+
+// TestRspamdDoesNotFollowRedirects pins that the scanner client never follows
+// a redirect, so the Password header can never reach another host. The
+// redirect is a scanner failure: the result degrades as for any other bad
+// status.
+func TestRspamdDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var reached atomic.Int32
+			var leaked atomic.Value
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached.Add(1)
+				leaked.Store(r.Header.Get("Password"))
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(rspamdFixture("no action", 0, 15, nil))
+			}))
+			defer target.Close()
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL+"/checkv2", status)
+			}))
+			defer redirector.Close()
+
+			p := NewRspamdProcessor(WithRspamdURL(redirector.URL),
+				WithRspamdHeaders(map[string]string{"Password": "scanner-secret"}))
+			result, err := p.Process(t.Context(), &bongov1.QueueEnvelope{Sender: "s@example.com"},
+				strings.NewReader("From: s@example.com\r\n\r\nHello"))
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			if n := reached.Load(); n != 0 {
+				t.Errorf("redirect target received %d request(s) (Password %q)", n, leaked.Load())
+			}
+			if result.Action != "pass" || len(result.Reasons) == 0 || !strings.Contains(result.Reasons[0], "unavailable") {
+				t.Errorf("result = %+v, want a degraded pass marked unavailable", result)
 			}
 		})
 	}

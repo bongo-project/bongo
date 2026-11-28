@@ -44,6 +44,17 @@ type BuiltinProcessor struct {
 	warnNoAuthz   sync.Once
 	authorizer    SenderAuthorizer // may be nil; checks header From for authenticated trusted submissions
 	logger        *slog.Logger
+	// heuristicOff stops the heuristic content score being counted. The zero
+	// value keeps it on; DMARC, DNSBL, Bayes and the Trusted rule are not
+	// affected.
+	heuristicOff bool
+}
+
+// WithHeuristicScoring turns the built-in heuristic content score on or off.
+// Off, the score contributes nothing (a Bayes verdict is used as is); DMARC,
+// DNSBL, Bayes and the Trusted handling still run.
+func WithHeuristicScoring(on bool) Option {
+	return func(p *BuiltinProcessor) { p.heuristicOff = !on }
 }
 
 // SenderAuthorizer reports whether a user may send with addr as the header
@@ -280,6 +291,11 @@ func (p *BuiltinProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 
 	result := p.scorer.Score(input)
 	score := result.Score
+	reasonsFromScorer := result.Reasons
+	if p.heuristicOff {
+		score = 0
+		reasonsFromScorer = nil
+	}
 
 	// Blend with Bayesian score if available and the envelope identifies a recipient.
 	if p.bayes != nil {
@@ -298,6 +314,9 @@ func (p *BuiltinProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 				tokens := antispam.Tokenize(subject, bodySample)
 				bayesScore := p.bayes.Classify(userID, tokens)
 				blended := 0.6*score + 0.4*float32(bayesScore)
+				if p.heuristicOff {
+					blended = float32(bayesScore)
+				}
 				p.logger.Debug("antispam: blended score",
 					"recipient", rcpt,
 					"heuristic", score,
@@ -311,7 +330,7 @@ func (p *BuiltinProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 		}
 	}
 
-	reasons := result.Reasons
+	reasons := reasonsFromScorer
 
 	// DNSBL contribution. Placed AFTER the Bayes blend and BEFORE the
 	// threshold switch, deliberately: the Bayes blend above

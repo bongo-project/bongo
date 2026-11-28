@@ -19,8 +19,10 @@ smtp {
 The values are Go durations. There is no `d` unit, so 36 days is `864h`.
 Limits: `delay` above 0 and at most `1h`; `retry_window` above `delay` and at
 most `168h` (7 days); `pass_lifetime` at least `retry_window` and at most
-`8760h` (365 days). The keys are read at start; a change needs a restart (see
-[config-reload.md](config-reload.md)).
+`8760h` (365 days). A key set in the file is read at start and a change needs a
+restart (see [config-reload.md](config-reload.md)). A key the file leaves out
+can be changed in the web admin and applies at once (see
+[admin-settings.md](admin-settings.md)).
 
 ## What happens
 

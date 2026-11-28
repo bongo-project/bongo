@@ -108,7 +108,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Validate before the logger, storage or any listener exists, so a bad
 	// config refuses to start. The error reaches stderr via cobra, not the
 	// JSON log, because the logger is not built yet.
-	cfg, configFile, configStamp, err := loadServeConfig(v)
+	cfg, configFile, configStamp, fileKeys, err := loadServeConfigKeys(v)
 	if err != nil {
 		return err
 	}
@@ -175,6 +175,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	a.LogSink = logSink
 	a.LogLevel = logLevelVar
 	a.LogComponents = logFilter
+	a.SetFileKeys(fileKeys)
 	if reloadBaseline != nil {
 		a.EnableReload(v, reloadFile, servePlainHTTP, reloadBaseline)
 	}
@@ -265,20 +266,27 @@ func newServeLogger(format string, level slog.Level, out io.Writer, sink *handle
 // the only entrypoint that validates: LoadWithDiscovery stays a pure merge so
 // tools needing only part of the config are not subject to server-only gates.
 func loadServeConfig(v *viper.Viper) (*config.Config, string, config.FileStamp, error) {
-	cfg, configFile, stamp, err := config.LoadWithDiscovery(v)
+	cfg, configFile, stamp, _, err := loadServeConfigKeys(v)
+	return cfg, configFile, stamp, err
+}
+
+// loadServeConfigKeys is loadServeConfig that also returns the keys the
+// config file set explicitly, which the web-editable settings never override.
+func loadServeConfigKeys(v *viper.Viper) (*config.Config, string, config.FileStamp, config.FileKeys, error) {
+	cfg, configFile, stamp, fileKeys, err := config.LoadWithDiscoveryKeys(v)
 	if err != nil {
-		return nil, "", config.FileStamp{}, fmt.Errorf("loading config: %w", err)
+		return nil, "", config.FileStamp{}, nil, fmt.Errorf("loading config: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, "", config.FileStamp{}, fmt.Errorf("invalid config: %w", err)
+		return nil, "", config.FileStamp{}, nil, fmt.Errorf("invalid config: %w", err)
 	}
 	// The fetch keys must not travel with the data they protect: refuse a
 	// config file inside the data directory that holds any of them. The check
 	// reads the file's own block, so the environment cannot excuse a key in it.
 	if err := cfg.ValidateFetchKeyPlacement(configFile); err != nil {
-		return nil, "", config.FileStamp{}, fmt.Errorf("invalid config: %w", err)
+		return nil, "", config.FileStamp{}, nil, fmt.Errorf("invalid config: %w", err)
 	}
-	return cfg, configFile, stamp, nil
+	return cfg, configFile, stamp, fileKeys, nil
 }
 
 // logConfigLoaded reports which config file was read, with its mtime and size

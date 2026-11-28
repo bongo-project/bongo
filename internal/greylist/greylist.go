@@ -28,6 +28,8 @@ const (
 
 // Settings are the greylisting timings.
 type Settings struct {
+	// Enabled false makes Check pass everything without recording anything.
+	Enabled      bool
 	Delay        time.Duration
 	RetryWindow  time.Duration
 	PassLifetime time.Duration
@@ -388,6 +390,9 @@ func (t *Table) Check(ip net.IP, sender, rcpt string) bool {
 		return true
 	}
 	s := t.settings.Load()
+	if !s.Enabled {
+		return true
+	}
 	now := t.nowFn().Unix()
 	life := int64(s.PassLifetime / time.Second)
 	delay := int64(s.Delay / time.Second)

@@ -119,17 +119,54 @@ func (a *Agent) Reload(ctx context.Context) error {
 	return nil
 }
 
-func (a *Agent) reloadLocked(r *Reloader) error {
-	// (a) Load once: the file value and the merged value come from the same
-	// read, so there is no window between them.
-	fileCfg, stamp, err := config.LoadFile(r.file)
+// loadMerged reads the config file and applies the flag and env overrides,
+// returning the file value, the merged value, the file stamp and the keys the
+// file sets. The caller holds r.mu: viper is not goroutine-safe and the
+// Reloader is its only user.
+func (r *Reloader) loadMerged() (fileCfg, merged *config.Config, stamp config.FileStamp, fileKeys config.FileKeys, err error) {
+	fileCfg, stamp, fileKeys, err = config.LoadFileWithKeys(r.file)
 	if err != nil {
-		return err
+		return nil, nil, stamp, nil, err
 	}
-	merged := config.Clone(fileCfg)
+	merged = config.Clone(fileCfg)
 	config.ApplyOverrides(r.v, merged)
 	if r.plainHTTP {
 		merged.Web.PlainHTTP = true
+	}
+	return fileCfg, merged, stamp, fileKeys, nil
+}
+
+// errConfigUnreadable is the only error PendingRestartKeys returns; the
+// cause is logged through safeErr.
+var errConfigUnreadable = errors.New("configuration file unreadable")
+
+// PendingRestartKeys names the restart-class keys whose value in the config
+// file (with flag and env overrides applied) differs from the running
+// configuration. It reads and compares only: nothing is validated, applied or
+// logged on success, and the baseline never moves. haveFile is false when no
+// config file is in use. A key shadowed by a flag or env is not pending.
+func (a *Agent) PendingRestartKeys() (keys []string, haveFile bool, err error) {
+	r := a.reloader
+	if r == nil {
+		return nil, false, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, merged, _, _, err := r.loadMerged()
+	if err != nil {
+		a.logger.Warn("config reload: reading the file for the services page failed", "error", safeErr(err))
+		return nil, true, errConfigUnreadable
+	}
+	_, restart, _ := config.Diff(r.baseline, merged)
+	return keyNames(restart), true, nil
+}
+
+func (a *Agent) reloadLocked(r *Reloader) error {
+	// (a) Load once: the file value and the merged value come from the same
+	// read, so there is no window between them.
+	fileCfg, merged, stamp, fileKeys, err := r.loadMerged()
+	if err != nil {
+		return err
 	}
 
 	// (b) A shadowed key is one where a flag or env value beats the file
@@ -169,7 +206,7 @@ func (a *Agent) reloadLocked(r *Reloader) error {
 	// nor reported as applied, and its baseline does not move.
 	hot = a.dropUnheld(hot)
 	hotSet := keySet(hot)
-	backends, clamavs := a.reloadConsumers()
+	backends, _ := a.reloadConsumers()
 	if r.afterSnapshot != nil {
 		r.afterSnapshot()
 	}
@@ -178,12 +215,6 @@ func (a *Agent) reloadLocked(r *Reloader) error {
 	}
 	if hotSet["telemetry.log.components"] {
 		a.LogComponents.SetComponents(p.comps)
-	}
-	if hotSet["antispam.builtin.threshold"] || hotSet["antispam.builtin.high_threshold"] {
-		if err := a.spamThresholds.Store(p.thresh); err != nil {
-			// Unreachable: prepare validated the pair.
-			a.logger.Error("config reload: applying spam thresholds", "error", err)
-		}
 	}
 	if hotSet["smtp.trusted_networks"] {
 		oldNets, _ := r.baseline.SMTP.ParseTrustedNetworks()
@@ -199,12 +230,12 @@ func (a *Agent) reloadLocked(r *Reloader) error {
 			a.logger.Info("config reload: smtp.trusted_networks changed", attrs...)
 		}
 	}
-	if hotSet["antivirus.clamav.on_failure"] {
-		for _, c := range clamavs {
-			if err := c.SetOnFailure(p.policy); err != nil {
-				a.logger.Error("config reload: applying antivirus on_failure", "error", err)
-			}
-		}
+	// The threshold pair and the ClamAV policy are published by the settings
+	// applier, the one writer of those holders, so a SIGHUP and a stored value
+	// never fight over them. It is handed the new file values and the keys the
+	// new file sets, and applies the merge.
+	if appHot := hotApplierKeys(hotSet); len(appHot) > 0 {
+		a.settingsApplierOnce().applyHot(merged, fileKeys, appHot)
 	}
 
 	// (h) Restart keys: names only, never values.
@@ -242,6 +273,17 @@ func (a *Agent) reloadLocked(r *Reloader) error {
 	}
 	r.baseline = nb
 	return nil
+}
+
+// hotApplierKeys picks the hot keys the settings applier owns.
+func hotApplierKeys(hotSet map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, k := range []string{"antispam.builtin.threshold", "antispam.builtin.high_threshold", "antivirus.clamav.on_failure"} {
+		if hotSet[k] {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // dropUnheld removes the hot keys that have no live holder on this agent (a

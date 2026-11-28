@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -72,6 +73,8 @@ type FSM struct {
 	search   SearchIndexer
 	blobSync BlobEnqueuer
 	notifier store.MailboxNotifier
+	// settingsNotify is called after a write under /system/settings/.
+	settingsNotify func()
 
 	// indexQueue carries derived-index work off the Raft apply path. Guarded by
 	// depsMu for the same reason as the fields above: StartIndexer assigns it
@@ -217,6 +220,21 @@ func (f *FSM) SetNotifier(n store.MailboxNotifier) {
 	f.depsMu.Lock()
 	defer f.depsMu.Unlock()
 	f.notifier = n
+}
+
+// SetSettingsNotifier registers a callback the FSM calls, on every node, after
+// it applied a write or delete under /system/settings/. The callback must not
+// block (the agent's sends on a one-slot channel); it runs on the apply path.
+func (f *FSM) SetSettingsNotifier(fn func()) {
+	f.depsMu.Lock()
+	defer f.depsMu.Unlock()
+	f.settingsNotify = fn
+}
+
+func (f *FSM) settingsNotifier() func() {
+	f.depsMu.RLock()
+	defer f.depsMu.RUnlock()
+	return f.settingsNotify
 }
 
 // searchIndexer returns the current search indexer, or nil if none is set.
@@ -489,6 +507,11 @@ func (f *FSM) applyProto(cmd *bongov1.RaftCommand) interface{} {
 
 	f.updateDerivedIndexes(cmd)
 	pending.Emit(nil)
+	if bytes.HasPrefix(cmd.Key, []byte(store.SettingsPrefix)) {
+		if fn := f.settingsNotifier(); fn != nil {
+			fn()
+		}
+	}
 	return nil
 }
 

@@ -67,7 +67,6 @@ var noopKeys = []string{
 	// group 2
 	"telemetry.prometheus.enabled",
 	"telemetry.prometheus.port",
-	"antispam.builtin.enabled",
 	"caldav.enabled",
 	"web.enabled",
 	"cluster.raft.data_dir",
@@ -110,7 +109,8 @@ var restartKeys = []string{
 	"web.port", "web.session_secret", "web.tls.cert_file", "web.tls.key_file",
 	"web.tls.acme.enabled", "web.tls.acme.email", "web.tls.acme.domains", "web.tls.acme.directory_url",
 	"web.https_redirect", "web.http_redirect_port", "web.plain_http", "web.behind_tls_proxy", "web.source_url",
-	"antispam.rspamd.enabled", "antispam.rspamd.url",
+	"antispam.builtin.enabled",
+	"antispam.rspamd.enabled", "antispam.rspamd.url", "antispam.rspamd.timeout", "antispam.rspamd.password",
 	"antispam.spamassassin.enabled", "antispam.spamassassin.host", "antispam.spamassassin.port",
 	"antispam.spamassassin.timeout", "antispam.spamassassin.threshold",
 	"antispam.dnsbl.enabled", "antispam.dnsbl.timeout", "antispam.dnsbl.cache_ttl",
@@ -138,6 +138,7 @@ var secretKeys = []string{
 	"smtp.relay.username",
 	"fetch.credentials_key",
 	"fetch.previous_credentials_keys",
+	"antispam.rspamd.password",
 }
 
 // keyClasses is keyed by schema path (hcl tag names joined with "."), never

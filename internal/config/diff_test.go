@@ -335,10 +335,10 @@ func TestDiffIncrementOneClasses(t *testing.T) {
 		ClassRestart: {
 			"storage.blob_gc", "pipeline.quarantine_retention", "pipeline.error_retention",
 			"storage.pebble.cache_size", "agent_server.tls.cert_file", "agent_server.tls.key_file",
-			"agent_server.tls.ca_file",
+			"agent_server.tls.ca_file", "antispam.builtin.enabled", "antispam.rspamd.timeout", "antispam.rspamd.password",
 		},
 		ClassNoOp: {
-			"telemetry.prometheus.enabled", "telemetry.prometheus.port", "antispam.builtin.enabled",
+			"telemetry.prometheus.enabled", "telemetry.prometheus.port",
 			"caldav.enabled", "web.enabled", "cluster.raft.data_dir",
 			"server.datacenter", "smtp.tls.ca_file", "web.tls.ca_file", "storage.pebble.wal_dir",
 		},
@@ -359,8 +359,8 @@ func TestDiffIncrementOneClasses(t *testing.T) {
 			noopCount++
 		}
 	}
-	if hotCount != 6 || noopCount != 10 {
-		t.Errorf("hot=%d noop=%d, want 6 and 10", hotCount, noopCount)
+	if hotCount != 6 || noopCount != 9 {
+		t.Errorf("hot=%d noop=%d, want 6 and 9", hotCount, noopCount)
 	}
 }
 

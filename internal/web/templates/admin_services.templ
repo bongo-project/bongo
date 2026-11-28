@@ -1,0 +1,122 @@
+package templates
+
+import "strconv"
+
+// ServiceRow is one listener on the service overview.
+type ServiceRow struct {
+	ID      string
+	Enabled bool
+	// Address is the bind address; empty means every address.
+	Address string
+	Port    int
+	// TLS is none, starttls or implicit.
+	TLS string
+	// CertSource is none, acme, file, self_signed or proxy.
+	CertSource string
+	// OnWeb marks CalDAV and CardDAV, which share the web listener.
+	OnWeb bool
+	// Restart is "yes", "no" or "unknown".
+	Restart string
+}
+
+// ServicesView is the data of the read-only service overview.
+type ServicesView struct {
+	Rows []ServiceRow
+	// HaveFile is false when the server runs without a config file.
+	HaveFile bool
+	// Unreadable is true when the file could not be read; every restart
+	// column is then unknown.
+	Unreadable bool
+	// PendingKeys are the restart-class keys that differ on disk, names only.
+	PendingKeys []string
+}
+
+func servicesRestartClass(s string) string {
+	switch s {
+	case "yes":
+		return "warn"
+	case "unknown":
+		return "neutral"
+	}
+	return "ok"
+}
+
+templ AdminServicesOverview(view ServicesView, email string) {
+	@AdminLayout(t(ctx, "admin.services.title"), email, "services") {
+		<div class="admin-scroll">
+			@adminPageHead(t(ctx, "admin.services.title"), t(ctx, "admin.services.subtitle"))
+			if !view.HaveFile {
+				<p class="u-text-muted" data-services-nofile="true">{ t(ctx, "admin.services.noConfigFile") }</p>
+			}
+			if view.Unreadable {
+				<p class="u-text-muted" role="alert" data-services-unreadable="true">{ t(ctx, "admin.services.configUnreadable") }</p>
+			}
+			<div class="card">
+				<div class="card-body flush">
+					<table class="admin-table data-table" aria-label={ t(ctx, "admin.services.title") }>
+						<thead>
+							<tr>
+								<th scope="col">{ t(ctx, "admin.services.colListener") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colEnabled") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colAddress") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colPort") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colTLS") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colCertificate") }</th>
+								<th scope="col">{ t(ctx, "admin.services.colRestart") }</th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range view.Rows {
+								<tr data-listener={ row.ID }>
+									<th scope="row">
+										{ t(ctx, "admin.services.listener." + row.ID) }
+										if row.OnWeb {
+											<div class="u-text-muted">{ t(ctx, "admin.services.onWeb") }</div>
+										}
+									</th>
+									<td>
+										if row.Enabled {
+											<span class="status-pill ok"><span class="dot"></span>{ t(ctx, "admin.services.enabled") }</span>
+										} else {
+											<span class="status-pill neutral"><span class="dot"></span>{ t(ctx, "admin.services.disabled") }</span>
+										}
+									</td>
+									<td>
+										if row.Address == "" {
+											{ t(ctx, "admin.services.allAddresses") }
+										} else {
+											{ row.Address }
+										}
+									</td>
+									<td>
+										if row.Port > 0 {
+											{ strconv.Itoa(row.Port) }
+										} else {
+											&mdash;
+										}
+									</td>
+									<td>{ t(ctx, "admin.services.tls." + row.TLS) }</td>
+									<td>{ t(ctx, "admin.services.cert." + row.CertSource) }</td>
+									<td>
+										<span class={ "status-pill", servicesRestartClass(row.Restart) }><span class="dot"></span>{ t(ctx, "admin.services.restart." + row.Restart) }</span>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			</div>
+			if len(view.PendingKeys) > 0 {
+				<h2 class="section-title">{ t(ctx, "admin.services.pendingHeading") }</h2>
+				<p class="u-text-muted">{ t(ctx, "admin.services.pendingIntro") }</p>
+				<ul data-services-pending="true">
+					for _, k := range view.PendingKeys {
+						<li><code>{ k }</code></li>
+					}
+				</ul>
+			}
+			<h2 class="section-title">{ t(ctx, "admin.services.agentsHeading") }</h2>
+			<p class="u-text-muted" data-services-agents="true">{ t(ctx, "admin.services.agentsNoRegistry") }</p>
+		</div>
+	}
+}
