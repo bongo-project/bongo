@@ -498,7 +498,9 @@ func (h *CalendarHandler) SetPublishPassword(w http.ResponseWriter, r *http.Requ
 // The link is the feed capability, so it is built on the configured host
 // (linkHost), never the request's, and neither it nor the address is logged.
 // The share limiter is charged first and DeliverGenerated applies the send
-// limits for external recipients on top.
+// limits for external recipients on top. It is mail the owner sends to an
+// address they typed, so it is journaled like any other sent message, and a
+// journal failure fails the send.
 func (h *CalendarHandler) SendPublicLink(w http.ResponseWriter, r *http.Request) {
 	userID, ownerEmail := middleware.UserFromContext(r.Context())
 	calID := chi.URLParam(r, "calendarID")

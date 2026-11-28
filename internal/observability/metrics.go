@@ -116,6 +116,26 @@ var AttachmentDedupBytesSavedTotal = factory.NewCounter(
 	},
 )
 
+// DisclaimerAppliedTotal counts outbound messages that received their domain's
+// disclaimer. Unlabelled: domains are unbounded.
+var DisclaimerAppliedTotal = factory.NewCounter(
+	prometheus.CounterOpts{
+		Name: "bongo_disclaimer_applied_total",
+		Help: "Outbound messages that received the sender domain's disclaimer.",
+	},
+)
+
+// DisclaimerSkippedTotal counts messages a disclaimer was due on but left
+// unchanged, by reason: "signed", "encrypted", "inline_pgp", "unparseable" or
+// "marked".
+var DisclaimerSkippedTotal = factory.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "bongo_disclaimer_skipped_total",
+		Help: "Outbound messages left without the disclaimer, by reason (signed, encrypted, inline_pgp, unparseable, marked).",
+	},
+	[]string{"reason"},
+)
+
 // UserDBsOpen is the number of per-user SQLite databases currently held open
 // by the metadata manager. Maintained with Inc and Dec at each open and
 // removal, so it stays the sum across managers in one process. Unlabelled:

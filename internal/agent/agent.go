@@ -47,6 +47,7 @@ import (
 	"github.com/bongo-project/bongo/internal/greylist"
 	"github.com/bongo-project/bongo/internal/i18n"
 	bongoimap "github.com/bongo-project/bongo/internal/imap"
+	"github.com/bongo-project/bongo/internal/journal"
 	"github.com/bongo-project/bongo/internal/logfilter"
 	"github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/netx"
@@ -152,6 +153,12 @@ type Agent struct {
 	DomainQuota   *store.DomainQuotaStore
 	// AttachmentPolicy holds the per-domain attachment policies.
 	AttachmentPolicy *store.AttachmentPolicyStore
+	// JournalStore holds the per-domain journal settings; Journaler writes the
+	// reports. Journaler is nil on nodes that accept no mail.
+	JournalStore *store.JournalStore
+	Journaler    *journal.Journaler
+	// Disclaimers holds the per-domain outbound disclaimers.
+	Disclaimers *store.DisclaimerStore
 	// Storage samples free disk space on the data directory. Nil when
 	// storage.min_free_mb is 0 or the role has no local storage.
 	Storage *diskspace.Monitor
@@ -639,6 +646,8 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 		// RaftApplier so all writes go through Raft consensus.
 		a.DomainQuota = store.NewDomainQuotaStore(pebbleStore, a)
 		a.AttachmentPolicy = store.NewAttachmentPolicyStore(pebbleStore, a)
+		a.JournalStore = store.NewJournalStore(pebbleStore, a)
+		a.Disclaimers = store.NewDisclaimerStore(pebbleStore, a)
 
 		// Remote-account fetch records (accounts, worker state, seen set).
 		a.Fetch = store.NewFetchStore(pebbleStore, a)
@@ -930,6 +939,7 @@ func (a *Agent) wireComposeLimits(h *handlers.ComposeHandler) {
 		h.SetGroups(a.Groups)
 	}
 	h.SetGroupFanoutLimiter(a.groupFanoutLimiter())
+	h.SetDisclaimers(a.disclaimerPlanner())
 }
 
 // calendarSharesPerHour is the per-user, rolling-hour cap on calendar share
@@ -968,6 +978,12 @@ func (a *Agent) newServerSMTPBackend(deliverer bongosmtp.Deliverer, resolver *st
 		backend.SetGroups(a.Groups)
 	}
 	backend.SetGroupFanoutLimiter(a.groupFanoutLimiter())
+	if a.Journaler != nil {
+		backend.SetJournaler(a.Journaler)
+	}
+	if p := a.disclaimerPlanner(); p != nil {
+		backend.SetDisclaimers(p)
+	}
 	// Operator-configured trusted networks: a connecting source IP inside one
 	// of these CIDRs is treated as trusted the same as an authenticated
 	// submission session (see (*smtp.Session).inboundMeta). Registration
@@ -1170,6 +1186,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.RateLimiter == nil {
 		a.RateLimiter = mail.NewRateLimiter(a.Config.SMTP.Limits.FloodThreshold)
 	}
+	a.buildJournaler(sharedResolver)
 
 	// Construct the DKIM registry early (before admin routes) so the admin
 	// handler can register per-domain signers via GenerateDKIMKey immediately.
@@ -1544,6 +1561,17 @@ func (a *Agent) Run(ctx context.Context) error {
 			r.Get("/admin/domains/{domain}/attachments", attH.Show)
 			r.Post("/admin/domains/{domain}/attachments", attH.Save)
 		}
+		if a.JournalStore != nil && a.Store != nil && a.AddressStore != nil {
+			journalH := handlers.NewAdminJournalHandler(a.JournalStore, a.Store, a.AddressStore, a.logger)
+			r.Get("/admin/domains/{domain}/journal", journalH.Show)
+			r.Post("/admin/domains/{domain}/journal", journalH.Save)
+			adminH.SetJournalStore(a.JournalStore)
+		}
+		if a.Disclaimers != nil && a.Store != nil {
+			discH := handlers.NewAdminDisclaimerHandler(a.Disclaimers, a.Store, a.logger)
+			r.Get("/admin/domains/{domain}/disclaimer", discH.Show)
+			r.Post("/admin/domains/{domain}/disclaimer", discH.Save)
+		}
 		r.Get("/admin/aliases", adminH.ListAliases)
 		r.Post("/admin/aliases", adminH.CreateAlias)
 		r.Post("/admin/aliases/{address}/delete", adminH.DeleteAlias)
@@ -1739,6 +1767,9 @@ func (a *Agent) Run(ctx context.Context) error {
 				composeH.SetRateLimiter(a.RateLimiter)
 			}
 			a.wireComposeLimits(composeH)
+			if a.Journaler != nil {
+				composeH.SetJournaler(a.Journaler)
+			}
 			a.composeHandler = composeH
 			if a.Preferences != nil {
 				composeH.SetPreferences(a.Preferences)

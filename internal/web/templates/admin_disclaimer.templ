@@ -1,0 +1,73 @@
+package templates
+
+// DisclaimerForm is the data of the disclaimer page.
+type DisclaimerForm struct {
+	Domain string
+	// Enabled, Text, HTML and ExternalOnly are the form values as shown.
+	Enabled      bool
+	Text         string
+	HTML         string
+	ExternalOnly bool
+	// NoDisclaimer is true while the domain has none.
+	NoDisclaimer bool
+	Saved        bool
+	// Sanitised is true when saving changed the HTML.
+	Sanitised bool
+	// ErrField names the field the error belongs to; Error is the translated
+	// message.
+	ErrField string
+	Error    string
+}
+
+templ AdminDisclaimer(f DisclaimerForm, email string) {
+	@AdminLayout(t(ctx, "admin.disclaimer.title")+": "+f.Domain, email, "domains") {
+		<div class="admin-scroll">
+			<div class="admin-toolbar">
+				<a href={ templ.SafeURL("/admin/domains/" + f.Domain) } class="btn-outline">&#8592; { t(ctx, "admin.disclaimer.back") }</a>
+			</div>
+			@adminPageHead(t(ctx, "admin.disclaimer.title")+": "+f.Domain, t(ctx, "admin.disclaimer.intro"))
+			if f.Saved {
+				@FlashMessage(t(ctx, "admin.disclaimer.saved"), "success")
+			}
+			if f.Sanitised {
+				@FlashMessage(t(ctx, "admin.disclaimer.sanitised"), "warning")
+			}
+			if f.Error != "" {
+				@FlashMessage(f.Error, "error")
+			}
+			if f.NoDisclaimer && f.Error == "" {
+				<p class="meta">{ t(ctx, "admin.disclaimer.none") }</p>
+			}
+			<div class="form-card">
+				<form method="post" action={ templ.SafeURL("/admin/domains/" + f.Domain + "/disclaimer") }>
+					<input type="hidden" name="_csrf" value={ csrfToken(ctx) }/>
+					<div class="form-group">
+						<label class="admin-inline-label">
+							<input type="checkbox" name="enabled" value="1" checked?={ f.Enabled } class="u-width-auto"/>
+							{ t(ctx, "admin.disclaimer.enabled") }
+						</label>
+					</div>
+					<div class="form-group">
+						<label class="admin-inline-label">
+							<input type="checkbox" name="external_only" value="1" checked?={ f.ExternalOnly } class="u-width-auto"/>
+							{ t(ctx, "admin.disclaimer.externalOnly") }
+						</label>
+						<span class="meta">{ t(ctx, "admin.disclaimer.externalOnlyHelp") }</span>
+					</div>
+					<div class="form-group">
+						<label for="disc_text" class="form-label">{ t(ctx, "admin.disclaimer.text") }</label>
+						<textarea name="text" id="disc_text" rows="6" class="form-input" aria-invalid?={ f.ErrField == "text" || f.ErrField == "empty" }>{ f.Text }</textarea>
+						<span class="meta">{ t(ctx, "admin.disclaimer.textHelp") }</span>
+					</div>
+					<div class="form-group">
+						<label for="disc_html" class="form-label">{ t(ctx, "admin.disclaimer.html") }</label>
+						<textarea name="html" id="disc_html" rows="6" class="form-input" aria-invalid?={ f.ErrField == "html" }>{ f.HTML }</textarea>
+						<span class="meta">{ t(ctx, "admin.disclaimer.htmlHelp") }</span>
+					</div>
+					<p class="meta">{ t(ctx, "admin.disclaimer.signedNote") }</p>
+					<button type="submit" class="btn-primary">{ t(ctx, "admin.disclaimer.save") }</button>
+				</form>
+			</div>
+		</div>
+	}
+}

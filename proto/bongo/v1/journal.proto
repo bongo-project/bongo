@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package bongo.v1;
+
+option go_package = "github.com/bongo-project/bongo/proto/bongo/v1;bongov1";
+
+// JournalSetting is one domain's journal address, stored at
+// /system/domain/{domain}/journal. A missing key, or enabled false, means the
+// domain's mail is not journaled.
+message JournalSetting {
+  bool enabled = 1;
+  // address is the bare, lower-case address reports are sent to.
+  string address = 2;
+  // user_id is set when the address is a local account (the journal account);
+  // empty for an external address.
+  string user_id = 3;
+  int64 updated_at = 4;
+  string updated_by = 5;
+}

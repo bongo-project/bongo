@@ -1,0 +1,91 @@
+package templates
+
+// JournalForm is the data of the journal page.
+type JournalForm struct {
+	Domain string
+	// Mode is off, local or external; Address is the stored or entered
+	// address.
+	Mode    string
+	Address string
+	// CanExternal is true for a global administrator. ReadOnly is true for a
+	// domain administrator looking at an external setting or at a local
+	// account of another domain; OtherDomain marks the second.
+	CanExternal bool
+	ReadOnly    bool
+	OtherDomain bool
+	// AccountMissing is true while a local journal account no longer exists.
+	AccountMissing bool
+	Saved          bool
+	// Error is the translated refusal.
+	Error string
+}
+
+templ AdminJournal(f JournalForm, email string) {
+	@AdminLayout(t(ctx, "admin.journal.title")+": "+f.Domain, email, "domains") {
+		<div class="admin-scroll">
+			<div class="admin-toolbar">
+				<a href={ templ.SafeURL("/admin/domains/" + f.Domain) } class="btn-outline">&#8592; { t(ctx, "admin.journal.back") }</a>
+			</div>
+			@adminPageHead(t(ctx, "admin.journal.title")+": "+f.Domain, t(ctx, "admin.journal.intro"))
+			if f.Saved {
+				@FlashMessage(t(ctx, "admin.journal.saved"), "success")
+			}
+			if f.Error != "" {
+				@FlashMessage(f.Error, "error")
+			}
+			if f.AccountMissing {
+				@FlashMessage(t(ctx, "admin.journal.accountMissing"), "error")
+			}
+			<div class="form-card">
+				<p class="meta">{ t(ctx, "admin.journal.deferral") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.invisible") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.lawNotice") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.scope") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.journalOnly") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.noQuota") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.crossDomain") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.externalNotes") }</p>
+				<p class="meta">{ t(ctx, "admin.journal.upgrade") }</p>
+			</div>
+			if f.ReadOnly {
+				<div class="form-card">
+					if f.OtherDomain {
+						<p>{ t(ctx, "admin.journal.readOnlyOtherDomain") }</p>
+					} else {
+						<p>{ t(ctx, "admin.journal.readOnlyExternal") }</p>
+					}
+					<p><strong>{ f.Address }</strong></p>
+				</div>
+			} else {
+				<div class="form-card">
+					<form method="post" action={ templ.SafeURL("/admin/domains/" + f.Domain + "/journal") }>
+						<input type="hidden" name="_csrf" value={ csrfToken(ctx) }/>
+						<fieldset class="form-group">
+							<legend class="form-label">{ t(ctx, "admin.journal.mode") }</legend>
+							<label class="admin-inline-label">
+								<input type="radio" name="mode" value="off" checked?={ f.Mode == "off" } class="u-width-auto"/>
+								{ t(ctx, "admin.journal.modeOff") }
+							</label>
+							<label class="admin-inline-label">
+								<input type="radio" name="mode" value="local" checked?={ f.Mode == "local" } class="u-width-auto"/>
+								{ t(ctx, "admin.journal.modeLocal") }
+							</label>
+							if f.CanExternal {
+								<label class="admin-inline-label">
+									<input type="radio" name="mode" value="external" checked?={ f.Mode == "external" } class="u-width-auto"/>
+									{ t(ctx, "admin.journal.modeExternal") }
+								</label>
+							}
+						</fieldset>
+						<div class="form-group">
+							<label for="journal_address" class="form-label">{ t(ctx, "admin.journal.address") }</label>
+							<input type="text" name="address" id="journal_address" value={ f.Address } class="form-input" autocomplete="off" maxlength="254"/>
+							<span class="meta">{ t(ctx, "admin.journal.addressHelp") }</span>
+						</div>
+						<button type="submit" class="btn-primary">{ t(ctx, "admin.journal.save") }</button>
+					</form>
+				</div>
+			}
+		</div>
+	}
+}

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -75,7 +76,8 @@ type ComposeHandler struct {
 	// account may cause per hour (shared with SMTP submission).
 	groups        groupExpander
 	groupFanout   *mail.FanoutLimiter
-	maxRecipients int // per-message cap on To+Cc+Bcc together; <= 0 means defaultMaxRecipients
+	journaler     MessageJournaler // nil = nothing is journaled
+	maxRecipients int              // per-message cap on To+Cc+Bcc together; <= 0 means defaultMaxRecipients
 	// contacts expands a contact group in autocomplete and on ?contact_group=.
 	// nil = no contact groups.
 	contacts  *store.ContactStore
@@ -90,6 +92,8 @@ type ComposeHandler struct {
 	// dedupMinSize is the attachment-dedup threshold. > 0 stores sent mail as a
 	// skeleton + deduplicated attachment blobs; <= 0 keeps whole-raw.
 	dedupMinSize int
+	// disclaimers decides which disclaimer the sender's domain adds; nil = none.
+	disclaimers *store.DisclaimerPlanner
 	// sendLocks serialises concurrent submissions of one send ID within this
 	// process (a double click).
 	sendLocks keyedMutex
@@ -585,9 +589,11 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// sender's own Sent copy must fit, and so must every local recipient's
 	// INBOX copy (SMTP RCPT rejects an over-quota local recipient with a
 	// permanent 552; the web form has no per-recipient partial accept, so the
-	// whole send is refused and nothing is delivered). Both checks weigh the
-	// message size (msgSize, below) against the domain headroom, and both run
-	// once the message is built but before any blob, queue or mailbox write and
+	// whole send is refused and nothing is delivered). Each check weighs the
+	// size of the copy that party stores against the domain headroom: the
+	// sender's Sent copy (sentSize, below) and the local copy (msgSize, below),
+	// which can differ when a disclaimer is added only for external
+	// recipients. Both run once the message is built but before any blob, queue or mailbox write and
 	// before the rate limiters spend budget. Each local recipient and the sender
 	// are checked one at a time, so copies landing in one domain are not added
 	// together. The usage figure is recomputed periodically, so this is best
@@ -759,8 +765,6 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// Sent copy is the same message with a Bcc header added, so it is a second
 	// blob whenever there is a Bcc recipient; otherwise the two are one.
 	sentMsg := withBccHeader(rawMsg, bcc)
-	msgSize := int64(len(rawMsg))
-	sentSize := int64(len(sentMsg))
 
 	// Split recipients into local and external before any user-visible writes
 	// so pre-delivery rejection does not leave a partial Sent copy behind.
@@ -821,6 +825,27 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 		fromAddr, to, cc, bcc, subject, body, r.FormValue("body_mode"),
 		mode, replyMailbox, replyUIDStr,
 	}, attachmentFiles)
+
+	// The fingerprint above covers the form, not the disclaimer, so an admin
+	// editing the disclaimer never turns a retry of this send ID into a 409.
+	// localMsg goes to local recipients and group members, relayMsg to the
+	// outbound queue and sentMsg to the sender's Sent copy.
+	localMsg, relayMsg, sentMsg, derr := h.applyDisclaimer(userID, rawMsg, sentMsg, len(externalRecipients) > 0)
+	if derr != nil {
+		h.logger.Error("disclaimer: reading the domain disclaimer failed, refusing send", "user", userID, "error", derr)
+		composeError(w, r, "compose.errDisclaimer", http.StatusInternalServerError)
+		return
+	}
+	// deliveredMsg is the message the queue relays, or the local copy when
+	// nothing leaves the server.
+	deliveredMsg := localMsg
+	if len(externalRecipients) > 0 {
+		deliveredMsg = relayMsg
+	}
+	msgSize := int64(len(localMsg))
+	deliveredSize := int64(len(deliveredMsg))
+	sentSize := int64(len(sentMsg))
+
 	unlockSend := h.sendLocks.lock(userID + "/" + sendID)
 	defer unlockSend()
 	lg := &sendLog{h: h, userID: userID, sendID: sendID, fingerprint: fp}
@@ -930,13 +955,13 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// rawHash, metaAttachments and layout describe the delivered message
 	// (queue and envelopes); sentHash, sentAttachments and sentLayout the Sent
 	// copy. Without a Bcc recipient they are the same.
-	rawHash, metaAttachments, layout, err := h.storeSplit(userID, rawMsg, attachmentMeta)
+	rawHash, metaAttachments, layout, err := h.storeSplit(userID, deliveredMsg, attachmentMeta)
 	if err != nil {
 		composeError(w, r, "compose.errStoreMessage", http.StatusInternalServerError)
 		return
 	}
 	sentHash, sentAttachments, sentLayout := rawHash, metaAttachments, layout
-	if len(sentMsg) != len(rawMsg) {
+	if !bytes.Equal(sentMsg, deliveredMsg) {
 		sentHash, sentAttachments, sentLayout, err = h.storeSplit(userID, sentMsg, attachmentMeta)
 		if err != nil {
 			composeError(w, r, "compose.errStoreMessage", http.StatusInternalServerError)
@@ -970,7 +995,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	sharedMeta := meta
 	if sentHash != rawHash {
 		sharedMeta = proto.Clone(meta).(*bongov1.MailMeta)
-		sharedMeta.RawMessage = &bongov1.BlobRef{Hash: rawHash, Size: msgSize}
+		sharedMeta.RawMessage = &bongov1.BlobRef{Hash: rawHash, Size: deliveredSize}
 		sharedMeta.Attachments = metaAttachments
 		sharedMeta.Layout = layout
 	}
@@ -1013,6 +1038,20 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Journal copy, before any recipient copy is enqueued: a copy that cannot
+	// be written refuses the whole send with a generic temporary error that
+	// does not name journaling. The budgets above are already spent, which errs
+	// on the strict side as for the other late refusals.
+	if err := h.journalMessage(r.Context(), journalSend{
+		userID: userID, sendID: sendID, from: fromAddr, raw: deliveredMsg, rawHash: rawHash, split: len(layout) > 0,
+		local: append(slices.Clone(localRecipients), memberAddrs(members)...), external: externalRecipients,
+		groups: groupAddrs(groupRecipients), log: lg,
+	}); err != nil {
+		h.logger.Error("web: journaling failed, send refused", "user", userID, "error", err)
+		composeError(w, r, "compose.errTryLater", http.StatusServiceUnavailable)
+		return
+	}
+
 	// Hand local recipients to the inbound pipeline, the same path SMTP
 	// submission uses, so each recipient's rules and forwarding run. The
 	// envelope is Trusted with AuthUserId set to the author: compose is the
@@ -1020,10 +1059,12 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// comes only from the authenticated session, never from form input.
 	//
 	// Delivery is asynchronous: "sent" means accepted. Quota was checked above
-	// with the size the recompute counts (msgSize) for the sender and each
-	// local recipient, and the pipeline does not check it again, so it is
-	// checked exactly once. The pipeline stores its stamped copy (msgSize plus
-	// trace headers), the same small gap SMTP has with its declared SIZE.
+	// with the size the recompute counts for each copy (sentSize for the
+	// sender's Sent copy, msgSize for each local recipient; they differ when a
+	// disclaimer goes only on the external copies), and the pipeline does not
+	// check it again, so it is checked exactly once. The pipeline stores its
+	// stamped copy (msgSize plus trace headers), the same small gap SMTP has
+	// with its declared SIZE.
 	//
 	// One envelope per recipient: the rules stage takes one TargetMailbox and
 	// one delete verdict for a whole envelope, so a shared envelope would apply
@@ -1046,8 +1087,8 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 		// reads BlobHash as the full message, but rawHash is a skeleton when
 		// the Sent copy was split.
 		envHash := rawHash
-		if len(layout) > 0 {
-			wh, err := h.blobs.Put(rawMsg)
+		if len(layout) > 0 || !bytes.Equal(localMsg, deliveredMsg) {
+			wh, err := h.blobs.Put(localMsg)
 			if err != nil {
 				composeError(w, r, "compose.errStoreMessage", http.StatusInternalServerError)
 				return
@@ -1080,7 +1121,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// external relay keep the original. Spool writes and markers are as for a
 	// direct recipient: at-least-once, not atomic, up to the group size.
 	if pendingMembers && len(members) > 0 {
-		memberHash, err := h.putStamped(rawMsg, groupIDs)
+		memberHash, err := h.putStamped(localMsg, groupIDs)
 		if err != nil {
 			composeError(w, r, "compose.errStoreMessage", http.StatusInternalServerError)
 			return

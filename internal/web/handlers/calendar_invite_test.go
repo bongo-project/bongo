@@ -39,6 +39,10 @@ type fakeInviteSender struct {
 	err error
 }
 
+func (f *fakeInviteSender) DeliverNotice(userID, sessionEmail, from string, rcpts []string, raw []byte) ([]string, error) {
+	return f.DeliverGenerated(userID, sessionEmail, from, rcpts, raw)
+}
+
 func (f *fakeInviteSender) DeliverGenerated(userID, sessionEmail, from string, rcpts []string, raw []byte) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

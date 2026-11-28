@@ -785,6 +785,8 @@ templ AdminDomainDetail(d DomainInfo, email, flash string, isGlobalAdmin bool) {
 			<p class="admin-subtitle">{ t(ctx, "admin.domainDetailSubtitle") }</p>
 			if d.AliasOf == "" {
 				<p><a href={ templ.SafeURL(fmt.Sprintf("/admin/domains/%s/attachments", d.Name)) } class="btn-outline">{ t(ctx, "admin.attachments.title") }</a></p>
+				<p><a href={ templ.SafeURL(fmt.Sprintf("/admin/domains/%s/journal", d.Name)) } class="btn-outline">{ t(ctx, "admin.journal.title") }</a></p>
+				<p><a href={ templ.SafeURL(fmt.Sprintf("/admin/domains/%s/disclaimer", d.Name)) } class="btn-outline">{ t(ctx, "admin.disclaimer.title") }</a></p>
 			}
 			if d.AliasOf != "" {
 				<p class="u-text-muted">{ t(ctx, "admin.aliasOfShort") } <strong>{ d.AliasOf }</strong>. { t(ctx, "admin.aliasOfDetailHelp") }</p>

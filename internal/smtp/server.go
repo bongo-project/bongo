@@ -27,6 +27,7 @@ import (
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/authlimit"
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/journal"
 	"github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/observability"
@@ -53,6 +54,13 @@ type splitDeliverer interface {
 // with header lines in front, for local recipients of a group expansion.
 type blobStamper interface {
 	StampBlob(hash, header string) (string, error)
+}
+
+// messageJournaler copies an accepted message to its domains' journal
+// addresses. *journal.Journaler is the production implementation. An error
+// refuses the message with a temporary reply.
+type messageJournaler interface {
+	Journal(ctx context.Context, m journal.Message) error
 }
 
 // RelayQueuer enqueues an authenticated user's message for outbound relay.
@@ -92,6 +100,9 @@ type Backend struct {
 	// compose (keyed by user ID). nil = disabled. In memory and per node.
 	recipientRL *mail.RateLimiter
 
+	// disclaimers looks up the sender domain's disclaimer; nil = none.
+	disclaimers DisclaimerPlanner
+
 	// groups expands a group address at RCPT; groupFanout caps the member
 	// copies one sender may cause per hour (shared with web compose). Both nil
 	// on nodes without a store.
@@ -115,7 +126,14 @@ type Backend struct {
 	// greylister defers the first attempt of an unknown triplet at RCPT on the
 	// MX port. nil (the default) means greylisting is off.
 	greylister atomic.Pointer[Greylister]
+
+	// journaler writes journal reports before a message is enqueued. nil (the
+	// default) journals nothing; the agent-role fallback path never journals.
+	journaler messageJournaler
 }
+
+// SetJournaler sets the journaler. With none set no message is journaled.
+func (b *Backend) SetJournaler(j messageJournaler) { b.journaler = j }
 
 // Greylister decides whether a recipient on the MX port passes now. false
 // means answer 451 4.7.1. Its state lives in memory, never in Raft.
@@ -1130,6 +1148,16 @@ func (s *Session) Data(r io.Reader) error {
 		}
 	}
 
+	// A message from an authenticated submitter may need its domain's
+	// disclaimer. The setting is read before anything is stored, and a read
+	// failure is a temporary error: sending without it would be the wrong
+	// failure. MX traffic is never from the domain's users and is not looked up.
+	plan, perr := s.disclaimerPlan()
+	if perr != nil {
+		observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+		return s.dataFailure("disclaimer policy", perr)
+	}
+
 	// Build the header prefix streamed ahead of the message body (no full-message
 	// buffering). A Received header is added on every inbound hop so forwarding
 	// loops accumulate hops and can be detected and broken downstream.
@@ -1153,7 +1181,14 @@ func (s *Session) Data(r io.Reader) error {
 		// recipients, so a message with both stores the original once and then
 		// a stamped blob; the members still share exactly one blob.
 		groupHdr := s.groupHeaderBlock()
-		if groupHdr != "" && len(s.externalRcpts) == 0 {
+		if plan != nil {
+			return s.dataDisclaimer(sd, plan, r, prefix.String(), groupHdr, sourceIP)
+		}
+		// With a journaler the original is stored without the loop header even
+		// when nobody is relayed, so the journal copy never carries an
+		// internal header.
+		stampApart := groupHdr != "" && (len(s.externalRcpts) > 0 || s.backend.journaler != nil)
+		if groupHdr != "" && !stampApart {
 			reader = io.MultiReader(strings.NewReader(groupHdr), reader)
 		}
 		blobHash, err := sd.StoreBlob(reader)
@@ -1162,7 +1197,7 @@ func (s *Session) Data(r io.Reader) error {
 			return s.dataFailure("store blob", err)
 		}
 		localHash := blobHash
-		if groupHdr != "" && len(s.externalRcpts) > 0 {
+		if stampApart {
 			st, ok := s.backend.deliverer.(blobStamper)
 			if !ok {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
@@ -1173,51 +1208,12 @@ func (s *Session) Data(r io.Reader) error {
 				return s.dataFailure("stamp blob", err)
 			}
 		}
-		if len(s.localRcpts) > 0 {
-			if err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP)); err != nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("local delivery", err)
-			}
+		if err := s.journalMessage(blobHash); err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return err
 		}
-		if len(s.externalRcpts) > 0 {
-			if s.backend.relayQueue == nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				s.logger.Error("smtp: outbound relay unavailable", "from", s.from)
-				return &gosmtp.SMTPError{Code: 451, EnhancedCode: gosmtp.EnhancedCode{4, 3, 0}, Message: "Outbound relay temporarily unavailable"}
-			}
-			out := &bongov1.OutboundMessage{
-				Id:          uuid.New().String(),
-				SenderId:    s.userID,
-				SenderEmail: s.from,
-				Recipients:  s.externalRcpts,
-				BlobHash:    blobHash,
-				Origin:      bongov1.OutboundOrigin_OUTBOUND_ORIGIN_LOCAL,
-				DsnRet:      s.dsnRet,
-				DsnEnvid:    s.dsnEnvID,
-			}
-			for i, to := range s.externalRcpts {
-				d := s.externalDSN[i]
-				if d == (RcptDSN{}) {
-					continue
-				}
-				out.RecipientDsn = append(out.RecipientDsn, &bongov1.RecipientDSN{
-					Address:   to,
-					Notify:    d.Notify,
-					OrcptType: d.ORCPTType,
-					Orcpt:     d.ORCPT,
-				})
-			}
-			// Partial failure: EnqueueLocal above has already committed its
-			// N envelopes (one per local recipient), so returning 451 here
-			// makes the sender retry the whole message and the local
-			// recipients receive a duplicate. That is deliberate: a
-			// duplicate is recoverable, a lost message is not, and the two
-			// queues cannot be committed atomically.
-			if err := s.backend.relayQueue.Enqueue(out); err != nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("enqueue relay", err)
-			}
-			s.logger.Info("smtp: outbound relay enqueued", "from", s.from, "recipients", s.externalRcpts)
+		if err := s.finishSplit(sd, blobHash, localHash, sourceIP); err != nil {
+			return err
 		}
 		observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
 		s.logger.Info("smtp: message accepted", "from", s.from, "local", s.localRcpts, "relay", s.externalRcpts)
@@ -1240,6 +1236,58 @@ func (s *Session) Data(r io.Reader) error {
 
 	observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
 	s.logger.Info("smtp: message delivered", "from", s.from, "recipients", s.localRcpts)
+	return nil
+}
+
+// finishSplit hands a stored message to its recipients: one envelope per local
+// recipient for localHash and one outbound relay entry for relayHash.
+func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP string) error {
+	if len(s.localRcpts) > 0 {
+		if err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP)); err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return s.dataFailure("local delivery", err)
+		}
+	}
+	if len(s.externalRcpts) > 0 {
+		if s.backend.relayQueue == nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			s.logger.Error("smtp: outbound relay unavailable", "from", s.from)
+			return &gosmtp.SMTPError{Code: 451, EnhancedCode: gosmtp.EnhancedCode{4, 3, 0}, Message: "Outbound relay temporarily unavailable"}
+		}
+		out := &bongov1.OutboundMessage{
+			Id:          uuid.New().String(),
+			SenderId:    s.userID,
+			SenderEmail: s.from,
+			Recipients:  s.externalRcpts,
+			BlobHash:    relayHash,
+			Origin:      bongov1.OutboundOrigin_OUTBOUND_ORIGIN_LOCAL,
+			DsnRet:      s.dsnRet,
+			DsnEnvid:    s.dsnEnvID,
+		}
+		for i, to := range s.externalRcpts {
+			d := s.externalDSN[i]
+			if d == (RcptDSN{}) {
+				continue
+			}
+			out.RecipientDsn = append(out.RecipientDsn, &bongov1.RecipientDSN{
+				Address:   to,
+				Notify:    d.Notify,
+				OrcptType: d.ORCPTType,
+				Orcpt:     d.ORCPT,
+			})
+		}
+		// Partial failure: EnqueueLocal above has already committed its
+		// N envelopes (one per local recipient), so returning 451 here
+		// makes the sender retry the whole message and the local
+		// recipients receive a duplicate. That is deliberate: a
+		// duplicate is recoverable, a lost message is not, and the two
+		// queues cannot be committed atomically.
+		if err := s.backend.relayQueue.Enqueue(out); err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return s.dataFailure("enqueue relay", err)
+		}
+		s.logger.Info("smtp: outbound relay enqueued", "from", s.from, "recipients", s.externalRcpts)
+	}
 	return nil
 }
 
@@ -1294,6 +1342,39 @@ func (s *Session) dataFailure(stage string, err error) error {
 	}
 	s.logger.Error("smtp: data phase failed", "stage", stage, "from", s.from, "ip", s.remoteIP, "error", err)
 	return &gosmtp.SMTPError{Code: 451, EnhancedCode: gosmtp.EnhancedCode{4, 3, 0}, Message: "Temporary local error, please try again later"}
+}
+
+// journalMessage copies the accepted message to its domains' journal
+// addresses before anything is enqueued. blobHash is the message as it goes
+// out, never the group-stamped copy local members receive. A failure answers
+// 451 4.3.0 with the same generic text as any other temporary local error:
+// users cannot see that journaling exists. Nothing has been enqueued yet, so
+// the client's retry repeats the whole message; a report that was written
+// before a later failure is then written again (at-least-once).
+func (s *Session) journalMessage(blobHash string) error {
+	if s.backend.journaler == nil {
+		return nil
+	}
+	var groups []string
+	for _, ge := range s.groupState.groups {
+		groups = append(groups, ge.rcpt)
+	}
+	authUser := ""
+	if s.authed {
+		authUser = s.userID
+	}
+	err := s.backend.journaler.Journal(context.Background(), journal.Message{
+		EnvelopeSender: s.from,
+		AuthUserID:     authUser,
+		Local:          s.localRcpts,
+		External:       s.externalRcpts,
+		Groups:         groups,
+		BlobHash:       blobHash,
+	})
+	if err != nil {
+		return s.dataFailure("journal", err)
+	}
+	return nil
 }
 
 // checkSendAs enforces the send-as policy for one address on an authenticated
