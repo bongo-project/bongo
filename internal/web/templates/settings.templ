@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -148,10 +149,9 @@ templ SettingsPage(prefs *bongov1.UserPreferences, email string, flash string, f
 										<div class="settings-row-title">{ t(ctx, "settings.language") }</div>
 									</div>
 									<select name="locale" id="locale" class="settings-select">
-										<option value="en" selected?={ prefs.Locale == "en" || prefs.Locale == "" }>{ t(ctx, "settings.langEn") }</option>
-										<option value="fr" selected?={ prefs.Locale == "fr" }>{ t(ctx, "settings.langFr") }</option>
-										<option value="de" selected?={ prefs.Locale == "de" }>{ t(ctx, "settings.langDe") }</option>
-										<option value="es" selected?={ prefs.Locale == "es" }>{ t(ctx, "settings.langEs") }</option>
+										for _, l := range i18n.AvailableLocales() {
+											<option value={ l.Code } selected?={ l.Code == selectedLocale(prefs.Locale) }>{ localeLabel(ctx, l.Name, l.Beta) }</option>
+										}
 									</select>
 								</div>
 								<div class="settings-row">

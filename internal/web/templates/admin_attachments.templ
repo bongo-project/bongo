@@ -4,6 +4,7 @@ package templates
 type LocaleOption struct {
 	Code string
 	Name string
+	Beta bool
 }
 
 // AttachmentPolicyForm is the data of the attachment policy page.
@@ -79,7 +80,7 @@ templ AdminAttachmentPolicy(f AttachmentPolicyForm, email string) {
 						<select name="language" id="att_language" class="form-select">
 							<option value="" selected?={ f.Language == "" }>{ t(ctx, "admin.attachments.languageDefault") }</option>
 							for _, l := range f.Languages {
-								<option value={ l.Code } selected?={ l.Code == f.Language }>{ l.Name }</option>
+								<option value={ l.Code } selected?={ l.Code == f.Language }>{ localeLabel(ctx, l.Name, l.Beta) }</option>
 							}
 						</select>
 					</div>

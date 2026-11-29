@@ -7,6 +7,8 @@ import (
 	"embed"
 	"encoding/json"
 	"log/slog"
+	"slices"
+	"strings"
 
 	goi18n "github.com/nicksnyder/go-i18n/v2/i18n"
 	"golang.org/x/text/language"
@@ -15,18 +17,72 @@ import (
 //go:embed messages/*.json
 var messageFiles embed.FS
 
-// LocaleInfo holds display information for a supported locale.
+// LocaleInfo describes one locale the web UI offers.
 type LocaleInfo struct {
+	// Code is the BCP 47 tag stored in user preferences, sent as the
+	// html lang attribute and passed to T, for example "en" or "pt-BR".
 	Code string
+	// Name is the language's own name for itself, shown untranslated in
+	// every selector.
 	Name string
+	// Beta marks a catalogue that is offered but still awaits review by a
+	// native speaker; selectors label it with settings.languageBeta.
+	Beta bool
 }
 
-// supportedLocales lists all locales with their display names.
-var supportedLocales = []LocaleInfo{
+// availableLocales is the single list of offered locales, in the order the
+// selectors show them. Adding a locale is its catalogue in messages/ (named
+// by fileName) plus one entry here.
+var availableLocales = []LocaleInfo{
 	{Code: "en", Name: "English"},
 	{Code: "fr", Name: "Français"},
 	{Code: "de", Name: "Deutsch"},
 	{Code: "es", Name: "Español"},
+	{Code: "pt-BR", Name: "Português (Brasil)", Beta: true},
+}
+
+// fileName returns the catalogue file of a locale code: the code with "-"
+// written as "_" ("pt-BR" is messages/pt_BR.json). go-i18n reads the tag
+// from the file name and parses "pt_BR" as pt-BR.
+func fileName(code string) string {
+	return "messages/" + strings.ReplaceAll(code, "-", "_") + ".json"
+}
+
+// AvailableLocales returns the offered locales in display order. It needs no
+// Init and returns a copy the caller may change.
+func AvailableLocales() []LocaleInfo {
+	return slices.Clone(availableLocales)
+}
+
+// SupportedLocale reports whether code is exactly one of the offered codes.
+func SupportedLocale(code string) bool {
+	return slices.ContainsFunc(availableLocales, func(l LocaleInfo) bool { return l.Code == code })
+}
+
+// MatchLocale maps a language tag to an offered code. The tag is parsed as
+// BCP 47, so case and "_" do not matter ("pt-br" and "pt_BR" are "pt-BR").
+// A tag with no exact match takes the first offered locale of the same
+// language ("pt" and "pt-PT" are "pt-BR", "en-GB" is "en"). It reports false
+// for an empty, malformed or unoffered language.
+func MatchLocale(tag string) (string, bool) {
+	t, err := language.Parse(tag)
+	if err != nil || t == language.Und {
+		return "", false
+	}
+	want := t.String()
+	for _, l := range availableLocales {
+		if strings.EqualFold(l.Code, want) {
+			return l.Code, true
+		}
+	}
+	base, _ := t.Base()
+	for _, l := range availableLocales {
+		lb, _ := language.Make(l.Code).Base()
+		if lb == base {
+			return l.Code, true
+		}
+	}
+	return "", false
 }
 
 // I18n wraps go-i18n Bundle with a simplified API.
@@ -72,8 +128,8 @@ func NewI18n(defaultLocale string) *I18n {
 	bundle := goi18n.NewBundle(tag)
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
 
-	for _, locale := range supportedLocales {
-		filename := "messages/" + locale.Code + ".json"
+	for _, locale := range availableLocales {
+		filename := fileName(locale.Code)
 		if _, err := bundle.LoadMessageFileFS(messageFiles, filename); err != nil {
 			slog.Warn("i18n: failed to load message file", "file", filename, "error", err)
 		}
@@ -107,29 +163,5 @@ func (i *I18n) T(locale, messageID string, data ...map[string]interface{}) strin
 		// Message not found: return the ID as a safe fallback.
 		return messageID
 	}
-	return result
-}
-
-// Locales returns the supported locales, with no need for Init to have run.
-func Locales() []LocaleInfo {
-	out := make([]LocaleInfo, len(supportedLocales))
-	copy(out, supportedLocales)
-	return out
-}
-
-// SupportedLocale reports whether code is one of the supported locale codes.
-func SupportedLocale(code string) bool {
-	for _, l := range supportedLocales {
-		if l.Code == code {
-			return true
-		}
-	}
-	return false
-}
-
-// AvailableLocales returns the list of locales that have message files.
-func (i *I18n) AvailableLocales() []LocaleInfo {
-	result := make([]LocaleInfo, len(supportedLocales))
-	copy(result, supportedLocales)
 	return result
 }
