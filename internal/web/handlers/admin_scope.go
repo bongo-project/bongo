@@ -40,8 +40,8 @@ func requireDomainAccess(w http.ResponseWriter, scope middleware.AdminScope, dom
 // denied or the profile cannot be loaded (the HTTP response has already been
 // written in that case).
 func (h *AdminHandler) requireUserAccess(w http.ResponseWriter, scope middleware.AdminScope, userID string) (*bongov1.UserProfile, bool) {
-	profile, err := h.loadProfile(userID)
-	if err != nil {
+	profile, found, allowed := h.checkUserAccess(scope, userID)
+	if !found {
 		if scope.Global {
 			// Global admins get an informative 404.
 			http.Error(w, "user not found", http.StatusNotFound)
@@ -51,16 +51,31 @@ func (h *AdminHandler) requireUserAccess(w http.ResponseWriter, scope middleware
 		}
 		return nil, false
 	}
-	domain := domainFromEmail(profile.Email)
-	if !scope.HasDomain(domain) {
-		http.Error(w, "Forbidden", http.StatusForbidden)
-		return nil, false
-	}
-	if !scope.Global && !h.targetWithinScope(profile, userID, scope) {
+	if !allowed {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return nil, false
 	}
 	return profile, true
+}
+
+// checkUserAccess is the decision behind requireUserAccess, without a
+// response, for a route that answers its refusals differently. found is false
+// when the profile cannot be loaded; allowed is true only when the caller's
+// scope covers the user's primary domain and, for a domain admin, every domain
+// the user holds addresses in (targetWithinScope). Every access check on a
+// user goes through here, so the two cannot drift apart.
+func (h *AdminHandler) checkUserAccess(scope middleware.AdminScope, userID string) (profile *bongov1.UserProfile, found, allowed bool) {
+	profile, err := h.loadProfile(userID)
+	if err != nil {
+		return nil, false, false
+	}
+	if !scope.HasDomain(domainFromEmail(profile.Email)) {
+		return profile, true, false
+	}
+	if !scope.Global && !h.targetWithinScope(profile, userID, scope) {
+		return profile, true, false
+	}
+	return profile, true, true
 }
 
 // requireTargetUser checks the second object of a domain-scoped write: the

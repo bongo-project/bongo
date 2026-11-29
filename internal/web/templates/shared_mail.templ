@@ -184,6 +184,9 @@ templ SharedMessageContent(p SharedMessagePage) {
 						<span class="inline-icon">@Icon("alert", "") { t(ctx, "mail.remoteImagesBlocked") }</span>
 					</div>
 				}
+				if msg.SMIME != nil {
+					@SMIMEBadge(msg.SMIME)
+				}
 				<div class="msg-body">
 					if msg.MIMETooComplex {
 						<p><em>{ t(ctx, "mail.tooComplex") }</em></p>

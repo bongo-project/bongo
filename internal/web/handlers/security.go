@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/security"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
@@ -46,6 +47,10 @@ type SecurityHandler struct {
 	tlsEnabled    bool
 	limiter       ReauthLimiter
 	appPasswords  *auth.AppPasswords // nil on a node without the service
+	// passwords checks the account password on re-authentication, so a
+	// directory account is verified against the directory. Nil checks the
+	// stored hash only.
+	passwords AccountPasswordVerifier
 	// clientSettings supplies the server settings shown on Add a device; nil
 	// shows the password and user name only.
 	clientSettings func(*http.Request) ClientSettings
@@ -55,6 +60,27 @@ type SecurityHandler struct {
 	// qrEncode turns a link into the PNG data URI shown on the page. It is a
 	// field so a test can capture the encoded string; nil uses encodeQRDataURI.
 	qrEncode func(link string) (string, error)
+}
+
+// AccountPasswordVerifier checks an account password for re-authentication.
+// *auth.LocalAuth satisfies it.
+type AccountPasswordVerifier interface {
+	VerifyAccountPassword(profile *bongov1.UserProfile, password string) bool
+}
+
+// SetPasswordVerifier wires the account password check used by
+// re-authentication.
+func (h *SecurityHandler) SetPasswordVerifier(v AccountPasswordVerifier) { h.passwords = v }
+
+// verifyPassword is the account password check of re-authentication.
+func (h *SecurityHandler) verifyPassword(profile *bongov1.UserProfile, password string) bool {
+	if h.passwords != nil {
+		return h.passwords.VerifyAccountPassword(profile, password)
+	}
+	if profile.AuthSource == auth.AuthSourceLDAP {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword(profile.PasswordHash, []byte(password)) == nil
 }
 
 // NewSecurityHandler creates a SecurityHandler.
@@ -273,6 +299,12 @@ var hashPassword = bcrypt.GenerateFromPassword
 func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
 
+	// A directory account's password is changed in the directory.
+	if p, err := h.loadProfile(userID); err == nil && p.AuthSource == auth.AuthSourceLDAP {
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "security.errPasswordManagedByDirectory"), http.StatusForbidden)
+		return
+	}
+
 	currentPassword := r.FormValue("current_password")
 	newPassword := r.FormValue("new_password")
 	confirmPassword := r.FormValue("confirm_password")
@@ -320,6 +352,13 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 		defer lockUser(userID)()
 		profile, ok := h.reauthenticate(w, r, userID, email, currentPassword, securityPath)
 		if !ok {
+			return nil, false
+		}
+		// Checked again on the profile that is written: the first check is
+		// skipped when its read fails, and the account may have moved to the
+		// directory since.
+		if profile.AuthSource == auth.AuthSourceLDAP {
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "security.errPasswordManagedByDirectory"), http.StatusForbidden)
 			return nil, false
 		}
 		profile.PasswordHash = hash
@@ -406,8 +445,7 @@ func (h *SecurityHandler) reauthenticate(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "Failed to load profile", http.StatusInternalServerError)
 		return nil, false
 	}
-	if err != nil || profile.Disabled ||
-		bcrypt.CompareHashAndPassword(profile.PasswordHash, []byte(password)) != nil {
+	if err != nil || profile.Disabled || !h.verifyPassword(profile, password) {
 		h.fail(ip, email)
 		http.Redirect(w, r, withFlash(back, flashSecurityInvalidPassword), http.StatusSeeOther)
 		return nil, false

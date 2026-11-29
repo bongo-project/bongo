@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
@@ -41,6 +42,14 @@ type LocalAuth struct {
 	// apps is nil until SetAppPasswords: NewLocalAuth runs before Raft starts,
 	// and an edge node has no app passwords at all.
 	apps *AppPasswords
+	// dir is nil unless an LDAP directory is configured (SetDirectory).
+	dir     Directory
+	applier RaftApplier
+	// mailboxes creates the standard folders of an auto-provisioned account;
+	// nil skips that (SetDefaultMailboxes).
+	mailboxes MailboxEnsurer
+	// provLocks serialise auto-provisioning of one address on this node.
+	provLocks [64]sync.Mutex
 }
 
 // SetAppPasswords enables app passwords on the protocol path. Call it before
@@ -84,42 +93,63 @@ func (a *LocalAuth) Authenticate(username, password string) (string, error) {
 // profile a concurrent password reset may have replaced.
 func (a *LocalAuth) AuthenticateProfile(username, password string) (string, *bongov1.UserProfile, error) {
 	// Look up user ID from system.db by username (email).
-	userID, err := a.lookupUserID(username)
+	userID, profile, verified, err := a.resolveLogin(username, password)
 	if err != nil {
-		// Equalize timing with the valid-user path (see dummyBcryptHash).
-		_ = compareHash(dummyBcryptHash, []byte(password))
-		return "", nil, ErrBadCredentials
+		return "", nil, err
 	}
 
-	// Read the profile protobuf from Pebble.
-	key := []byte(fmt.Sprintf("/user/%s/profile", userID))
-	data, err := a.store.Get(key)
-	if err != nil {
-		_ = compareHash(dummyBcryptHash, []byte(password))
-		return "", nil, ErrBadCredentials
+	// bcrypt compare (the directory bind, for a directory account, plus one
+	// dummy compare: see verifyPassword).
+	if !verified {
+		entry, err := a.verifyPassword(profile, password)
+		if err != nil {
+			return "", nil, ErrBadCredentials
+		}
+		if entry != nil {
+			if err := a.syncAdmin(userID, profile, entry.Admin); err != nil {
+				return "", nil, ErrBadCredentials
+			}
+		}
 	}
 
-	var profile bongov1.UserProfile
-	if err := proto.Unmarshal(data, &profile); err != nil {
-		return "", nil, fmt.Errorf("parsing profile: %w", err)
-	}
-
-	// bcrypt compare.
-	if err := compareHash(profile.PasswordHash, []byte(password)); err != nil {
-		return "", nil, ErrBadCredentials
-	}
-
-	if err := CheckStanding(&profile); err != nil {
+	if err := CheckStanding(profile); err != nil {
 		return "", nil, err
 	}
 
 	// Web access switched off for this account: the same refusal as a wrong
 	// password, after the same single bcrypt comparison.
-	if store.FeatureDisabled(&profile, store.FeatureWeb) {
+	if store.FeatureDisabled(profile, store.FeatureWeb) {
 		return "", nil, ErrBadCredentials
 	}
 
-	return userID, &profile, nil
+	return userID, profile, nil
+}
+
+// resolveLogin finds the local profile for username. An unknown or unreadable
+// user costs the dummy bcrypt compare and ErrBadCredentials, unless the
+// directory auto-provisions it: then the account was just created and the
+// directory already verified the password (verified is true and the one
+// bcrypt compare is spent here).
+func (a *LocalAuth) resolveLogin(username, password string) (userID string, profile *bongov1.UserProfile, verified bool, err error) {
+	userID, lerr := a.lookupUserID(username)
+	if lerr != nil {
+		id, p := a.provisionOnLogin(username, password)
+		if p == nil {
+			return "", nil, false, ErrBadCredentials
+		}
+		return id, p, true, nil
+	}
+	data, gerr := a.store.Get([]byte(fmt.Sprintf("/user/%s/profile", userID)))
+	if gerr != nil {
+		// Equalize timing with the valid-user path (see dummyBcryptHash).
+		_ = compareHash(dummyBcryptHash, []byte(password))
+		return "", nil, false, ErrBadCredentials
+	}
+	profile = &bongov1.UserProfile{}
+	if err := proto.Unmarshal(data, profile); err != nil {
+		return "", nil, false, fmt.Errorf("parsing profile: %w", err)
+	}
+	return userID, profile, false, nil
 }
 
 // AuthenticateProtocol is the credential check for IMAP, POP3, SMTP submission
@@ -153,25 +183,18 @@ func (a *LocalAuth) AuthenticateProfile(username, password string) (string, *bon
 // old session would then count as live. It stays the same user, so this is
 // accepted rather than compared by hash.
 func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (string, *bongov1.UserProfile, string, error) {
-	userID, err := a.lookupUserID(username)
+	userID, profile, verified, err := a.resolveLogin(username, password)
 	if err != nil {
-		_ = compareHash(dummyBcryptHash, []byte(password))
-		return "", nil, "", ErrBadCredentials
-	}
-	data, err := a.store.Get([]byte(fmt.Sprintf("/user/%s/profile", userID)))
-	var profile bongov1.UserProfile
-	if err == nil {
-		err = proto.Unmarshal(data, &profile)
-	}
-	if err != nil {
-		_ = compareHash(dummyBcryptHash, []byte(password))
-		return "", nil, "", ErrBadCredentials
+		return "", nil, "", err
 	}
 
 	// The one place the credential kind is known.
 	var used *bongov1.AppPassword
 	id, secret, shaped := ParseAppPassword(password)
-	if shaped && a.apps != nil {
+	switch {
+	case verified:
+		// Just provisioned: the directory checked the password.
+	case shaped && a.apps != nil:
 		rec, found, rerr := a.apps.records.Get(userID, id)
 		switch {
 		case rerr != nil || (found && len(rec.PasswordHash) == 0):
@@ -183,13 +206,20 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 				return "", nil, "", ErrBadCredentials
 			}
 			used = rec
+			// The directory is not asked for the password, but a user it
+			// no longer has must not get in with a device password.
+			if !a.directoryLive(profile) {
+				return "", nil, "", ErrBadCredentials
+			}
 		default:
-			if compareHash(profile.PasswordHash, []byte(password)) != nil {
+			if _, err := a.verifyPassword(profile, password); err != nil {
 				return "", nil, "", ErrBadCredentials
 			}
 		}
-	} else if compareHash(profile.PasswordHash, []byte(password)) != nil {
-		return "", nil, "", ErrBadCredentials
+	default:
+		if _, err := a.verifyPassword(profile, password); err != nil {
+			return "", nil, "", ErrBadCredentials
+		}
 	}
 
 	// The per-account switch: with it on, only an app password passes. It runs
@@ -197,18 +227,18 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 	// and returns the same error as a wrong password. It also needs TOTP, so a
 	// flag left behind by a node that cleared 2FA (an earlier binary does not
 	// know the field) cannot lock the account out of its mail clients.
-	if used == nil && profileEnforcesAppPasswords(&profile) {
+	if used == nil && profileEnforcesAppPasswords(profile) {
 		return "", nil, "", ErrBadCredentials
 	}
 
 	// A feature an admin switched off for this account (feature is one of the
 	// store.Feature* names for the calling protocol). Same place, same cost
 	// and same error as the check above.
-	if store.FeatureDisabled(&profile, feature) {
+	if store.FeatureDisabled(profile, feature) {
 		return "", nil, "", ErrBadCredentials
 	}
 
-	if err := CheckStanding(&profile); err != nil {
+	if err := CheckStanding(profile); err != nil {
 		return "", nil, "", err
 	}
 	// The id is returned only when a record actually authenticated. The parsed
@@ -221,7 +251,7 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 		a.apps.recordUse(userID, used)
 		appPasswordID = id
 	}
-	return userID, &profile, appPasswordID, nil
+	return userID, profile, appPasswordID, nil
 }
 
 func (a *LocalAuth) lookupUserID(username string) (string, error) {
@@ -295,6 +325,18 @@ func (a *LocalAuth) AccountState(userID, appPasswordID, feature string) (Account
 	var profile bongov1.UserProfile
 	if err := proto.Unmarshal(data, &profile); err != nil {
 		return AccountState{}, fmt.Errorf("parsing profile: %w", err)
+	}
+	// A directory account is live only while the directory still has it
+	// (cached for ldapauth.CacheTTL). An unknown state is an error, so the
+	// caller applies its own fail-closed policy.
+	if profile.AuthSource == AuthSourceLDAP {
+		state, err := a.DirectoryState(&profile)
+		if err != nil {
+			return AccountState{}, err
+		}
+		if !state.Found {
+			return AccountState{Missing: true}, nil
+		}
 	}
 	st := AccountState{
 		Disabled:        profile.Disabled,

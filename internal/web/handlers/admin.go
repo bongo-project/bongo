@@ -50,6 +50,7 @@ type AdminHandler struct {
 	applier      store.RaftApplier
 	queueStore   *queue.QueueStore
 	journals     *store.JournalStore // nil = journal accounts are not protected from deletion
+	exports      ExportService       // nil = this node offers no account export
 	gossip       GossipLister
 	raftState    RaftStateGetter
 	logger       *slog.Logger
@@ -63,6 +64,8 @@ type AdminHandler struct {
 	search       *store.SearchManager
 	domainAdmin  *store.DomainAdminStore
 	appPasswords *auth.AppPasswords // nil on a node without the service
+	// directory is nil unless an LDAP directory is configured.
+	directory DirectoryInfo
 	// serviceCfg and servicePending feed the service overview (SetServiceOverview).
 	serviceCfg     *config.Config
 	servicePending PendingRestartReader
@@ -309,7 +312,7 @@ func (h *AdminHandler) NewUserForm(w http.ResponseWriter, r *http.Request) {
 		}
 		domains = filtered
 	}
-	templ.Handler(templates.AdminUserForm(nil, domains, true, email, "")).ServeHTTP(w, r)
+	templ.Handler(templates.AdminUserFormWith(nil, domains, true, email, "", templates.AdminUserFormOpts{DirectoryAvailable: h.directoryAvailable()})).ServeHTTP(w, r)
 }
 
 // CreateUser creates a new user.
@@ -338,6 +341,11 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 	displayName := r.FormValue("display_name")
 	password := r.FormValue("password")
+	fromDirectory := r.FormValue("auth_source") == auth.AuthSourceLDAP
+	if fromDirectory && !h.directoryAvailable() {
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errNoDirectory"), http.StatusBadRequest)
+		return
+	}
 	// Field-level guard: only global admins may set the is_admin flag.
 	// A domain-admin submitting is_admin=1 is silently treated as is_admin=0.
 	isAdmin := scope.Global && r.FormValue("is_admin") == "1"
@@ -345,7 +353,7 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 	resource := isResourceForm(r)
 	shared := isSharedForm(r)
-	if password == "" && !resource && !shared {
+	if password == "" && !resource && !shared && !fromDirectory {
 		http.Error(w, "password is required", http.StatusBadRequest)
 		return
 	}
@@ -383,8 +391,16 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Create user via auth package.
-	userID, err := auth.CreateUser(h.applier, h.metadata, newEmail, displayName, password, false)
+	// Create user via auth package. A directory account gets no password: the
+	// directory checks it, and the admin flag follows the admin group when one
+	// is configured.
+	var userID string
+	if fromDirectory {
+		isAdmin = isAdmin && !h.directory.AdminManagedByDirectory()
+		userID, err = auth.CreateDirectoryUser(h.applier, h.metadata, newEmail, displayName, false)
+	} else {
+		userID, err = auth.CreateUser(h.applier, h.metadata, newEmail, displayName, password, false)
+	}
 	if err != nil {
 		if errors.Is(err, auth.ErrAccountExists) {
 			http.Error(w, "an account or alias already uses that address", http.StatusConflict)
@@ -445,6 +461,9 @@ func (h *AdminHandler) renderUserForm(w http.ResponseWriter, r *http.Request, em
 		ResourceType: profile.ResourceType,
 		Capacity:     profile.Capacity,
 
+		DirectoryAccount:   profile.AuthSource == auth.AuthSourceLDAP,
+		AdminFromDirectory: h.adminFromDirectory(profile),
+
 		AppPasswordsAvailable: h.appPasswords != nil,
 		TwoFactorEnabled:      profile.TotpEnabled && !viewerIs(r, userID),
 	}
@@ -478,6 +497,7 @@ func (h *AdminHandler) renderUserForm(w http.ResponseWriter, r *http.Request, em
 	if profile.Kind == auth.SharedKind {
 		info.Members = h.sharedMemberInfos(profile)
 	}
+	h.fillExports(r, info)
 
 	templ.Handler(templates.AdminUserForm(info, nil, false, email, flash)).ServeHTTP(w, r)
 }
@@ -519,7 +539,17 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if scope.Global && profile.Kind != auth.SharedKind {
 		// A shared inbox is never an administrator.
-		profile.IsAdmin = r.FormValue("is_admin") == "1"
+		if h.adminFromDirectory(profile) {
+			// The directory's admin group decides: a submitted value that
+			// differs is refused instead of being quietly ignored. (A disabled
+			// checkbox is not submitted at all.)
+			if _, sent := r.Form["is_admin"]; sent && (r.FormValue("is_admin") == "1") != profile.IsAdmin {
+				http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errAdminFromDirectory"), http.StatusUnprocessableEntity)
+				return
+			}
+		} else {
+			profile.IsAdmin = r.FormValue("is_admin") == "1"
+		}
 	}
 	if quotaStr != "" {
 		if q, err := strconv.ParseInt(quotaStr, 10, 64); err == nil {
@@ -621,7 +651,11 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errNoPassword"), http.StatusBadRequest)
 		return
 	}
-
+	// A directory account's password lives in the directory.
+	if first.AuthSource == auth.AuthSourceLDAP {
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errDirectoryPassword"), http.StatusBadRequest)
+		return
+	}
 	// Generate the password and hash it with no lock held: bcrypt is slow and
 	// must not stall this user's login and logout.
 	buf := make([]byte, 8)
@@ -648,7 +682,7 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		unlock()
 		return
 	}
-	if profile.Kind != "" {
+	if profile.Kind != "" || profile.AuthSource == auth.AuthSourceLDAP {
 		unlock()
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errNoPassword"), http.StatusBadRequest)
 		return
@@ -674,6 +708,26 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
 	_, email := middleware.UserFromContext(r.Context())
 	h.renderUserForm(w, r, email, userID, profile, "", tempPassword)
+}
+
+// DirectoryInfo is what the admin pages need to know about the LDAP
+// directory. *auth.LocalAuth satisfies it.
+type DirectoryInfo interface {
+	HasDirectory() bool
+	AdminManagedByDirectory() bool
+}
+
+// SetDirectory wires the directory description (nil: no directory).
+func (h *AdminHandler) SetDirectory(d DirectoryInfo) { h.directory = d }
+
+func (h *AdminHandler) directoryAvailable() bool {
+	return h.directory != nil && h.directory.HasDirectory()
+}
+
+// adminFromDirectory reports whether the directory's admin group decides the
+// administrator flag of this account.
+func (h *AdminHandler) adminFromDirectory(p *bongov1.UserProfile) bool {
+	return p.AuthSource == auth.AuthSourceLDAP && h.directory != nil && h.directory.AdminManagedByDirectory()
 }
 
 // SetAppPasswords wires the app password service.
@@ -796,6 +850,17 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		deleted++
+	}
+
+	// Cascade: stop a running export of this account and delete its files.
+	// They are node-local files under the data directory, not keys, so the
+	// prefix delete above does not reach them. Best-effort: the user IS
+	// deleted either way and the failure is logged; an export made on another
+	// node is removed by that node's sweep, which notices the profile is gone.
+	if h.exports != nil {
+		if eErr := h.exports.DeleteUser(userID); eErr != nil {
+			h.logger.Warn("admin: delete cascade: failed to remove export files", "user_id", userID, "error", eErr)
+		}
 	}
 
 	// Cascade: remove this user's entries from the global address index.

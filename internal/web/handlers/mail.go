@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/bongo-project/bongo/internal/imip"
 	internalmail "github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/mimesafe"
+	"github.com/bongo-project/bongo/internal/smime"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	"github.com/bongo-project/bongo/internal/web/templates"
@@ -101,11 +103,14 @@ type MailHandler struct {
 	bayes        *antispam.BayesFilter
 	trainLimiter *internalmail.RateLimiter
 	sanitizer    *bluemonday.Policy
-	logger       *slog.Logger
-	quota        QuotaChecker // nil = unlimited
-	metadata     *store.MetadataManager
-	search       *store.SearchManager
-	tags         *store.TagStore
+	// smimeVerify checks the S/MIME signature of a message being shown. nil
+	// shows no badge; NewMailHandler sets the real verifier.
+	smimeVerify func(ctx context.Context, raw []byte, from string, at time.Time) smime.Result
+	logger      *slog.Logger
+	quota       QuotaChecker // nil = unlimited
+	metadata    *store.MetadataManager
+	search      *store.SearchManager
+	tags        *store.TagStore
 	// invitations answers iMIP invitations found in a message. nil shows no
 	// card.
 	invitations invitationService
@@ -154,6 +159,8 @@ func NewMailHandler(pebble *store.PebbleStore, blobs *store.BlobStore, mailboxes
 		mailboxes: mailboxes,
 		sanitizer: policy,
 		logger:    logger,
+		// One verifier per handler: its concurrency limit is per node.
+		smimeVerify: smime.NewVerifier().Verify,
 	}
 }
 
@@ -587,7 +594,8 @@ func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Load raw message body and attachments (single MIME parse).
-	env := h.applyEnvelopeBody(&detail, meta)
+	env, raw := h.applyEnvelopeBody(&detail, meta)
+	h.applySMIME(r.Context(), &detail, env, raw, meta, userID, msg.MailGuid)
 	if env != nil && h.invitations != nil {
 		detail.Invitation = h.invitationCard(r, userID, email, mailbox, msg.Uid, env, meta)
 		if detail.Invitation != nil {
@@ -685,9 +693,12 @@ func (h *MailHandler) findMailboxMessageByGUID(userID, preferredMailbox, guid st
 // sibling rendering in messageDetailFromMeta, so each message's envelope is
 // parsed at most once per render.
 //
-// It returns the parsed envelope, or nil when the message could not be parsed.
-func (h *MailHandler) applyEnvelopeBody(detail *templates.MessageDetail, meta *bongov1.MailMeta) *enmime.Envelope {
+// It returns the parsed envelope, or nil when the message could not be parsed,
+// and the raw message bytes (nil when the blob was not read), so a caller that
+// needs the original bytes does not read the blob a second time.
+func (h *MailHandler) applyEnvelopeBody(detail *templates.MessageDetail, meta *bongov1.MailMeta) (*enmime.Envelope, []byte) {
 	var parsed *enmime.Envelope
+	var raw []byte
 	// origNames holds the file names the parts really carry, for matching
 	// against the stored attachments; a nameless part is shown as invite.ics.
 	var origNames []string
@@ -697,6 +708,7 @@ func (h *MailHandler) applyEnvelopeBody(detail *templates.MessageDetail, meta *b
 	if meta.RawMessage != nil && meta.RawMessage.Hash != "" && h.blobs != nil {
 		rawMsg, err := store.RawMessageBytes(h.blobs, meta)
 		if err == nil {
+			raw = rawMsg
 			env, degraded, perr := mimesafe.ReadEnvelope(rawMsg)
 			if perr == nil {
 				parsed = env
@@ -776,7 +788,7 @@ func (h *MailHandler) applyEnvelopeBody(detail *templates.MessageDetail, meta *b
 			})
 		}
 	}
-	return parsed
+	return parsed, raw
 }
 
 // namelessCalendarName is the fixed name shown for a calendar part that has

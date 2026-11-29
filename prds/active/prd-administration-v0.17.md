@@ -428,15 +428,15 @@ and all calendars as ICS (`/calendar/export`). There is no mailbox or
 whole-account export.
 
 **Acceptance Criteria:**
-- [ ] `/settings/export` builds a ZIP with one mbox file per mailbox, the
+- [x] `/settings/export` builds a ZIP with one mbox file per mailbox, the
       vCard export, one ICS file per calendar and a JSON manifest; it is
       built in the background and offered for download for 24 hours.
-- [ ] The ZIP is streamed to a temporary file, never held in memory; at
+- [x] The ZIP is streamed to a temporary file, never held in memory; at
       most one export per user at a time and one per day.
-- [ ] Admins can start the same export for a user of their domains; the
+- [x] Admins can start the same export for a user of their domains; the
       download link is offered to the admin who started it only.
-- [ ] Export files are deleted after 24 hours and on account deletion.
-- [ ] Re-importing the mbox files with `bongo-import mbox` restores every
+- [x] Export files are deleted after 24 hours and on account deletion.
+- [x] Re-importing the mbox files with `bongo-import mbox` restores every
       message (a round-trip test).
 
 ### US-013: Per-user backup and restore, with search and rollback
@@ -488,26 +488,26 @@ the only implementation and the agent holds the concrete type
 authenticator chain fits without protocol changes.
 
 **Acceptance Criteria:**
-- [ ] `auth.ldap` block: `url` (`ldaps://` or `ldap://` with StartTLS
+- [x] `auth.ldap` block: `url` (`ldaps://` or `ldap://` with StartTLS
       required), `bind_dn`, `bind_password`, `user_base`, `user_filter`,
       attribute mapping for mail and display name, `admin_group` (optional),
       `auto_provision` (default false), timeouts.
-- [ ] An account carries `auth_source` (profile field 19: empty for local,
+- [x] An account carries `auth_source` (profile field 19: empty for local,
       `ldap`); LDAP accounts authenticate by binding as the user's DN, local
       accounts as today. A local admin account keeps working when the
       directory is down.
-- [ ] With `auto_provision`, the first successful LDAP login creates the
+- [x] With `auto_provision`, the first successful LDAP login creates the
       account on a hosted domain; without it, an admin creates it.
-- [ ] A user disabled or removed in LDAP fails the next authentication and
+- [x] A user disabled or removed in LDAP fails the next authentication and
       the next per-command account check within 5 minutes (a cached
       directory state with that lifetime).
-- [ ] Filter values are escaped (RFC 4515); a test passes `*)(uid=*` as a
+- [x] Filter values are escaped (RFC 4515); a test passes `*)(uid=*` as a
       user name and gets a refusal.
-- [ ] Timing for an unknown user, a wrong password and a disabled account is
+- [x] Timing for an unknown user, a wrong password and a disabled account is
       equalised as in `LocalAuth`.
-- [ ] Password change and reset in the web UI are not offered for LDAP
+- [x] Password change and reset in the web UI are not offered for LDAP
       accounts; TOTP 2FA still works.
-- [ ] The bind password is never logged; a connection error logs the host
+- [x] The bind password is never logged; a connection error logs the host
       only.
 
 ### US-015: The directory as an address book
@@ -539,16 +539,16 @@ open question 4.
 `internal/web/handlers/mail.go:627`).
 
 **Acceptance Criteria:**
-- [ ] A `multipart/signed; protocol="application/pkcs7-signature"` message
+- [x] A `multipart/signed; protocol="application/pkcs7-signature"` message
       shows a badge: "Signed by {subject}" when the signature verifies
       against the system trust store and the signer's address matches From;
       "Signature not valid" otherwise, with the reason.
-- [ ] An opaque-signed or encrypted `application/pkcs7-mime` message shows
+- [x] An opaque-signed or encrypted `application/pkcs7-mime` message shows
       "Encrypted message; open it in a mail client that holds your key".
-- [ ] Verification is bounded (input size, chain length, 1-second timeout)
+- [x] Verification is bounded (input size, chain length, 1-second timeout)
       and never fetches anything from the network (no AIA, OCSP or CRL
       fetches; revocation is not checked, and the badge tooltip says so).
-- [ ] The library choice is recorded with its licence in
+- [x] The library choice is recorded with its licence in
       `THIRD_PARTY_NOTICES.md`.
 
 ### US-017: Client-certificate login for the web UI
@@ -960,6 +960,29 @@ by govulncheck.
    registered with that node, with role and version.
 
 ### 8.2 Candidates for the next release
+
+Found while building Phases 49 to 51 (2026-11-29):
+
+- Account export state is node-local (`{data_dir}/exports/`): the page, the
+  download and the one-a-day limit are per node. Contacts, events and tasks
+  are loaded into memory for the archive; only mail is streamed.
+- With `auth.ldap.auto_provision` on, timing tells an address that is taken
+  or not hosted (refused before the directory is asked) from a free hosted
+  one (documented in docs/ldap.md).
+- S/MIME: Go's system trust store does not separate TLS roots from e-mail
+  roots, so a public TLS CA that issues an e-mail-protection certificate is
+  trusted for signatures (intermediates must allow e-mail protection). The
+  handler tests cannot run a trusted signature end to end because the trust
+  roots are only reachable from the smime package's own tests.
+- Native-speaker check of the new export, LDAP and S/MIME strings in de, es,
+  fr and pt_BR.
+- The stored receive time of a message (`MailMeta.received_at`, IMAP
+  INTERNALDATE) is the sender's Date header, not the arrival time. S/MIME
+  therefore judges validity at display time. Candidate: record the arrival
+  time separately.
+- `TestIMAPFullRoundTrip` fails now and then in the full integration run:
+  SEARCH runs before the asynchronous search index has the message. The test
+  should poll.
 
 Found while building Phase 45 (2026-11-28):
 

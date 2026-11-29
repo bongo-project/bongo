@@ -34,6 +34,10 @@ message UserProfile {
   repeated string disabled_features = 17;
   // Per-user send limits; a zero member means the global value.
   SendLimits send_limits = 18;
+  // Where the account password is checked: "" for the local bcrypt hash,
+  // "ldap" for the configured directory. An earlier binary keeps the field but
+  // treats the account as local (its hash is an unusable random one).
+  string auth_source = 19;
 }
 
 message SendLimits {

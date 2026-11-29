@@ -42,6 +42,7 @@ import (
 	"github.com/bongo-project/bongo/internal/cluster"
 	"github.com/bongo-project/bongo/internal/config"
 	"github.com/bongo-project/bongo/internal/diskspace"
+	"github.com/bongo-project/bongo/internal/export"
 	"github.com/bongo-project/bongo/internal/fetch"
 	"github.com/bongo-project/bongo/internal/fetch/credcrypt"
 	"github.com/bongo-project/bongo/internal/greylist"
@@ -320,8 +321,13 @@ type Agent struct {
 	fetchClient *fetch.Client
 	// FetchKeyring holds the credentials key for remote accounts; nil means
 	// fetch is off. Fetch is the account store.
-	FetchKeyring         *credcrypt.Keyring
-	Fetch                *store.FetchStore
+	FetchKeyring *credcrypt.Keyring
+	Fetch        *store.FetchStore
+	// Exports builds and serves whole-account exports (node-local files under
+	// the data directory); nil on a role with no stores. exportCancel stops
+	// its sweep.
+	Exports              *export.Manager
+	exportCancel         context.CancelFunc
 	rulesMigrationCancel context.CancelFunc
 	tasksMigrationCancel context.CancelFunc
 	// migrationApplier, if set, carries the tasks job's marker writes in
@@ -393,11 +399,31 @@ func (a *Agent) userSessionState(userID string) middleware.LiveSessionState {
 	if a.Store == nil || userID == "" {
 		return middleware.LiveSessionState{}
 	}
-	return sessionStateFromProfile(a.Store.Get, a.logger, userID)
+	var dir directoryStater
+	if a.Auth != nil {
+		dir = a.Auth
+	}
+	return sessionStateWithDirectory(a.Store.Get, a.logger, userID, dir)
+}
+
+// directoryStater reads the cached directory state of a directory account.
+// *auth.LocalAuth satisfies it.
+type directoryStater interface {
+	DirectoryState(profile *bongov1.UserProfile) (auth.DirectoryState, error)
 }
 
 // sessionStateFromProfile maps a profile read to a LiveSessionState.
 func sessionStateFromProfile(get func([]byte) ([]byte, error), logger *slog.Logger, userID string) middleware.LiveSessionState {
+	return sessionStateWithDirectory(get, logger, userID, nil)
+}
+
+// sessionStateWithDirectory is sessionStateFromProfile that also consults the
+// directory for a directory account: removed or filtered out there ends the
+// session (Missing, as for a deleted profile), an unknown directory state
+// keeps it without admin rights (the existing state-unavailable path), and
+// with an admin group the live admin right is the stored flag AND the cached
+// group membership, so removal from the group bites without any write.
+func sessionStateWithDirectory(get func([]byte) ([]byte, error), logger *slog.Logger, userID string, dir directoryStater) middleware.LiveSessionState {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -419,11 +445,28 @@ func sessionStateFromProfile(get func([]byte) ([]byte, error), logger *slog.Logg
 		logger.Warn("session: profile unreadable, keeping session without admin", "user_id", userID, "error", err)
 		return middleware.LiveSessionState{}
 	}
+	isAdmin := profile.IsAdmin
+	if profile.AuthSource == auth.AuthSourceLDAP {
+		if dir == nil {
+			logger.Warn("session: directory account without a directory, keeping session without admin", "user_id", userID)
+			return middleware.LiveSessionState{}
+		}
+		st, err := dir.DirectoryState(&profile)
+		if err != nil {
+			logger.Warn("session: directory state unavailable, keeping session without admin", "user_id", userID)
+			return middleware.LiveSessionState{}
+		}
+		if !st.Found {
+			logger.Debug("session: directory entry gone, revoking", "user_id", userID)
+			return middleware.LiveSessionState{Missing: true}
+		}
+		isAdmin = isAdmin && st.Admin
+	}
 	return middleware.LiveSessionState{
 		Found: true,
 		// Web switched off ends the session like a disabled account.
 		Disabled:         profile.Disabled || store.FeatureDisabled(&profile, store.FeatureWeb),
-		IsAdmin:          profile.IsAdmin,
+		IsAdmin:          isAdmin,
 		Epoch:            security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration),
 		DisabledFeatures: profile.DisabledFeatures,
 	}
@@ -624,6 +667,9 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 		a.AppPasswords = auth.NewAppPasswords(store.NewAppPasswordStore(pebbleStore, a), logger)
 		a.AppPasswords.SetBenignTouchError(func(err error) bool { return errors.Is(err, cluster.ErrNotLeader) })
 		a.Auth.SetAppPasswords(a.AppPasswords)
+		if err := a.wireDirectory(logger); err != nil {
+			return nil, fmt.Errorf("wiring ldap directory: %w", err)
+		}
 		a.DeviceLinks = store.NewDeviceLinkStore(pebbleStore, a)
 		a.AppPasswords.SetDeviceLinks(a.DeviceLinks)
 		a.Rules = rules.NewRuleStore(pebbleStore, a)
@@ -1151,6 +1197,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.initFetch(); err != nil {
 		return err
 	}
+	a.initExport(ctx)
 
 	// Sample free disk space for the lifetime of the server. Only paths that add
 	// data consult it (SMTP MAIL, IMAP APPEND, web compose/import, DAV PUT); Raft
@@ -1509,6 +1556,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		if a.AppPasswords != nil {
 			adminH.SetAppPasswords(a.AppPasswords)
 		}
+		if a.Auth != nil && a.Auth.HasDirectory() {
+			adminH.SetDirectory(a.Auth)
+		}
 
 		// Wire the catch-all store so SetCatchAll/ClearCatchAll can persist
 		// per-domain catch-all configuration via Raft. The resolver reads
@@ -1553,6 +1603,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		adminH.SetACMEStatus(a.acmeStatusReader())
 		adminH.SetServiceOverview(a.Config, a)
 		adminH.SetAgentLister(a)
+		if a.Exports != nil {
+			adminH.SetExports(a.Exports)
+		}
 
 		r.Get("/admin", adminH.Dashboard)
 		r.Get("/admin/users", adminH.ListUsers)
@@ -1572,6 +1625,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Get("/admin/users/{userID}/bookings", adminH.ResourceBookings)
 		r.Post("/admin/users/{userID}/bookings/{guid}/cancel", adminH.CancelResourceBooking)
 		r.Post("/admin/users/{userID}/delete", adminH.DeleteUser)
+		r.Post("/admin/users/{userID}/export", adminH.StartUserExport)
+		r.Get("/admin/users/{userID}/exports/{eid}/download", adminH.DownloadUserExport)
 		r.Post("/admin/users/{userID}/addresses", adminH.AddAddress)
 		r.Post("/admin/users/{userID}/addresses/delete", adminH.RemoveAddress)
 		r.Post("/admin/users/{userID}/addresses/grant-send", adminH.GrantSend)
@@ -1669,6 +1724,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		securityH := handlers.NewSecurityHandler(a, a, a.Auth, sessionSecret)
 		securityH.SetTLSEnabled(tlsEnabled)
 		securityH.SetRateLimiter(loginRL)
+		securityH.SetPasswordVerifier(a.Auth)
 		if a.AppPasswords != nil {
 			securityH.SetAppPasswords(a.AppPasswords)
 		}
@@ -2127,6 +2183,11 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 			fetchH.SetLimiters(mail.NewRateLimiter(10), mail.NewRateLimiter(120))
 			fetchH.Register(r)
+		}
+
+		// Whole-account export (node-local files; see internal/export).
+		if a.Exports != nil {
+			handlers.NewExportHandler(a.Exports, a.logger).Register(r)
 		}
 
 		if a.Rules != nil && a.Mailboxes != nil {
@@ -5442,6 +5503,13 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 	}
 	if a.fetchCancel != nil {
 		a.fetchCancel()
+	}
+	if a.exportCancel != nil {
+		a.exportCancel()
+	}
+	if a.Exports != nil {
+		// Stops running builds and waits for them; each removes its partial file.
+		a.Exports.Close()
 	}
 	if a.subscriptionsCancel != nil {
 		a.subscriptionsCancel()

@@ -94,6 +94,9 @@ var restartKeys = []string{
 	"smtp.greylisting.enabled", "smtp.greylisting.delay", "smtp.greylisting.retry_window", "smtp.greylisting.pass_lifetime",
 	"calendar.subscriptions.allow_private_networks",
 	"fetch.credentials_key", "fetch.previous_credentials_keys", "fetch.allow_private_networks",
+	"auth.ldap.url", "auth.ldap.ca_file", "auth.ldap.bind_dn", "auth.ldap.bind_password", "auth.ldap.user_base",
+	"auth.ldap.user_filter", "auth.ldap.mail_attribute", "auth.ldap.display_name_attribute", "auth.ldap.admin_group",
+	"auth.ldap.group_member_attribute", "auth.ldap.auto_provision", "auth.ldap.connect_timeout", "auth.ldap.request_timeout",
 	"smtp.tls.cert_file", "smtp.tls.key_file",
 	"smtp.limits.max_message_size", "smtp.limits.max_recipients", "smtp.limits.max_connections",
 	"smtp.limits.flood_threshold", "smtp.limits.messages_per_minute",
@@ -139,6 +142,7 @@ var secretKeys = []string{
 	"fetch.credentials_key",
 	"fetch.previous_credentials_keys",
 	"antispam.rspamd.password",
+	"auth.ldap.bind_password",
 }
 
 // keyClasses is keyed by schema path (hcl tag names joined with "."), never

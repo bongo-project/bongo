@@ -51,7 +51,11 @@ type UserProfile struct {
 	// does not enforce it.
 	DisabledFeatures []string `protobuf:"bytes,17,rep,name=disabled_features,json=disabledFeatures,proto3" json:"disabled_features,omitempty"`
 	// Per-user send limits; a zero member means the global value.
-	SendLimits    *SendLimits `protobuf:"bytes,18,opt,name=send_limits,json=sendLimits,proto3" json:"send_limits,omitempty"`
+	SendLimits *SendLimits `protobuf:"bytes,18,opt,name=send_limits,json=sendLimits,proto3" json:"send_limits,omitempty"`
+	// Where the account password is checked: "" for the local bcrypt hash,
+	// "ldap" for the configured directory. An earlier binary keeps the field but
+	// treats the account as local (its hash is an unusable random one).
+	AuthSource    string `protobuf:"bytes,19,opt,name=auth_source,json=authSource,proto3" json:"auth_source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -212,6 +216,13 @@ func (x *UserProfile) GetSendLimits() *SendLimits {
 	return nil
 }
 
+func (x *UserProfile) GetAuthSource() string {
+	if x != nil {
+		return x.AuthSource
+	}
+	return ""
+}
+
 type SendLimits struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	MessagesPerMinute uint32                 `protobuf:"varint,1,opt,name=messages_per_minute,json=messagesPerMinute,proto3" json:"messages_per_minute,omitempty"`
@@ -276,7 +287,7 @@ var File_bongo_v1_profile_proto protoreflect.FileDescriptor
 
 const file_bongo_v1_profile_proto_rawDesc = "" +
 	"\n" +
-	"\x16bongo/v1/profile.proto\x12\bbongo.v1\"\x97\x05\n" +
+	"\x16bongo/v1/profile.proto\x12\bbongo.v1\"\xb8\x05\n" +
 	"\vUserProfile\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12#\n" +
@@ -299,7 +310,9 @@ const file_bongo_v1_profile_proto_rawDesc = "" +
 	"\x0eshared_members\x18\x10 \x03(\tR\rsharedMembers\x12+\n" +
 	"\x11disabled_features\x18\x11 \x03(\tR\x10disabledFeatures\x125\n" +
 	"\vsend_limits\x18\x12 \x01(\v2\x14.bongo.v1.SendLimitsR\n" +
-	"sendLimits\"\x93\x01\n" +
+	"sendLimits\x12\x1f\n" +
+	"\vauth_source\x18\x13 \x01(\tR\n" +
+	"authSource\"\x93\x01\n" +
 	"\n" +
 	"SendLimits\x12.\n" +
 	"\x13messages_per_minute\x18\x01 \x01(\rR\x11messagesPerMinute\x12.\n" +

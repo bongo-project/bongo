@@ -66,10 +66,21 @@ type MessageDetail struct {
 	// shared folder) when the message offers an unsubscribe method or is held
 	// back as spam. nil shows nothing.
 	Unsubscribe *UnsubscribeView
+	// SMIME is the signature badge, set by ShowMessage and the shared folder
+	// view only (never for thread siblings); nil shows nothing.
+	SMIME *SMIMEView
 	// AttachmentBase, when set, is the URL prefix of a shared folder. The
 	// message's attachments are then linked under it by index, never through
 	// /mail/blob or the session user's own folder routes.
 	AttachmentBase string
+}
+
+// SMIMEView is the S/MIME badge of one message. Kind is "valid", "invalid" or
+// "encrypted"; Reason is the catalogue suffix of an invalid result.
+type SMIMEView struct {
+	Kind   string
+	Signer string
+	Reason string
 }
 
 // tagPaletteColours maps colour_index (0-15) to a CSS hex colour.
@@ -198,6 +209,9 @@ templ messageView(msg MessageDetail, mailboxes []MailboxInfo, opts viewOpts) {
 			}
 			if msg.Invitation != nil {
 				@invitationCard(msg.Invitation)
+			}
+			if msg.SMIME != nil {
+				@SMIMEBadge(msg.SMIME)
 			}
 			if msg.Unsubscribe != nil {
 				@UnsubscribePanel(unsubscribeMailbox(msg), msg.UID, msg.Unsubscribe)
@@ -785,4 +799,26 @@ func formatSize(bytes int64) string {
 		return fmt.Sprintf("%.1f KB", float64(bytes)/1024)
 	}
 	return fmt.Sprintf("%.1f MB", float64(bytes)/(1024*1024))
+}
+
+// SMIMEBadge says whether a signed message's signature held up. The signer name
+// is certificate text and is escaped like any other value. The revocation note
+// is visible text as well as a tooltip, which touch screens never show.
+templ SMIMEBadge(v *SMIMEView) {
+	switch v.Kind {
+		case "valid":
+			<div class="smime-badge smime-valid" role="status" title={ t(ctx, "mail.smimeRevocationNotChecked") }>
+				<span class="inline-icon">@Icon("shield", "")<span>{ fmt.Sprintf(t(ctx, "mail.smimeSignedBy"), v.Signer) }</span></span>
+				<span class="smime-note">{ t(ctx, "mail.smimeRevocationNotChecked") }</span>
+			</div>
+		case "invalid":
+			<div class="smime-badge smime-invalid" role="status" title={ t(ctx, "mail.smimeRevocationNotChecked") }>
+				<span class="inline-icon">@Icon("alert", "")<span>{ fmt.Sprintf(t(ctx, "mail.smimeInvalidBecause"), t(ctx, "mail.smimeReason" + v.Reason)) }</span></span>
+				<span class="smime-note">{ t(ctx, "mail.smimeRevocationNotChecked") }</span>
+			</div>
+		case "encrypted":
+			<div class="smime-badge smime-encrypted" role="status">
+				<span class="inline-icon">@Icon("shield", "")<span>{ t(ctx, "mail.smimeEncrypted") }</span></span>
+			</div>
+	}
 }

@@ -295,6 +295,29 @@ func contactCard(c *bongov1.Contact) vcard.Card {
 	return quickCard(c)
 }
 
+// WriteContactsVCard writes contacts as one vCard file: each stored card as it
+// arrived, a quick-added contact as a generated card. The whole-account export
+// uses it too, so the two cannot drift apart.
+func WriteContactsVCard(w io.Writer, contacts []*bongov1.Contact) error {
+	for _, c := range contacts {
+		if len(c.VcardRaw) > 0 {
+			if _, err := w.Write(c.VcardRaw); err != nil {
+				return err
+			}
+			if !bytes.HasSuffix(c.VcardRaw, []byte("\n")) {
+				if _, err := w.Write([]byte{'\n'}); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := vcard.NewEncoder(w).Encode(quickCard(c)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ExportContacts downloads contacts as vCard (the default), CSV (Google header
 // set) or LDIF (Thunderbird). The book parameter limits the export to one book;
 // without it every book is exported. Download names are fixed so no user text
@@ -360,16 +383,7 @@ func (h *ContactsHandler) ExportContacts(w http.ResponseWriter, r *http.Request)
 		err = contactio.WriteLDIF(&buf, people, groups)
 	default:
 		contentType, name = "text/vcard", "contacts.vcf"
-		for _, c := range contacts {
-			if len(c.VcardRaw) > 0 {
-				buf.Write(c.VcardRaw)
-				if !bytes.HasSuffix(c.VcardRaw, []byte("\n")) {
-					buf.WriteByte('\n')
-				}
-				continue
-			}
-			_ = vcard.NewEncoder(&buf).Encode(quickCard(c))
-		}
+		err = WriteContactsVCard(&buf, contacts)
 	}
 	if err != nil {
 		slog.Warn("contact export: encoding failed", "user", userID, "format", format, "error", err)

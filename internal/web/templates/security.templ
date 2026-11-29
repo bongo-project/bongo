@@ -15,6 +15,9 @@ type AppPasswordRow struct {
 // AppPasswordView is the App passwords card. Plaintext is set only on the
 // response to a create, which is the one place it is ever shown.
 type AppPasswordView struct {
+	// DirectoryManaged is true for an account whose password lives in the
+	// LDAP directory: there is no password to change on this page.
+	DirectoryManaged bool
 	// Available is false when the node has no app password service.
 	Available  bool
 	Rows       []AppPasswordRow
@@ -112,37 +115,41 @@ templ SecuritySettings(totpEnabled bool, email string, flash string, apps AppPas
 					<div class="settings-card u-mb-24px">
 						<div class="settings-card-pad">
 							<h3 class="settings-section-title">{ t(ctx, "settings.changePassword") }</h3>
-							<form method="post" action="/settings/security/password">
-								<div class="form-group u-mb-12px">
-									<label class="form-label" for="current_password">{ t(ctx, "settings.currentPassword") }</label>
-									<input type="password" name="current_password" id="current_password" class="form-input" required/>
-								</div>
-								<div class="form-group u-mb-12px">
-									<label class="form-label" for="new_password">{ t(ctx, "settings.newPassword") }</label>
-									<input type="password" name="new_password" id="new_password" class="form-input" required minlength="8"/>
-									<small class="u-text-muted u-font-078">{ t(ctx, "security.minPassword") }</small>
-								</div>
-								<div class="form-group u-mb-16px">
-									<label class="form-label" for="confirm_password">{ t(ctx, "settings.confirmPassword") }</label>
-									<input type="password" name="confirm_password" id="confirm_password" class="form-input" required minlength="8"/>
-								</div>
-								if totpEnabled {
-									<div class="form-group u-mb-16px">
-										<label class="form-label" for="change_totp_code">{ t(ctx, "security.reauthCode") }</label>
-										<input type="text" name="totp_code" id="change_totp_code" class="form-input" autocomplete="one-time-code" required/>
+							if apps.DirectoryManaged {
+								<p class="u-text-muted">{ t(ctx, "security.passwordManagedByDirectory") }</p>
+							} else {
+								<form method="post" action="/settings/security/password">
+									<div class="form-group u-mb-12px">
+										<label class="form-label" for="current_password">{ t(ctx, "settings.currentPassword") }</label>
+										<input type="password" name="current_password" id="current_password" class="form-input" required/>
 									</div>
-								}
-								if apps.Available {
-									<div class="form-group u-mb-16px">
-										<label class="form-check">
-											<input type="checkbox" name="revoke_app_passwords" value="1" checked/>
-											{ t(ctx, "security.revokeAppPasswordsOption") }
-										</label>
-										<small class="u-text-muted u-font-078">{ t(ctx, "security.revokeAppPasswordsHelp") }</small>
+									<div class="form-group u-mb-12px">
+										<label class="form-label" for="new_password">{ t(ctx, "settings.newPassword") }</label>
+										<input type="password" name="new_password" id="new_password" class="form-input" required minlength="8"/>
+										<small class="u-text-muted u-font-078">{ t(ctx, "security.minPassword") }</small>
 									</div>
-								}
-								<button type="submit" class="btn-primary">{ t(ctx, "settings.changePassword") }</button>
-							</form>
+									<div class="form-group u-mb-16px">
+										<label class="form-label" for="confirm_password">{ t(ctx, "settings.confirmPassword") }</label>
+										<input type="password" name="confirm_password" id="confirm_password" class="form-input" required minlength="8"/>
+									</div>
+									if totpEnabled {
+										<div class="form-group u-mb-16px">
+											<label class="form-label" for="change_totp_code">{ t(ctx, "security.reauthCode") }</label>
+											<input type="text" name="totp_code" id="change_totp_code" class="form-input" autocomplete="one-time-code" required/>
+										</div>
+									}
+									if apps.Available {
+										<div class="form-group u-mb-16px">
+											<label class="form-check">
+												<input type="checkbox" name="revoke_app_passwords" value="1" checked/>
+												{ t(ctx, "security.revokeAppPasswordsOption") }
+											</label>
+											<small class="u-text-muted u-font-078">{ t(ctx, "security.revokeAppPasswordsHelp") }</small>
+										</div>
+									}
+									<button type="submit" class="btn-primary">{ t(ctx, "settings.changePassword") }</button>
+								</form>
+							}
 						</div>
 					</div>
 					if apps.Available {
