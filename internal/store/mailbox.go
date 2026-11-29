@@ -43,8 +43,12 @@ const (
 	mailboxDeletePrefix  = "/__mailbox_delete__/"
 	mailboxDeliverPrefix = "/__mailbox_deliver__/"
 	mailboxExpungePrefix = "/__mailbox_expunge__/"
-	mailboxMovePrefix    = "/__mailbox_move__/"
-	mailboxRenamePrefix  = "/__mailbox_rename__/"
+	// mailboxExpungeUIDsPrefix is a separate key from the flag-based expunge so
+	// a node on an earlier binary stores it as a literal key instead of
+	// expunging every \Deleted message.
+	mailboxExpungeUIDsPrefix = "/__mailbox_expunge_uids__/"
+	mailboxMovePrefix        = "/__mailbox_move__/"
+	mailboxRenamePrefix      = "/__mailbox_rename__/"
 
 	mailboxSubscribePrefix = "/__mailbox_subscribe__/"
 
@@ -97,6 +101,14 @@ type mailboxRenamePayload struct {
 type mailboxDeliveryPayload struct {
 	Meta  []byte `json:"meta"`
 	Flags uint32 `json:"flags"`
+}
+
+// mailboxExpungePayload is the body of an expunge-by-uid command. (The
+// flag-based expunge has no body and removes every message flagged \Deleted.)
+// It removes exactly the listed UIDs, whatever their flags, so a message the user flagged
+// \Deleted and left in place stays unless it is listed.
+type mailboxExpungePayload struct {
+	UIDs []uint32 `json:"uids"`
 }
 
 // mailboxSubscribePayload carries the state the client asked for, in the
@@ -188,6 +200,10 @@ func mailboxExpungeKey(userID, mailbox string) []byte {
 	return []byte(mailboxExpungePrefix + userID + "/" + mailbox)
 }
 
+func mailboxExpungeUIDsKey(userID, mailbox string) []byte {
+	return []byte(mailboxExpungeUIDsPrefix + userID + "/" + mailbox)
+}
+
 func mailboxMoveKey(userID string) []byte {
 	return []byte(mailboxMovePrefix + userID)
 }
@@ -226,6 +242,7 @@ func IsMailboxSyntheticCommand(key []byte) bool {
 		strings.HasPrefix(keyStr, mailboxDeletePrefix) ||
 		strings.HasPrefix(keyStr, mailboxDeliverPrefix) ||
 		strings.HasPrefix(keyStr, mailboxExpungePrefix) ||
+		strings.HasPrefix(keyStr, mailboxExpungeUIDsPrefix) ||
 		strings.HasPrefix(keyStr, mailboxMovePrefix) ||
 		strings.HasPrefix(keyStr, mailboxRenamePrefix) ||
 		strings.HasPrefix(keyStr, mailboxSubscribePrefix) ||
@@ -246,7 +263,9 @@ func ApplyMailboxCommand(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCom
 	case strings.HasPrefix(string(cmd.Key), mailboxDeliverPrefix):
 		return applyMailboxDelivery(ps, cmd)
 	case strings.HasPrefix(string(cmd.Key), mailboxExpungePrefix):
-		return applyMailboxExpunge(ps, cmd)
+		return applyMailboxExpunge(ps, cmd, mailboxExpungePrefix)
+	case strings.HasPrefix(string(cmd.Key), mailboxExpungeUIDsPrefix):
+		return applyMailboxExpunge(ps, cmd, mailboxExpungeUIDsPrefix)
 	case strings.HasPrefix(string(cmd.Key), mailboxMovePrefix):
 		return applyMailboxMove(ps, cmd)
 	case strings.HasPrefix(string(cmd.Key), mailboxRenamePrefix):
@@ -455,8 +474,8 @@ func applyMailboxDelete(ps *PebbleStore, cmd *bongov1.RaftCommand) error {
 	})
 }
 
-func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCommandResult, error) {
-	userID, mailbox, err := parseMailboxScopedKey(cmd.Key, mailboxExpungePrefix)
+func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand, prefix string) (*MailboxCommandResult, error) {
+	userID, mailbox, err := parseMailboxScopedKey(cmd.Key, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +483,24 @@ func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCom
 	msgs, err := listMailboxMessages(ps, userID, mailbox)
 	if err != nil {
 		return nil, fmt.Errorf("listing for expunge: %w", err)
+	}
+	var only map[uint32]struct{}
+	// Only the by-uid key reads a body. The flag-based key ignores any value,
+	// exactly as earlier binaries do, so every node agrees on what it removes.
+	// The by-uid command never falls back to the flag rule: a missing body is
+	// an error, not "expunge everything flagged".
+	if prefix == mailboxExpungeUIDsPrefix {
+		if len(cmd.Value) == 0 {
+			return nil, fmt.Errorf("mailbox expunge by uid: empty payload")
+		}
+		var payload mailboxExpungePayload
+		if err := json.Unmarshal(cmd.Value, &payload); err != nil {
+			return nil, fmt.Errorf("parsing mailbox expunge payload: %w", err)
+		}
+		only = make(map[uint32]struct{}, len(payload.UIDs))
+		for _, uid := range payload.UIDs {
+			only[uid] = struct{}{}
+		}
 	}
 	// Which UIDs go is decided here and nowhere else: the flags are read on this
 	// node, inside the serialised apply. A caller that recomputed the set before
@@ -473,7 +510,11 @@ func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCom
 	if err := commitSyncBatch(ps, func(batch *pebble.Batch) error {
 		removed = removed[:0]
 		for _, msg := range msgs {
-			if msg.Flags&FlagDeleted == 0 {
+			if only != nil {
+				if _, ok := only[msg.Uid]; !ok {
+					continue
+				}
+			} else if msg.Flags&FlagDeleted == 0 {
 				continue
 			}
 			if err := batch.Delete(mailboxMsgKey(userID, mailbox, msg.Uid), nil); err != nil {
@@ -1564,6 +1605,37 @@ func (ms *MailboxStore) Expunge(userID, mailbox string) ([]uint32, error) {
 		return expunged, fmt.Errorf("expunging mailbox: %w", err)
 	}
 	return expunged, nil
+}
+
+// MaxExpungeUIDs bounds one ExpungeUIDs command.
+const MaxExpungeUIDs = 1000
+
+// ExpungeUIDs removes exactly the listed messages from a mailbox through the
+// existing expunge command, whatever their flags. It never looks at
+// \Deleted, so a message the user flagged and kept is safe. A uid that is not
+// in the mailbox is ignored. At most MaxExpungeUIDs per call. The command has
+// its own key, so a node on an earlier binary stores it as a literal key and
+// removes nothing; upgrade every node before relying on it.
+func (ms *MailboxStore) ExpungeUIDs(userID, mailbox string, uids []uint32) error {
+	if len(uids) == 0 {
+		return nil
+	}
+	if len(uids) > MaxExpungeUIDs {
+		return fmt.Errorf("expunging %d messages at once, over %d", len(uids), MaxExpungeUIDs)
+	}
+	body, err := json.Marshal(mailboxExpungePayload{UIDs: uids})
+	if err != nil {
+		return fmt.Errorf("marshaling expunge payload: %w", err)
+	}
+	cmd := &bongov1.RaftCommand{
+		Op:    bongov1.Op_OP_PUT,
+		Key:   mailboxExpungeUIDsKey(userID, mailbox),
+		Value: body,
+	}
+	if err := ms.applier.ApplyCommand(cmd, 5*time.Second); err != nil {
+		return fmt.Errorf("expunging messages: %w", err)
+	}
+	return nil
 }
 
 // sanitizeUTF8 replaces invalid UTF-8 bytes with the Unicode replacement

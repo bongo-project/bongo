@@ -2142,3 +2142,11 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - PATTERN: [security] A second credential (certificate, app password, device link) must be revoked by the same actions that recover an account from a compromised password.
 - PATTERN: [security] A path guard on a URL must clean the path first; tests should cover doubled slashes, dot segments and encoded separators.
 - PATTERN: [security] Check what a "fails closed" comment claims against the code path it names; a strict resolver may skip the check the lenient one does.
+
+## 2026-11-29 — 49.3, 50.3 (v0.18 batch 3)
+- Restore and the read-only LDAP directory listener; PRD story US-015b written from decision 8 first. Merged on feat/v018-batch3. Review and security MINOR for both; every finding fixed.
+- Restore: the worker's own review found a forged message layout in a crafted backup (literal lengths and attachment indexes not bound to the verified blobs); now sealed against the verified sizes. Fixes: blobs of a skipped message are put again by the next user (GC grace), tag write failures stop the restore, forged tag lists capped, GUID shapes tightened to what the server writes, one error-class function. Replace mode uses a new `/__mailbox_expunge_uids__/` key (guardrail: an older node stores it literally and removes nothing).
+- LDAP listener: the per-domain single-flight cache could wedge a domain on a panic or hang; extracted with the CardDAV book's copy into `internal/domaincache` with a bounded fill and panic recovery; pre-bind timeout, 200 connections, Abandon charged to the rate limit, empty base searches people.
+- PATTERN: [concurrency] A single-flight fill must release its key on panic and on timeout, and waiters must have a deadline; otherwise one bad fill wedges every later caller.
+- PATTERN: [security] Restore from a directory an operator can touch is untrusted input: verify every blob, bind every length and index in a record to the verified data, cap every list.
+- PATTERN: [design] Extending a composite command's payload is a mixed-version hazard when older nodes ignore the body; use a new key so an older node stores it literally instead of acting on it differently.

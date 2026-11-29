@@ -51,6 +51,7 @@ import (
 	bongoimap "github.com/bongo-project/bongo/internal/imap"
 	"github.com/bongo-project/bongo/internal/journal"
 	"github.com/bongo-project/bongo/internal/ldapauth"
+	"github.com/bongo-project/bongo/internal/ldapd"
 	"github.com/bongo-project/bongo/internal/logfilter"
 	"github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/netx"
@@ -148,19 +149,20 @@ type Agent struct {
 	Gossip       *cluster.GossipNode
 	// Greylist is the in-memory greylisting table; nil when
 	// smtp.greylisting.enabled is false or the role takes no MX mail.
-	Greylist     *greylist.Table
-	SMTP         *bongosmtp.Server
-	IMAP         *bongoimap.Server
-	POP3         *bongopop3.Server
-	Notifier     *bongoimap.Notifier
-	Mailboxes    *store.MailboxStore
-	Preferences  *store.PreferenceStore
-	Threads      *store.ThreadStore
-	Rules        *rules.RuleStore
-	Contacts     *store.ContactStore
-	AddressBooks *store.AddressBookStore
-	Events       *store.EventStore
-	Tasks        *store.TaskStore
+	Greylist      *greylist.Table
+	SMTP          *bongosmtp.Server
+	IMAP          *bongoimap.Server
+	POP3          *bongopop3.Server
+	LDAPDirectory *ldapd.Server
+	Notifier      *bongoimap.Notifier
+	Mailboxes     *store.MailboxStore
+	Preferences   *store.PreferenceStore
+	Threads       *store.ThreadStore
+	Rules         *rules.RuleStore
+	Contacts      *store.ContactStore
+	AddressBooks  *store.AddressBookStore
+	Events        *store.EventStore
+	Tasks         *store.TaskStore
 	// ScheduleInbox holds the iTIP messages CalDAV clients find in their
 	// scheduling inbox (RFC 6638).
 	ScheduleInbox *store.ScheduleInboxStore
@@ -2644,8 +2646,13 @@ func (a *Agent) Run(ctx context.Context) error {
 			cr.Group(func(cr chi.Router) {
 				cr.Use(middleware.RequireInternalAuth(sessionSecret))
 				backupH := handlers.NewBackupHandler(runner, forbidden, a.logger)
+				if a.Mailboxes != nil && a.DomainQuota != nil {
+					backupH.SetRestorer(a.newRestorer(runner))
+				}
 				cr.Post("/internal/backup/user", backupH.User)
 				cr.Post("/internal/backup/search", backupH.Search)
+				cr.Post("/internal/backup/restore", backupH.Restore)
+				cr.Post("/internal/backup/runs", backupH.Runs)
 			})
 		}
 	}
@@ -2747,6 +2754,13 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 		}()
 		a.logger.Info("pop3: started", "plain", pop3PlainAddr, "tls", pop3TlsAddr)
+	}
+
+	// Read-only LDAP directory listener (off unless ldap_directory.enabled).
+	if a.Config.LDAPDirectoryEnabled() && a.Raft != nil {
+		if err := a.startLDAPDirectory(); err != nil {
+			return err
+		}
 	}
 
 	// Agent registration (server role only, off by default). Registration
@@ -5503,6 +5517,15 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 			errs = append(errs, fmt.Errorf("closing pop3 server: %w", err))
 		} else {
 			a.logger.Info("pop3 server closed")
+		}
+	}
+
+	// 3.15. LDAP directory listener.
+	if a.LDAPDirectory != nil {
+		if err := a.LDAPDirectory.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("closing ldap directory server: %w", err))
+		} else {
+			a.logger.Info("ldap directory server closed")
 		}
 	}
 

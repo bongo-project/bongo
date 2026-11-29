@@ -17,7 +17,7 @@ var LogComponents = []string{
 	"calendar-share", "calendar-subscriptions", "calendars", "carddav", "cluster",
 	"compose", "control", "dav", "dedup", "deliver", "disclaimer", "dispatch", "dkim", "dmarc",
 	"dnsbl", "dry-run", "export", "fetch", "folders", "forward-verify", "fsm", "greylist", "groups", "header-backfill", "i18n", "imap",
-	"imaps", "index", "journal", "ldap", "login", "logout", "memberlist", "mimesafe", "orphan-gc",
+	"imaps", "index", "journal", "ldap", "ldap-directory", "login", "logout", "memberlist", "mimesafe", "orphan-gc",
 	"pebble", "peer", "pipeline", "pop3", "pop3s", "preview-backfill", "quarantine",
 	"queue", "raft", "relay", "reminders", "rules", "rules-migration", "scan",
 	"session", "settings", "sharedsub-cleanup", "shutdown", "smtp", "spamassassin", "spool", "startup", "tasks",

@@ -182,6 +182,15 @@ func (c *Config) enabledListenerPorts() ([]listenerPort, error) {
 			add("pop3.port", plain)
 			add("pop3.port_tls", tlsPort)
 		}
+		if c.LDAPDirectoryEnabled() {
+			ldaps, startTLS := c.LDAPDirectory.ListenPorts(dev)
+			if ldaps != 0 {
+				add("ldap_directory.port", ldaps)
+			}
+			if startTLS != 0 {
+				add("ldap_directory.starttls_port", startTLS)
+			}
+		}
 		add("cluster.gossip.port", c.Cluster.Gossip.Port)
 	}
 	if c.Server.Role == "server" {

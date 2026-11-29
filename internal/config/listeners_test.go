@@ -177,8 +177,8 @@ func TestListeners(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ls := tt.cfg.Listeners()
-			if len(ls) != 10 {
-				t.Fatalf("got %d listeners, want 10", len(ls))
+			if len(ls) != 12 {
+				t.Fatalf("got %d listeners, want 12", len(ls))
 			}
 			for id, w := range tt.want {
 				l := listenerByID(t, ls, id)
@@ -300,7 +300,7 @@ func TestListenerIDsOrder(t *testing.T) {
 		ids = append(ids, l.ID)
 	}
 	want := []string{ListenerSMTPMX, ListenerSubmission, ListenerSubmissions, ListenerIMAP, ListenerIMAPS,
-		ListenerPOP3, ListenerPOP3S, ListenerWeb, ListenerCalDAV, ListenerCardDAV}
+		ListenerPOP3, ListenerPOP3S, ListenerLDAPS, ListenerLDAP, ListenerWeb, ListenerCalDAV, ListenerCardDAV}
 	if !slices.Equal(ids, want) {
 		t.Errorf("ids = %v, want %v", ids, want)
 	}

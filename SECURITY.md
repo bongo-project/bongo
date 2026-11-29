@@ -54,6 +54,14 @@ background catch-up for message bodies missed while a node was down, and nodes
 are not version-aware, so every node must run the same release. Keep cluster
 ports (8300 to 8302) off the public internet. Reports in this area are welcome.
 
+**LDAP directory listener.** The optional read-only LDAP listener
+(`ldap_directory`, `docs/ldap-directory.md`) has no PROXY protocol support: behind
+a TCP proxy its per-address connection cap and bind lockout see the proxy's
+address, so one client's failures can lock out everyone behind it. Its limits and
+lockout are in memory and per node. It returns the names and addresses of every
+visible account of the bound user's domain to any user who can bind, which is
+the same exposure as the CardDAV Directory book.
+
 **Web sessions during a storage fault.** If the account record cannot be read
 because the store is failing, ordinary web pages still load for an existing
 session, so a disabled account or a revoked cookie keeps working for as long as

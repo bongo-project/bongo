@@ -462,7 +462,7 @@ func (b *Backend) GetAddressObject(ctx context.Context, path string, req *cardda
 		return nil, err
 	}
 	if t.directory {
-		return b.directoryObject(t, guid)
+		return b.directoryObject(ctx, t, guid)
 	}
 
 	contact, err := b.contacts.Get(t.keyOwner, guid)
@@ -483,7 +483,7 @@ func (b *Backend) ListAddressObjects(ctx context.Context, path string, req *card
 		return nil, notFound("not found")
 	}
 	if t.directory {
-		return b.directoryObjects(t)
+		return b.directoryObjects(ctx, t)
 	}
 
 	contacts, _, err := b.contacts.ListByBook(t.keyOwner, t.bookID, 0, 0)

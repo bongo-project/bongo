@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -13,6 +14,15 @@ import (
 
 // tagColourPaletteSize is the number of colours in the cycling palette.
 const tagColourPaletteSize = 16
+
+// Refusals of CreateTag that a caller may want to tell from a write failure.
+// Their text is the text CreateTag always returned.
+var (
+	// ErrTagExists means a tag of that name is already defined.
+	ErrTagExists = errors.New("already exists")
+	// ErrTagLimit means the user holds MaxTagsPerUser tags already.
+	ErrTagLimit = fmt.Errorf("user has reached the maximum of %d tags", MaxTagsPerUser)
+)
 
 // TagStore manages per-user tag definitions in Pebble via Raft.
 type TagStore struct {
@@ -148,7 +158,7 @@ func (ts *TagStore) CreateTag(userID, name string) (*bongov1.TagMeta, error) {
 
 	// Check for duplicate.
 	if _, err := ts.pebble.Get(tagKey(userID, name)); err == nil {
-		return nil, fmt.Errorf("tag %q already exists", name)
+		return nil, fmt.Errorf("tag %q %w", name, ErrTagExists)
 	}
 
 	// Count existing tags to enforce limit and assign sort_order / colour.
@@ -157,7 +167,7 @@ func (ts *TagStore) CreateTag(userID, name string) (*bongov1.TagMeta, error) {
 		return nil, fmt.Errorf("counting tags: %w", err)
 	}
 	if existing >= MaxTagsPerUser {
-		return nil, fmt.Errorf("user has reached the maximum of %d tags", MaxTagsPerUser)
+		return nil, ErrTagLimit
 	}
 
 	meta := &bongov1.TagMeta{

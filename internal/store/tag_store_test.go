@@ -87,8 +87,12 @@ func TestCreateTag_DuplicateRejected(t *testing.T) {
 	if _, err := ts.CreateTag(userID, "work"); err != nil {
 		t.Fatalf("first CreateTag: %v", err)
 	}
-	if _, err := ts.CreateTag(userID, "work"); err == nil {
-		t.Error("expected error creating duplicate tag, got nil")
+	_, err := ts.CreateTag(userID, "work")
+	if !errors.Is(err, ErrTagExists) || errors.Is(err, ErrTagLimit) {
+		t.Errorf("duplicate: %v, want ErrTagExists", err)
+	}
+	if err != nil && err.Error() != `tag "work" already exists` {
+		t.Errorf("duplicate text changed: %q", err)
 	}
 }
 
@@ -126,8 +130,8 @@ func TestCreateTag_LimitEnforced(t *testing.T) {
 
 	// One more should fail.
 	_, err := ts.CreateTag(userID, "overflow")
-	if err == nil {
-		t.Error("expected error when exceeding MaxTagsPerUser, got nil")
+	if !errors.Is(err, ErrTagLimit) || errors.Is(err, ErrTagExists) {
+		t.Errorf("over the cap: %v, want ErrTagLimit", err)
 	}
 }
 
