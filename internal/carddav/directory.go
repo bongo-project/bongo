@@ -2,6 +2,7 @@ package carddav
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +19,7 @@ import (
 	"github.com/emersion/go-vcard"
 	"github.com/emersion/go-webdav/carddav"
 
+	"github.com/bongo-project/bongo/internal/domaincache"
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 
@@ -45,6 +46,9 @@ const (
 	directoryName    = "Directory"
 	directoryDesc    = "Accounts of your domain"
 	directoryTTL     = 60 * time.Second
+	// directoryFillTimeout bounds one listing of a domain; a request waits
+	// at most this long (or until it is cancelled).
+	directoryFillTimeout = 30 * time.Second
 	// maxDirectoryDomains bounds the per-domain cache.
 	maxDirectoryDomains = 64
 	maxDirectoryText    = 256
@@ -76,7 +80,7 @@ type DirectorySource interface {
 // SetDirectory enables the Directory book. Without it the book is neither
 // listed nor served and its path answers 404. Call before serving.
 func (b *Backend) SetDirectory(src DirectorySource) {
-	b.dir = &directoryCache{src: src, now: time.Now}
+	b.dir = newDirectoryCache(src)
 }
 
 var errDirectoryReadOnly = errors.New("the Directory address book is read-only")
@@ -93,14 +97,26 @@ func directoryBook(userID string) carddav.AddressBook {
 	}
 }
 
-// directoryCache holds the listing of each domain for directoryTTL.
+// directoryCache holds the listing of each domain for directoryTTL
+// (internal/domaincache, shared with the LDAP directory listener).
 type directoryCache struct {
 	src DirectorySource
 	now func() time.Time
+	c   *domaincache.Cache[*directoryListing]
+}
 
-	mu       sync.Mutex
-	m        map[string]*directoryListing
-	inflight map[string]*directoryFlight
+func newDirectoryCache(src DirectorySource) *directoryCache {
+	return &directoryCache{
+		src: src,
+		now: time.Now,
+		c:   domaincache.New[*directoryListing](directoryTTL, maxDirectoryDomains, directoryFillTimeout),
+	}
+}
+
+// setClock replaces the clock of the listing and the TTL (tests).
+func (c *directoryCache) setClock(now func() time.Time) {
+	c.now = now
+	c.c.SetClock(now)
 }
 
 type directoryListing struct {
@@ -109,15 +125,9 @@ type directoryListing struct {
 	fetched time.Time
 }
 
-type directoryFlight struct {
-	done chan struct{}
-	l    *directoryListing
-	err  error
-}
-
 // listing returns the cached listing of the user's domain, filling it once
 // however many requests arrive together. An error is never cached.
-func (c *directoryCache) listing(userID string) (*directoryListing, error) {
+func (c *directoryCache) listing(ctx context.Context, userID string) (*directoryListing, error) {
 	domain, err := c.src.DomainOf(userID)
 	if err != nil {
 		return nil, fmt.Errorf("reading directory domain: %w", err)
@@ -126,33 +136,7 @@ func (c *directoryCache) listing(userID string) (*directoryListing, error) {
 	if domain == "" {
 		return &directoryListing{byName: map[string]int{}, fetched: c.now()}, nil
 	}
-	c.mu.Lock()
-	if l, ok := c.m[domain]; ok && c.now().Sub(l.fetched) < directoryTTL {
-		c.mu.Unlock()
-		return l, nil
-	}
-	if f, ok := c.inflight[domain]; ok {
-		c.mu.Unlock()
-		<-f.done
-		return f.l, f.err
-	}
-	if c.inflight == nil {
-		c.inflight = make(map[string]*directoryFlight)
-	}
-	f := &directoryFlight{done: make(chan struct{})}
-	c.inflight[domain] = f
-	c.mu.Unlock()
-
-	f.l, f.err = c.fill(domain)
-
-	c.mu.Lock()
-	delete(c.inflight, domain)
-	if f.err == nil {
-		c.putLocked(domain, f.l)
-	}
-	c.mu.Unlock()
-	close(f.done)
-	return f.l, f.err
+	return c.c.Get(ctx, domain, func(context.Context) (*directoryListing, error) { return c.fill(domain) })
 }
 
 func (c *directoryCache) fill(domain string) (*directoryListing, error) {
@@ -176,26 +160,6 @@ func (c *directoryCache) fill(domain string) (*directoryListing, error) {
 		l.entries = append(l.entries, e)
 	}
 	return l, nil
-}
-
-func (c *directoryCache) putLocked(domain string, l *directoryListing) {
-	if c.m == nil {
-		c.m = make(map[string]*directoryListing)
-	}
-	if _, ok := c.m[domain]; !ok && len(c.m) >= maxDirectoryDomains {
-		for k, v := range c.m {
-			if c.now().Sub(v.fetched) >= directoryTTL {
-				delete(c.m, k)
-			}
-		}
-		for k := range c.m {
-			if len(c.m) < maxDirectoryDomains {
-				break
-			}
-			delete(c.m, k)
-		}
-	}
-	c.m[domain] = l
 }
 
 func directoryHash(address string) [sha256.Size]byte {
@@ -288,8 +252,8 @@ func directoryObject(userID string, e DirectoryEntry, mod time.Time) (*carddav.A
 	}, nil
 }
 
-func (b *Backend) directoryObject(t *bookTarget, name string) (*carddav.AddressObject, error) {
-	l, err := b.dir.listing(t.user)
+func (b *Backend) directoryObject(ctx context.Context, t *bookTarget, name string) (*carddav.AddressObject, error) {
+	l, err := b.dir.listing(ctx, t.user)
 	if err != nil {
 		return nil, err
 	}
@@ -300,8 +264,8 @@ func (b *Backend) directoryObject(t *bookTarget, name string) (*carddav.AddressO
 	return directoryObject(t.user, l.entries[i], l.fetched)
 }
 
-func (b *Backend) directoryObjects(t *bookTarget) ([]carddav.AddressObject, error) {
-	l, err := b.dir.listing(t.user)
+func (b *Backend) directoryObjects(ctx context.Context, t *bookTarget) ([]carddav.AddressObject, error) {
+	l, err := b.dir.listing(ctx, t.user)
 	if err != nil {
 		return nil, err
 	}

@@ -1820,6 +1820,8 @@
   "admin.services.listener.imaps": "IMAP (implicit TLS)",
   "admin.services.listener.pop3": "POP3",
   "admin.services.listener.pop3s": "POP3 (implicit TLS)",
+  "admin.services.listener.ldaps": "LDAP directory (implicit TLS)",
+  "admin.services.listener.ldap": "LDAP directory",
   "admin.services.listener.web": "Web",
   "admin.services.listener.caldav": "CalDAV",
   "admin.services.listener.carddav": "CardDAV",

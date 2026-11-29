@@ -454,18 +454,18 @@ backups incremental. Blobs are written before the key file, and restore
 writes blobs before keys, as the GC's reference rules require.
 
 **Acceptance Criteria:**
-- [ ] `bongo-go backup user {address} --to {dir}` and
+- [x] `bongo-go backup user {address} --to {dir}` and
       `bongo-go restore user {address} --from {dir} [--at {timestamp}]`
       through the control listener; the server reads Pebble from a
       checkpoint so the account stays online.
 - [x] A second backup of an unchanged account copies no blobs.
 - [x] `bongo-go backup search --from {dir} --user {address}` lists messages
       in a backup by subject, sender and date.
-- [ ] Restore modes: the whole account, one mailbox, or selected messages,
+- [x] Restore modes: the whole account, one mailbox, or selected messages,
       into the same account (rollback: the restored mailbox replaces the
       current one, after the current one is saved as a backup) or into a
       new mailbox `Restored {date}` (default).
-- [ ] Restore writes through Raft in batches with documented partial-failure
+- [x] Restore writes through Raft in batches with documented partial-failure
       semantics: blobs first, then messages mailbox by mailbox; a failure
       leaves the restored mailbox incomplete and the command reports how far
       it got; rerunning it completes it without duplicates.
@@ -540,33 +540,33 @@ search only: no add, modify, delete, modify-DN, compare or extended
 operations other than StartTLS.
 
 **Acceptance Criteria:**
-- [ ] `ldap_directory` config block, off by default: enabled, port (LDAPS)
+- [x] `ldap_directory` config block, off by default: enabled, port (LDAPS)
       and/or StartTLS port, certificate from the mail listener holder (or
       ACME), size limit, connection and rate limits, idle and request
       timeouts. Restart class; refused for roles other than server and dev;
       dev needs zero config.
-- [ ] TLS only: LDAPS, or StartTLS that must succeed before any bind; a bind
+- [x] TLS only: LDAPS, or StartTLS that must succeed before any bind; a bind
       or search on a plain connection is refused.
-- [ ] No anonymous bind and no unauthenticated search: users bind as
+- [x] No anonymous bind and no unauthenticated search: users bind as
       themselves (simple bind with the full address or `mail=address` DN)
       through `LocalAuth.AuthenticateProtocol` (account and app passwords,
       directory accounts as for IMAP; a new feature switch `ldap` or the
       `dav` switch, decided in the design), with the protocol login limiter
       and lockout.
-- [ ] Search results are scoped to the bound user's domain and come from the
+- [x] Search results are scoped to the bound user's domain and come from the
       Directory source (disabled accounts and domains hidden, kinds shown),
       with a size limit; attributes are limited to cn, displayName, mail,
       givenName, sn and objectClass (inetOrgPerson); filters support the
       subset clients send (equality, substring, presence, and, or, not) with
       a depth and length cap; any other request answers with the matching
       LDAP error, never a crash.
-- [ ] BER parsing is bounded (message size, nesting depth, element count)
+- [x] BER parsing is bounded (message size, nesting depth, element count)
       with linear-time tests and a fuzz or malformed-input table; per
       connection request rate and per IP connection caps; idle and request
       timeouts.
-- [ ] `/admin/services` lists the listener; logs carry user id and counts,
+- [x] `/admin/services` lists the listener; logs carry user id and counts,
       never passwords or search text beyond its length.
-- [ ] Mixed versions: an older node refuses the unknown config block, so the
+- [x] Mixed versions: an older node refuses the unknown config block, so the
       block is added only after every node is upgraded (documented).
 
 ### Phase F: Certificates for users and S/MIME
@@ -1026,6 +1026,14 @@ Found while building Phases 49 to 51 (2026-11-29):
   disabled accounts (pre-existing; the Directory book leaves them out).
 - Client-certificate login: turning off one's own 2FA keeps registered
   certificates (password change and admin resets clear them).
+- Restore brings back mail and tag definitions only; contacts, calendars,
+  tasks, rules, preferences and grants are in the backup but not restored by
+  the command. Restoring into an account that no longer exists is refused
+  (create it first). Message verdicts (DKIM, SPF, spam score) are taken from
+  the backup as stored; consider resetting them on restore.
+- `ldap_directory.port`: 0 means the default port and -1 turns LDAPS off
+  (the design said 0 disables it; changed because the config test walkers
+  cannot handle a pointer).
 - `TestSamplerScrapesAtTheInterval` (scripts/loadgen) failed once in CI
   (PR #275): 6 scrapes in 520 ms on a slow runner. It asserts on wall-clock
   counts; widen the window or count ticks instead.

@@ -356,6 +356,8 @@
   "admin.services.listener.imaps": "IMAP (TLS implícito)",
   "admin.services.listener.pop3": "POP3",
   "admin.services.listener.pop3s": "POP3 (TLS implícito)",
+  "admin.services.listener.ldaps": "Diretório LDAP (TLS implícito)",
+  "admin.services.listener.ldap": "Diretório LDAP",
   "admin.services.listener.smtp_mx": "SMTP (troca de e-mail)",
   "admin.services.listener.submission": "Envio SMTP",
   "admin.services.listener.submissions": "Envio SMTP (TLS implícito)",

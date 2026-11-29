@@ -124,7 +124,13 @@ func (r *Runner) Run(ctx context.Context, dir, who string) (*Manifest, error) {
 		return nil, err
 	}
 	defer unlock()
+	return r.runLocked(ctx, t, who, started, low)
+}
 
+// runLocked is the body of a run. The caller holds the runner's semaphore and
+// the directory lock and has opened the tree; restore's replace mode calls it
+// to save the current account before it changes anything.
+func (r *Runner) runLocked(ctx context.Context, t *tree, who string, started time.Time, low func() bool) (*Manifest, error) {
 	// The snapshot is closed as soon as the keys are read: while it is open
 	// Pebble keeps every file it can see, and copying blobs can take hours.
 	snap, closeFn := r.Snapshot()

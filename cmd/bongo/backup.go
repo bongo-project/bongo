@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,16 @@ var (
 	backupUntil   string
 	backupLimit   int
 	backupJSON    bool
+
+	restoreFrom        string
+	restoreAt          string
+	restoreMailbox     string
+	restoreMessages    string
+	restoreMode        string
+	restoreSourceUser  string
+	restoreIgnoreQuota bool
+	restoreList        bool
+	restoreJSON        bool
 )
 
 var backupCmd = &cobra.Command{
@@ -92,6 +103,145 @@ func init() {
 
 	backupCmd.AddCommand(backupUserCmd, backupSearchCmd)
 	rootCmd.AddCommand(backupCmd)
+
+	addControlFlags(restoreUserCmd)
+	f := restoreUserCmd.Flags()
+	f.StringVar(&restoreFrom, "from", "", "Backup directory on the server (absolute path, required)")
+	f.StringVar(&restoreAt, "at", "", "Backup run to use: its stamp (as --list prints it) or an RFC 3339 time; the newest complete run at or before it. Default: the latest")
+	f.StringVar(&restoreMailbox, "mailbox", "", "Restore only this folder of the backup")
+	f.StringVar(&restoreMessages, "messages", "", "Restore only these messages: comma-separated ids as `bongo backup search` prints them (at most 1000)")
+	f.StringVar(&restoreMode, "mode", backup.ModeRestored, "restored: copy into new folders \"Restored DATE/NAME\"; replace: roll the folders back to the backup (the account is saved as a backup run first)")
+	f.StringVar(&restoreSourceUser, "source-user", "", "User id of the account's directory in the backup, when several claim the address")
+	f.BoolVar(&restoreIgnoreQuota, "ignore-quota", false, "Restore even when it would pass the account's quota (logged)")
+	f.BoolVar(&restoreList, "list", false, "List the backup runs of the account and write nothing")
+	f.BoolVar(&restoreJSON, "json", false, "Print the result as JSON")
+	if err := restoreUserCmd.MarkFlagRequired("from"); err != nil {
+		panic(err)
+	}
+	restoreCmd.AddCommand(restoreUserCmd)
+	rootCmd.AddCommand(restoreCmd)
+}
+
+var restoreCmd = &cobra.Command{
+	Use:   "restore",
+	Short: "Restore an account from a backup",
+}
+
+var restoreUserCmd = &cobra.Command{
+	Use:   "user ADDRESS",
+	Short: "Restore messages of one account from a backup directory on the server",
+	Long: "Restores mail from a backup made by `bongo backup user`. The account must\n" +
+		"exist already: create it with `bongo user create` first. Nothing about the\n" +
+		"account itself is restored: not its password, authenticator secret, app\n" +
+		"passwords, settings, contacts or calendars; only mail and tag definitions.\n" +
+		"If the account was deleted and created again, the backup is found by address\n" +
+		"and restored into the new account.\n\n" +
+		"Mode restored (default) copies each folder into \"Restored DATE/NAME\" and\n" +
+		"touches nothing else. Mode replace rolls the folders back to the backup: the\n" +
+		"account is first saved as a new run in the same directory, the backed-up\n" +
+		"messages that are missing are put back, and only then are the messages that\n" +
+		"are not in the backup removed. --mailbox and --messages narrow either mode;\n" +
+		"replace with --messages removes nothing.\n\n" +
+		"A restore that stops part way reports how far it got; run it again with the\n" +
+		"same --at (the run stamp it printed) to finish without duplicates. Run it on\n" +
+		"the leader. The exit status is non-zero when the restore is incomplete or\n" +
+		"any message was skipped (no body in the backup, or a blob that failed its\n" +
+		"hash check). Runs against the node's control listener.",
+	Args:          cobra.ExactArgs(1),
+	RunE:          runRestoreUser,
+	SilenceUsage:  true,
+	SilenceErrors: true,
+}
+
+func runRestoreUser(cmd *cobra.Command, args []string) error {
+	dir, err := absDir(restoreFrom)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if restoreList {
+		status, body, err := postControl("/internal/backup/runs", map[string]any{
+			"dir": dir, "address": args[0], "source_user": restoreSourceUser,
+		})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return backupFailure(status, body)
+		}
+		if restoreJSON {
+			_, _ = out.Write(body)
+			return nil
+		}
+		var res struct {
+			Runs []backup.RunInfo `json:"runs"`
+		}
+		if err := json.Unmarshal(body, &res); err != nil {
+			return fmt.Errorf("parsing response: %w", err)
+		}
+		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "RUN\tADDRESS\tUSER\tKEYS\tBLOBS\tMISSING\tCORRUPT\tPARTIAL")
+		for _, r := range res.Runs {
+			partial := "no"
+			if r.Partial {
+				partial = "yes"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", clean(r.Run), clean(r.Address), clean(r.UserID), r.KeyCount, r.BlobCount, r.BlobsMissing, r.BlobsCorrupt, partial)
+		}
+		return tw.Flush()
+	}
+
+	msgs, err := backup.ParseMessages(restoreMessages)
+	if err != nil {
+		return err
+	}
+	status, body, err := postControl("/internal/backup/restore", backup.RestoreRequest{
+		Dir: dir, Address: args[0], SourceUser: restoreSourceUser, At: restoreAt, Mailbox: restoreMailbox,
+		Messages: msgs, Mode: restoreMode, IgnoreQuota: restoreIgnoreQuota,
+	})
+	if err != nil {
+		return err
+	}
+	var res backup.RestoreResult
+	parsed := json.Unmarshal(body, &res) == nil && res.Run != ""
+	if status != http.StatusOK && !parsed {
+		return backupFailure(status, body)
+	}
+	if restoreJSON {
+		_, _ = out.Write(body)
+	} else {
+		printRestore(out, &res)
+	}
+	switch {
+	case !res.Complete:
+		return fmt.Errorf("restore is incomplete (%s); run it again with --at %s to finish it", clean(res.ErrorClass), clean(res.Run))
+	case res.Skipped() > 0:
+		return fmt.Errorf("%d messages were skipped: no body in the backup, a blob that failed its hash check, or a folder name that is not allowed", res.Skipped())
+	}
+	return nil
+}
+
+func printRestore(out io.Writer, res *backup.RestoreResult) {
+	fmt.Fprintf(out, "run %s, mode %s\n", clean(res.Run), clean(res.Mode))
+	if res.SafetyBackup != "" {
+		fmt.Fprintf(out, "account saved first as run %s\n", clean(res.SafetyBackup))
+	}
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "FROM\tTO\tRESTORED\tPRESENT\tNO BODY\tCORRUPT\tBAD NAME\tREMOVED")
+	for _, m := range res.Mailboxes {
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", clean(m.Source), clean(m.Target), m.Restored, m.AlreadyPresent,
+			m.SkippedNoBody, m.SkippedCorrupt, m.SkippedInvalidName, m.Expunged)
+	}
+	_ = tw.Flush()
+	if res.TagsCreated > 0 {
+		fmt.Fprintf(out, "%d tag definitions created\n", res.TagsCreated)
+	}
+	for _, g := range res.NotFound {
+		fmt.Fprintf(out, "not in the run: %s\n", clean(g))
+	}
+	if res.Complete {
+		fmt.Fprintln(out, "complete")
+	}
 }
 
 // absDir makes the operator's path absolute, as the server requires.

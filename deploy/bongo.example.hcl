@@ -884,6 +884,31 @@ telemetry {
 
 
 # -----------------------------------------------------------------------------
+# ldap_directory — read-only LDAPv3 search service for mail clients
+# -----------------------------------------------------------------------------
+#
+# Off by default. Lets Thunderbird, Apple Mail and similar clients look up the
+# accounts of the signed-in user's own domain (the same list and hiding rule as
+# the CardDAV "Directory" address book). Users bind as themselves with their
+# address and the account or an app password; there is no anonymous bind. TLS
+# is required before any bind or search: LDAPS on `port`, and/or a plain port
+# that must StartTLS first. Uses the IMAP/POP3 certificate (cluster.tls, or
+# ACME). Roles server and dev only. Every key needs a restart, and an older node
+# rejects the block, so upgrade every node first. See docs/ldap-directory.md.
+# ldap_directory {
+#   enabled = true
+#   port = 636                     # LDAPS; 0 = default (636, dev 10636), -1 = off
+#   starttls_port = 0              # e.g. 389; 0 = no StartTLS listener
+#   size_limit = 100               # entries per search, 1 to 1000
+#   max_connections = 200
+#   max_connections_per_ip = 50
+#   requests_per_second = 10       # per connection, burst twice that
+#   idle_timeout = "5m"            # bound sessions; unbound ones get request_timeout
+#   request_timeout = "10s"
+# }
+
+
+# -----------------------------------------------------------------------------
 # agent_server — role "agent": how this agent reaches its server. Role "server":
 # enabled and port accept agent registrations (registration only).
 # -----------------------------------------------------------------------------

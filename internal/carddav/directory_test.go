@@ -1,6 +1,7 @@
 package carddav
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -308,7 +309,7 @@ func TestDirectoryMultigetScansOnce(t *testing.T) {
 func TestDirectoryCacheTTLAndErrors(t *testing.T) {
 	e := newDirEnv(t)
 	now := time.Unix(1_700_000_000, 0)
-	e.backend.dir.now = func() time.Time { return now }
+	e.backend.dir.setClock(func() time.Time { return now })
 
 	_ = e.list("alice")
 	_ = e.list("alex") // the same domain shares the listing
@@ -342,20 +343,17 @@ func TestDirectoryCacheTTLAndErrors(t *testing.T) {
 
 func TestDirectoryCacheIsBounded(t *testing.T) {
 	src := newFakeDirectory()
-	c := &directoryCache{src: src, now: time.Now}
+	c := newDirectoryCache(src)
 	for i := range maxDirectoryDomains * 3 {
 		d := fmt.Sprintf("d%d.test", i)
 		src.mu.Lock()
 		src.domains[d] = d
 		src.entries[d] = []DirectoryEntry{{Address: "u@" + d}}
 		src.mu.Unlock()
-		if _, err := c.listing(d); err != nil {
+		if _, err := c.listing(context.Background(), d); err != nil {
 			t.Fatal(err)
 		}
-		c.mu.Lock()
-		n := len(c.m)
-		c.mu.Unlock()
-		if n > maxDirectoryDomains {
+		if n := c.c.Len(); n > maxDirectoryDomains {
 			t.Fatalf("cache holds %d domains, max %d", n, maxDirectoryDomains)
 		}
 	}

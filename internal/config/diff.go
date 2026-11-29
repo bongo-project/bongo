@@ -131,6 +131,9 @@ var restartKeys = []string{
 	"telemetry.pprof",
 	"agent_server.address", "agent_server.enabled", "agent_server.port",
 	"agent_server.tls.cert_file", "agent_server.tls.key_file", "agent_server.tls.ca_file",
+	"ldap_directory.enabled", "ldap_directory.port", "ldap_directory.starttls_port", "ldap_directory.size_limit",
+	"ldap_directory.max_connections", "ldap_directory.max_connections_per_ip", "ldap_directory.requests_per_second",
+	"ldap_directory.idle_timeout", "ldap_directory.request_timeout",
 }
 
 // Secret-bearing keys. File paths (*_file) are not secret.

@@ -1,14 +1,10 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
-	"syscall"
 	"time"
 
 	"github.com/bongo-project/bongo/internal/backup"
@@ -24,6 +20,7 @@ const backupWriteWindow = 6 * time.Hour
 // or the blob store.
 type BackupHandler struct {
 	runner    *backup.Runner
+	restorer  *backup.Restorer
 	forbidden []string
 	logger    *slog.Logger
 }
@@ -37,65 +34,32 @@ func NewBackupHandler(runner *backup.Runner, forbidden []string, logger *slog.Lo
 	return &BackupHandler{runner: runner, forbidden: forbidden, logger: logger}
 }
 
+// SetRestorer enables the restore routes. Without it they answer 503.
+func (h *BackupHandler) SetRestorer(rs *backup.Restorer) { h.restorer = rs }
+
 // backupFailure maps an error to a status and a message safe to show the
 // operator (fixed text for the unexpected ones; details go to the log).
 func (h *BackupHandler) backupFailure(w http.ResponseWriter, what string, err error) {
 	switch {
-	case errors.Is(err, backup.ErrBusy):
+	case errors.Is(err, backup.ErrBusy), errors.Is(err, backup.ErrLocked),
+		errors.Is(err, backup.ErrNotLeader), errors.Is(err, backup.ErrAmbiguousSource):
 		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, backup.ErrLocked):
-		http.Error(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, backup.ErrInvalidDir):
+	case errors.Is(err, backup.ErrInvalidDir), errors.Is(err, backup.ErrInvalidRequest):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	case errors.Is(err, backup.ErrUserNotFound), errors.Is(err, backup.ErrNoBackup):
+	case errors.Is(err, backup.ErrUserNotFound), errors.Is(err, backup.ErrNoBackup),
+		errors.Is(err, backup.ErrAccountNotFound), errors.Is(err, backup.ErrMailboxNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, backup.ErrCorrupt):
+	case errors.Is(err, backup.ErrCorrupt), errors.Is(err, backup.ErrOverQuota), errors.Is(err, backup.ErrRunTooLarge):
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 	case errors.Is(err, backup.ErrLowDisk):
 		http.Error(w, err.Error(), http.StatusInsufficientStorage)
 	default:
 		// The error text can hold paths under the backup directory (user
 		// ids, blob names) and, from libraries, key text: log its class only.
-		h.logger.Error("backup: request failed", "op", what, "error_class", backupErrorClass(err))
+		h.logger.Error("backup: request failed", "op", what, "error_class", backup.ErrorClass(err))
 		http.Error(w, "backup failed; see the server log", http.StatusInternalServerError)
 	}
 }
-
-// backupErrorClass names the kind of an unexpected error without its text:
-// a context end, a filesystem error by operation and errno, or the Go type of
-// the innermost error.
-func backupErrorClass(err error) string {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
-	}
-	var errno syscall.Errno
-	hasErrno := errors.As(err, &errno)
-	if pe := (*fs.PathError)(nil); errors.As(err, &pe) {
-		if hasErrno {
-			return "fs_" + pe.Op + ":" + errnoName(errno)
-		}
-		return "fs_" + pe.Op
-	}
-	if hasErrno {
-		return "errno:" + errnoName(errno)
-	}
-	inner := err
-	for {
-		next := errors.Unwrap(inner)
-		if next == nil {
-			break
-		}
-		inner = next
-	}
-	return fmt.Sprintf("%T", inner)
-}
-
-// errnoName is the fixed text of an errno ("no space left on device"); it
-// never carries input.
-func errnoName(e syscall.Errno) string { return e.Error() }
 
 // User runs a backup of one account: POST {"address": ..., "dir": ...}.
 func (h *BackupHandler) User(w http.ResponseWriter, r *http.Request) {
@@ -145,4 +109,60 @@ func (h *BackupHandler) Search(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("backup: search", "user_id", res.UserID, "matched", res.Matched, "truncated", res.Truncated,
 		"skipped_manifests", res.SkippedManifests)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// Restore restores from a backup run into an existing account: POST
+// {"dir", "address", "source_user", "at", "mailbox", "messages", "mode",
+// "ignore_quota"}. Everything travels in the body so it is covered by the
+// request signature. A restore that stopped part way answers 500 (507 for low
+// disk) with the progress report and complete=false; the body carries counts
+// and an error class, never error text.
+func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
+	if h.restorer == nil {
+		http.Error(w, "restore is not available on this node", http.StatusServiceUnavailable)
+		return
+	}
+	var req backup.RestoreRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Address == "" || req.Dir == "" {
+		http.Error(w, "address and dir are required", http.StatusBadRequest)
+		return
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(backupWriteWindow))
+	res, err := h.restorer.Restore(r.Context(), req)
+	if err != nil {
+		if res == nil {
+			h.backupFailure(w, "restore", err)
+			return
+		}
+		res.Complete = false
+		res.ErrorClass = backup.ErrorClass(err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, backup.ErrLowDisk) {
+			status = http.StatusInsufficientStorage
+		}
+		h.logger.Error("backup: restore request failed", "error_class", res.ErrorClass)
+		writeJSON(w, status, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// Runs lists the backup runs of an account without writing anything:
+// POST {"dir", "address", "source_user"}.
+func (h *BackupHandler) Runs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir        string `json:"dir"`
+		Address    string `json:"address"`
+		SourceUser string `json:"source_user"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Address == "" || req.Dir == "" {
+		http.Error(w, "address and dir are required", http.StatusBadRequest)
+		return
+	}
+	runs, err := backup.ListRuns(req.Dir, req.Address, req.SourceUser, h.forbidden...)
+	if err != nil {
+		h.backupFailure(w, "runs", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }

@@ -168,6 +168,10 @@ func RawMessageBytes(bs *BlobStore, meta *bongov1.MailMeta) ([]byte, error) {
 	})
 }
 
+// maxFullRawMessage bounds a reconstructed message, so a layout that repeats
+// one attachment cannot multiply it without limit.
+const maxFullRawMessage = 512 << 20
+
 // FullRawMessage returns the complete original RFC822 bytes for meta. For a split
 // record (meta.Layout non-empty) it reconstructs from the skeleton blob
 // (meta.RawMessage) interleaved with the attachment blobs per the layout; for a
@@ -196,7 +200,7 @@ func FullRawMessage(meta *bongov1.MailMeta, get func(hash string) ([]byte, error
 		switch seg.Kind {
 		case bongov1.MessageSegment_LITERAL:
 			n := int(seg.Length)
-			if n < 0 || off+n > len(skeleton) {
+			if n < 0 || n > len(skeleton)-off {
 				return nil, fmt.Errorf("full raw message: literal segment %d out of skeleton range", i)
 			}
 			out = append(out, skeleton[off:off+n]...)
@@ -213,6 +217,9 @@ func FullRawMessage(meta *bongov1.MailMeta, get func(hash string) ([]byte, error
 					return nil, fmt.Errorf("full raw message: attachment %d: %w", idx, err)
 				}
 				attCache[idx] = b
+			}
+			if len(b) > maxFullRawMessage-len(out) {
+				return nil, fmt.Errorf("full raw message: reconstructed message over %d bytes", maxFullRawMessage)
 			}
 			out = append(out, b...)
 		default:

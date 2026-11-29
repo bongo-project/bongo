@@ -46,6 +46,8 @@ type Config struct {
 	Queue       *QueueConfig    `hcl:"queue,block" mapstructure:"queue"`
 	Telemetry   TelemetryConfig `hcl:"telemetry,block" mapstructure:"telemetry"`
 	AgentServer *AgentConfig    `hcl:"agent_server,block" mapstructure:"agent_server"`
+	// LDAPDirectory is a pointer block: nil means no LDAP directory listener.
+	LDAPDirectory *LDAPDirectoryConfig `hcl:"ldap_directory,block" mapstructure:"ldap_directory"`
 }
 
 // ServerConfig defines the server identity and network binding.
@@ -1279,6 +1281,10 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.validateAgentRegistration(); err != nil {
+		return err
+	}
+
+	if err := c.validateLDAPDirectory(); err != nil {
 		return err
 	}
 

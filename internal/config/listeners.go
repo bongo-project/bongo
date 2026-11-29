@@ -14,6 +14,8 @@ const (
 	ListenerIMAPS       = "imaps"
 	ListenerPOP3        = "pop3"
 	ListenerPOP3S       = "pop3s"
+	ListenerLDAPS       = "ldaps"
+	ListenerLDAP        = "ldap"
 	ListenerWeb         = "web"
 	ListenerCalDAV      = "caldav"
 	ListenerCardDAV     = "carddav"
@@ -125,6 +127,12 @@ func (c *Config) Listeners() []Listener {
 	imapOn := mailNode && c.IMAP.Enabled
 	pop3On := mailNode && c.POP3.Enabled
 
+	ldapOn := mailNode && c.LDAPDirectoryEnabled()
+	ldapsPort, ldapStartTLSPort := c.LDAPDirectory.ListenPorts(dev)
+	ldapKeys := func(port string) []string {
+		return with("ldap_directory.enabled", "ldap_directory."+port, "cluster.tls.cert_file", "cluster.tls.key_file")
+	}
+
 	webTLS, webCert := TLSNone, CertNone
 	switch {
 	case c.Web.PlainHTTP:
@@ -150,6 +158,8 @@ func (c *Config) Listeners() []Listener {
 		{ID: ListenerIMAPS, Enabled: imapOn, Addr: bind, Port: imapTLS, TLS: TLSImplicit, CertSource: mailCert, Keys: mailKeys("imap", "port_tls")},
 		{ID: ListenerPOP3, Enabled: pop3On, Addr: bind, Port: pop3Plain, TLS: TLSStartTLS, CertSource: mailCert, Keys: mailKeys("pop3", "port")},
 		{ID: ListenerPOP3S, Enabled: pop3On, Addr: bind, Port: pop3TLS, TLS: TLSImplicit, CertSource: mailCert, Keys: mailKeys("pop3", "port_tls")},
+		{ID: ListenerLDAPS, Enabled: ldapOn && ldapsPort != 0, Addr: bind, Port: ldapsPort, TLS: TLSImplicit, CertSource: mailCert, Keys: ldapKeys("port")},
+		{ID: ListenerLDAP, Enabled: ldapOn && ldapStartTLSPort != 0, Addr: bind, Port: ldapStartTLSPort, TLS: TLSStartTLS, CertSource: mailCert, Keys: ldapKeys("starttls_port")},
 		{ID: ListenerWeb, Enabled: true, Addr: bind, Port: webPort, TLS: webTLS, CertSource: webCert, Keys: webKeys},
 		{ID: ListenerCalDAV, Enabled: true, Addr: bind, Port: webPort, TLS: webTLS, CertSource: webCert, OnWeb: true, Keys: webKeys},
 		{ID: ListenerCardDAV, Enabled: true, Addr: bind, Port: webPort, TLS: webTLS, CertSource: webCert, OnWeb: true, Keys: webKeys},
