@@ -34,6 +34,32 @@ type AppPasswordView struct {
 	RequireAppPasswords bool
 	// Count is the number of app passwords the user holds.
 	Count int
+	// ClientCerts is the client certificate card; hidden unless Enabled.
+	ClientCerts ClientCertView
+}
+
+// ClientCertRow is one registered client certificate. Subject is untrusted
+// text from the certificate; the template escapes it.
+type ClientCertRow struct {
+	Fingerprint string
+	Subject     string
+	Expires     string
+	Added       string
+}
+
+// ClientCertView is the client certificate card of the Security page.
+type ClientCertView struct {
+	// Enabled is true when web.client_ca is set and the account is not a
+	// directory account.
+	Enabled bool
+	Rows    []ClientCertRow
+	// CanAdd is false at the per-account limit.
+	CanAdd bool
+	// Presented is true when this connection presented a certificate that
+	// chains to the CA and is valid now.
+	Presented           bool
+	PresentedSubject    string
+	PresentedRegistered bool
 }
 
 // DeviceChoice is one thing the Add a device page can set up.
@@ -152,6 +178,9 @@ templ SecuritySettings(totpEnabled bool, email string, flash string, apps AppPas
 							}
 						</div>
 					</div>
+					if apps.ClientCerts.Enabled {
+						@clientCertsCard(apps.ClientCerts, totpEnabled)
+					}
 					if apps.Available {
 						if totpEnabled {
 							@requireAppPasswordsCard(apps)
@@ -206,6 +235,84 @@ templ SecuritySettings(totpEnabled bool, email string, flash string, apps AppPas
 			</div>
 		</main>
 	}
+}
+
+templ clientCertsCard(cc ClientCertView, totpEnabled bool) {
+	<div class="settings-card u-mb-24px">
+		<div class="settings-card-pad">
+			<h3 class="settings-section-title">{ t(ctx, "security.clientCerts") }</h3>
+			<p class="u-text-muted">{ t(ctx, "security.clientCertsHelp") }</p>
+			if len(cc.Rows) == 0 {
+				<p class="u-text-muted">{ t(ctx, "security.clientCertsNone") }</p>
+			} else {
+				<div class="table-scroll u-mb-1">
+					<table class="admin-table data-table" aria-label={ t(ctx, "security.clientCerts") }>
+						<thead>
+							<tr>
+								<th>{ t(ctx, "security.clientCertSubject") }</th>
+								<th>{ t(ctx, "security.clientCertExpires") }</th>
+								<th>{ t(ctx, "security.appPasswordCreated") }</th>
+								<th></th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, row := range cc.Rows {
+								<tr>
+									<td>{ row.Subject }</td>
+									<td>{ row.Expires }</td>
+									<td>{ row.Added }</td>
+									<td>
+										<details>
+											<summary>{ t(ctx, "security.clientCertRemove") }</summary>
+											<p class="u-text-muted">{ t(ctx, "security.clientCertRemoveHelp") }</p>
+											<form method="post" action="/settings/security/client-certs/remove">
+												<input type="hidden" name="fingerprint" value={ row.Fingerprint }/>
+												<div class="form-group u-mb-12px">
+													<label class="form-label" for={ "cc_rm_pw_" + row.Fingerprint }>{ t(ctx, "settings.currentPassword") }</label>
+													<input type="password" name="password" id={ "cc_rm_pw_" + row.Fingerprint } class="form-input" required/>
+												</div>
+												if totpEnabled {
+													<div class="form-group u-mb-12px">
+														<label class="form-label" for={ "cc_rm_code_" + row.Fingerprint }>{ t(ctx, "security.reauthCode") }</label>
+														<input type="text" name="totp_code" id={ "cc_rm_code_" + row.Fingerprint } class="form-input" autocomplete="one-time-code" required/>
+													</div>
+												}
+												<button type="submit" class="btn-secondary">{ t(ctx, "security.clientCertRemove") }</button>
+											</form>
+										</details>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+			if cc.Presented {
+				<p>{ t(ctx, "security.clientCertPresented") } <strong>{ cc.PresentedSubject }</strong></p>
+			} else {
+				<p class="u-text-muted">{ t(ctx, "security.clientCertNotPresented") }</p>
+			}
+			if cc.Presented && cc.PresentedRegistered {
+				<p class="u-text-muted">{ t(ctx, "security.clientCertAlready") }</p>
+			} else if cc.Presented && cc.CanAdd {
+				<form method="post" action="/settings/security/client-certs">
+					<div class="form-group u-mb-12px">
+						<label class="form-label" for="cc_add_password">{ t(ctx, "settings.currentPassword") }</label>
+						<input type="password" name="password" id="cc_add_password" class="form-input" required/>
+					</div>
+					if totpEnabled {
+						<div class="form-group u-mb-12px">
+							<label class="form-label" for="cc_add_code">{ t(ctx, "security.reauthCode") }</label>
+							<input type="text" name="totp_code" id="cc_add_code" class="form-input" autocomplete="one-time-code" required/>
+						</div>
+					}
+					<button type="submit" class="btn-primary">{ t(ctx, "security.clientCertRegister") }</button>
+				</form>
+			} else if cc.Presented {
+				<p class="u-text-muted">{ t(ctx, "security.clientCertLimit") }</p>
+			}
+		</div>
+	</div>
 }
 
 templ appPasswordsCard(apps AppPasswordView) {

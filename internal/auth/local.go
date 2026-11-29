@@ -254,6 +254,27 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 	return userID, profile, appPasswordID, nil
 }
 
+// LookupProfile finds the local account named username and returns its stored
+// profile. It checks no credential and runs no bcrypt, so the caller must
+// establish identity itself (client-certificate login does). It never
+// provisions a directory account and never contacts the directory: an unknown
+// login is ErrBadCredentials, as is a profile that cannot be read.
+func (a *LocalAuth) LookupProfile(username string) (string, *bongov1.UserProfile, error) {
+	userID, err := a.lookupUserID(username)
+	if err != nil {
+		return "", nil, ErrBadCredentials
+	}
+	data, err := a.store.Get([]byte(fmt.Sprintf("/user/%s/profile", userID)))
+	if err != nil {
+		return "", nil, ErrBadCredentials
+	}
+	profile := &bongov1.UserProfile{}
+	if err := proto.Unmarshal(data, profile); err != nil {
+		return "", nil, ErrBadCredentials
+	}
+	return userID, profile, nil
+}
+
 func (a *LocalAuth) lookupUserID(username string) (string, error) {
 	if a.metadata == nil || a.metadata.System == nil {
 		return "", fmt.Errorf("metadata not available")

@@ -478,6 +478,14 @@ web {
   # X-Forwarded-Proto are ignored otherwise, so rate limits and lockout see the
   # proxy's IP and HSTS is not emitted.
 
+  # --- Client-certificate login ---
+  # A PEM file of CA certificates. When set, the web listener asks browsers for
+  # a client certificate (never requires one) and users may register a
+  # certificate from these CAs in Settings, Security to sign in without a
+  # password. Needs TLS here: refused with plain_http or behind_tls_proxy.
+  # Restart class. See docs/client-certificates.md.
+  # client_ca = "/etc/bongo/client-ca.pem"
+
   # --- Source code link (AGPL-3.0 section 13) ---
   # The web UI links to the source of the running software. If you run a
   # modified Bongo, point this at where users can get your modified source.

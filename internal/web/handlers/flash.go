@@ -62,6 +62,10 @@ var flashErrorIDs = map[string]bool{
 	flashRequireAppPasswordsNone.id:   true,
 	flashRequireAppPasswordsNo2FA.id:  true,
 	flashRequireAppPasswordsFailed.id: true,
+	flashClientCertInvalid.id:         true,
+	flashClientCertDuplicate.id:       true,
+	flashClientCertLimit.id:           true,
+	flashClientCertNotFound.id:        true,
 }
 
 // flashLevel is "error" when any of the request's flash keys is a failure,
@@ -73,7 +77,7 @@ func flashLevel(r *http.Request) string {
 		if flashErrorIDs[v] {
 			return "error"
 		}
-		if v == flashSecurityAppPasswordsReadd.id {
+		if v == flashSecurityAppPasswordsReadd.id || v == flashSecurityClientCertsCleared.id {
 			level = "warning"
 		}
 	}
@@ -233,6 +237,14 @@ var (
 	flashSecurity2FAAlreadyEnabled   = flashKey{"security-2fa-already-enabled"}
 	flashSecurityInvalidPassword     = flashKey{"security-invalid-password"}
 	flashSecurityInvalidAuthCode     = flashKey{"security-invalid-auth-code"}
+	flashClientCertAdded             = flashKey{"client-cert-added"}
+	flashClientCertRemoved           = flashKey{"client-cert-removed"}
+	flashClientCertInvalid           = flashKey{"client-cert-invalid"}
+	flashClientCertDuplicate         = flashKey{"client-cert-duplicate"}
+	flashClientCertLimit             = flashKey{"client-cert-limit"}
+	flashClientCertNotFound          = flashKey{"client-cert-not-found"}
+	flashSecurityClientCertsCleared  = flashKey{"security-client-certs-cleared"}
+	flashTwoFactorResetClientCerts   = flashKey{"two-factor-reset-client-certs"}
 	flashRuleDeleted                 = flashKey{"rule-deleted"}
 	flashAppPasswordRevoked          = flashKey{"app-password-revoked"}
 	flashAppPasswordsRevokedAll      = flashKey{"app-passwords-revoked-all"}
@@ -376,6 +388,14 @@ var flashMessages = map[string]string{
 	flashSecurity2FAAlreadyEnabled.id:   "flash.security2faAlreadyEnabled",
 	flashSecurityInvalidPassword.id:     "flash.securityInvalidPassword",
 	flashSecurityInvalidAuthCode.id:     "flash.securityInvalidAuthCode",
+	flashClientCertAdded.id:             "flash.clientCertAdded",
+	flashClientCertRemoved.id:           "flash.clientCertRemoved",
+	flashClientCertInvalid.id:           "flash.clientCertInvalid",
+	flashClientCertDuplicate.id:         "flash.clientCertDuplicate",
+	flashClientCertLimit.id:             "flash.clientCertLimit",
+	flashClientCertNotFound.id:          "flash.clientCertNotFound",
+	flashSecurityClientCertsCleared.id:  "flash.securityClientCertsCleared",
+	flashTwoFactorResetClientCerts.id:   "flash.twoFactorResetClientCerts",
 	flashRuleDeleted.id:                 "flash.ruleDeleted",
 	flashAppPasswordRevoked.id:          "flash.appPasswordRevoked",
 	flashAppPasswordsRevokedAll.id:      "flash.appPasswordsRevokedAll",

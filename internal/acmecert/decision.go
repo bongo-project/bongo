@@ -129,6 +129,10 @@ func TLSConfig(base *tls.Config, s Store, domains []string, normal func(*tls.Cli
 	cfg.GetConfigForClient = nil
 	probe := cfg.Clone()
 	probe.NextProtos = []string{acme.ALPNProto}
+	// A validation probe is the CA, never a browser: never ask it for a client
+	// certificate, whatever the base config does for web clients.
+	probe.ClientAuth = tls.NoClientCert
+	probe.ClientCAs = nil
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		if len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == acme.ALPNProto {
 			return probe, nil

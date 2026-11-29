@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,6 +48,8 @@ type AuthHandler struct {
 	mailboxes     DefaultMailboxEnsurer
 	prefs         StartPagePreferences
 	tlsEnabled    bool
+	// clientCAs is the web.client_ca pool; nil leaves certificate login off.
+	clientCAs *x509.CertPool
 }
 
 // StartPagePreferences is the part of the preference store the login redirect
@@ -133,7 +136,18 @@ func (h *AuthHandler) LoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	templ.Handler(templates.LoginPage("")).ServeHTTP(w, r)
+	h.renderLogin(w, r, "")
+}
+
+// renderLogin renders the login page. The certificate button is a function of
+// configuration alone, never of the request, so the page does not reveal
+// whether a certificate was presented.
+func (h *AuthHandler) renderLogin(w http.ResponseWriter, r *http.Request, msg string) {
+	ctx := r.Context()
+	if h.clientCAs != nil {
+		ctx = templates.WithClientCertLogin(ctx)
+	}
+	templ.Handler(templates.LoginPage(msg)).ServeHTTP(w, r.WithContext(ctx))
 }
 
 // profileAuthenticator is implemented by authenticators that return the
@@ -168,7 +182,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		if h.limiter != nil {
 			h.limiter.RecordFailure(ip, email)
 		}
-		templ.Handler(templates.LoginPage("Invalid email or password.")).ServeHTTP(w, r)
+		h.renderLogin(w, r, "Invalid email or password.")
 		return
 	}
 
@@ -189,7 +203,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 				// enabled or what the session epoch is. Not counted against the
 				// user, and no cookie is issued.
 				slog.Warn("login: profile load failed", "user_id", userID, "error", err)
-				templ.Handler(templates.LoginPage("Sign-in is temporarily unavailable. Please try again.")).ServeHTTP(w, r)
+				h.renderLogin(w, r, "Sign-in is temporarily unavailable. Please try again.")
 				return
 			}
 		}
@@ -203,7 +217,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			// Use the same generic message as a bad password so a valid
 			// (but disabled) account is not confirmed to an attacker who
 			// already has the password.
-			templ.Handler(templates.LoginPage("Invalid email or password.")).ServeHTTP(w, r)
+			h.renderLogin(w, r, "Invalid email or password.")
 			return
 		}
 		isAdmin = profile.IsAdmin
@@ -211,7 +225,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		epoch = security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration)
 	}
 
-	// If TOTP is enabled, issue a short-lived pending cookie and redirect to 2FA page.
+	h.finishLogin(w, r, userID, email, canonical, remember, isAdmin, totpEnabled, epoch)
+}
+
+// issueLogin is finishLogin for a verified profile.
+func (h *AuthHandler) issueLogin(w http.ResponseWriter, r *http.Request, userID, email, canonical string, remember bool, profile *bongov1.UserProfile) {
+	epoch := security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration)
+	h.finishLogin(w, r, userID, email, canonical, remember, profile.IsAdmin, profile.TotpEnabled, epoch)
+}
+
+// finishLogin is the shared tail of password and certificate login: with 2FA a
+// short-lived pending cookie and a redirect to the code page, else the session
+// cookie and the start page.
+func (h *AuthHandler) finishLogin(w http.ResponseWriter, r *http.Request, userID, email, canonical string, remember, isAdmin, totpEnabled bool, epoch string) {
+	ip := middleware.ClientIP(r)
 	if totpEnabled {
 		cookie := middleware.CreatePendingCookie(h.sessionSecret, userID, canonical, remember, isAdmin, h.tlsEnabled, epoch)
 		http.SetCookie(w, cookie)

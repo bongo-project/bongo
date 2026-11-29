@@ -458,8 +458,8 @@ writes blobs before keys, as the GC's reference rules require.
       `bongo-go restore user {address} --from {dir} [--at {timestamp}]`
       through the control listener; the server reads Pebble from a
       checkpoint so the account stays online.
-- [ ] A second backup of an unchanged account copies no blobs.
-- [ ] `bongo-go backup search --from {dir} --user {address}` lists messages
+- [x] A second backup of an unchanged account copies no blobs.
+- [x] `bongo-go backup search --from {dir} --user {address}` lists messages
       in a backup by subject, sender and date.
 - [ ] Restore modes: the whole account, one mailbox, or selected messages,
       into the same account (rollback: the restored mailbox replaces the
@@ -469,7 +469,7 @@ writes blobs before keys, as the GC's reference rules require.
       semantics: blobs first, then messages mailbox by mailbox; a failure
       leaves the restored mailbox incomplete and the command reports how far
       it got; rerunning it completes it without duplicates.
-- [ ] Backup files are written with mode 0600 and contain no credentials
+- [x] Backup files are written with mode 0600 and contain no credentials
       beyond the password hash and TOTP secret already in the profile; the
       documentation says the files must be protected like the data
       directory.
@@ -520,13 +520,13 @@ a read-only CardDAV address book. Running an LDAPv3 listener for clients is
 open question 4.
 
 **Acceptance Criteria:**
-- [ ] With LDAP configured, compose autocomplete (`/api/gal`) includes
+- [x] With LDAP configured, compose autocomplete (`/api/gal`) includes
       directory entries, scoped to the caller's domain, cached for 10
       minutes, at most 10 results.
-- [ ] A read-only CardDAV address book "Directory" lists the domain's users
+- [x] A read-only CardDAV address book "Directory" lists the domain's users
       (and directory entries); PUT and DELETE answer 403.
-- [ ] Resource and shared accounts (v0.15, v0.16) appear with their kind.
-- [ ] Users of one domain never see another domain's entries (a test with
+- [x] Resource and shared accounts (v0.15, v0.16) appear with their kind.
+- [x] Users of one domain never see another domain's entries (a test with
       two domains).
 
 ### Phase F: Certificates for users and S/MIME
@@ -555,15 +555,15 @@ open question 4.
 **Source:** audit #117. **Size:** M.
 
 **Acceptance Criteria:**
-- [ ] `web.client_ca` names a CA bundle. When set, the web listener requests
+- [x] `web.client_ca` names a CA bundle. When set, the web listener requests
       (does not require) a client certificate.
-- [ ] A user can register a certificate's fingerprint in
+- [x] A user can register a certificate's fingerprint in
       `/settings/security` (stored in the profile); a request presenting a
       registered, valid, unexpired certificate issued by that CA logs in
       without a password, still subject to 2FA if enabled.
-- [ ] An unregistered or invalid certificate falls back to the password
+- [x] An unregistered or invalid certificate falls back to the password
       form; nothing distinguishes the cases in the response.
-- [ ] Behind a TLS-terminating proxy (`behind_tls_proxy = true`) the feature
+- [x] Behind a TLS-terminating proxy (`behind_tls_proxy = true`) the feature
       is refused by `Config.Validate`; client-certificate headers from a
       proxy are not trusted.
 
@@ -974,8 +974,21 @@ Found while building Phases 49 to 51 (2026-11-29):
   trusted for signatures (intermediates must allow e-mail protection). The
   handler tests cannot run a trusted signature end to end because the trust
   roots are only reachable from the smime package's own tests.
-- Native-speaker check of the new export, LDAP and S/MIME strings in de, es,
-  fr and pt_BR.
+- Distribution groups are not listed in the CardDAV Directory book, and the
+  web contacts UI does not show it; both are candidates for a later release.
+- Native-speaker check of the new export, LDAP, S/MIME, backup, directory
+  and client-certificate strings in de, es, fr and pt_BR.
+- Backups are read on the node that runs the command; a follower can lag the
+  leader. Backup search keeps one map entry per message in memory (subjects
+  and senders are bounded by the result limit).
+- The web Directory book has no per-user request budget; cost is bounded by
+  the per-domain caches. The local Bleve GAL still offers individually
+  disabled accounts (pre-existing; the Directory book leaves them out).
+- Client-certificate login: turning off one's own 2FA keeps registered
+  certificates (password change and admin resets clear them).
+- `TestPebbleMetricsAreOptIn` failed once in CI (PR #273): the metrics
+  store's last WAL fsync was counted after the baseline. Wait for the count
+  as `TestPebbleStallAndCompactionMetricsMove` does.
 - The stored receive time of a message (`MailMeta.received_at`, IMAP
   INTERNALDATE) is the sender's Date header, not the arrival time. S/MIME
   therefore judges validity at display time. Candidate: record the arrival

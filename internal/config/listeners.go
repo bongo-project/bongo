@@ -139,7 +139,7 @@ func (c *Config) Listeners() []Listener {
 		webTLS, webCert = TLSImplicit, CertSelfSigned
 	}
 	webPort := c.Web.ListenPort(dev)
-	webKeys := with("web.port", "web.plain_http", "web.tls.cert_file", "web.tls.key_file", "web.behind_tls_proxy")
+	webKeys := with("web.port", "web.plain_http", "web.tls.cert_file", "web.tls.key_file", "web.behind_tls_proxy", "web.client_ca")
 	bind := c.Server.BindAddr
 
 	return []Listener{

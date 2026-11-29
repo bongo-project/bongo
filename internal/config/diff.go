@@ -111,7 +111,7 @@ var restartKeys = []string{
 	"pop3.enabled", "pop3.port", "pop3.port_tls", "pop3.proxy_protocol",
 	"web.port", "web.session_secret", "web.tls.cert_file", "web.tls.key_file",
 	"web.tls.acme.enabled", "web.tls.acme.email", "web.tls.acme.domains", "web.tls.acme.directory_url",
-	"web.https_redirect", "web.http_redirect_port", "web.plain_http", "web.behind_tls_proxy", "web.source_url",
+	"web.https_redirect", "web.http_redirect_port", "web.plain_http", "web.behind_tls_proxy", "web.client_ca", "web.source_url",
 	"antispam.builtin.enabled",
 	"antispam.rspamd.enabled", "antispam.rspamd.url", "antispam.rspamd.timeout", "antispam.rspamd.password",
 	"antispam.spamassassin.enabled", "antispam.spamassassin.host", "antispam.spamassassin.port",

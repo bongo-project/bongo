@@ -46,6 +46,10 @@ type Backend struct {
 	// grants resolves address books other users shared with the caller. Nil
 	// means no sharing: every shared path answers 404.
 	grants BookGrantReader
+
+	// dir serves the read-only Directory book. Nil means the book does not
+	// exist: it is not listed and its path answers 404.
+	dir *directoryCache
 }
 
 // StorageGate is satisfied by *diskspace.Monitor.
@@ -179,6 +183,10 @@ type bookTarget struct {
 	object   string
 	level    string // store.GrantLevelRead or store.GrantLevelWrite
 	shared   bool
+	// directory marks the read-only Directory book. It has no keyOwner and no
+	// stored contacts: every code path that reads or writes b.contacts must
+	// branch on it first.
+	directory bool
 }
 
 func (t *bookTarget) writable() bool { return t.level == store.GrantLevelWrite }
@@ -198,6 +206,12 @@ func (b *Backend) resolveBook(ctx context.Context, p string) (*bookTarget, error
 	user, seg, object, ok := parseBookPath(p)
 	if !ok || user != userID {
 		return nil, notFound("not found")
+	}
+	if seg == directorySegment {
+		if b.dir == nil {
+			return nil, notFound("not found")
+		}
+		return &bookTarget{user: userID, bookID: directorySegment, seg: directorySegment, object: object, level: store.GrantLevelRead, directory: true}, nil
 	}
 	if strings.HasPrefix(seg, sharedPrefix) {
 		return b.resolveShared(userID, seg, object)
@@ -266,7 +280,7 @@ var errReadOnlyShare = errors.New("this address book is shared read-only")
 // are refused with 403 by the backend itself.
 func (b *Backend) ReadOnlyShare(ctx context.Context, href string) bool {
 	t, err := b.resolveBook(ctx, href)
-	return err == nil && t.shared && t.level == store.GrantLevelRead
+	return err == nil && (t.directory || (t.shared && t.level == store.GrantLevelRead))
 }
 
 // CurrentUserPrincipal returns the principal path for the current user.
@@ -320,6 +334,9 @@ func (b *Backend) ListAddressBooks(ctx context.Context) ([]carddav.AddressBook, 
 	for _, ab := range books {
 		out = append(out, toDAVAddressBook(userID, ab))
 	}
+	if b.dir != nil {
+		out = append(out, directoryBook(userID))
+	}
 	return append(out, b.sharedAddressBooks(userID)...), nil
 }
 
@@ -332,6 +349,10 @@ func (b *Backend) GetAddressBook(ctx context.Context, path string) (*carddav.Add
 	}
 	if t.object != "" {
 		return nil, notFound("not found")
+	}
+	if t.directory {
+		ab := directoryBook(t.user)
+		return &ab, nil
 	}
 	if t.bookID == store.DefaultAddressBookID {
 		ab := defaultAddressBook(t.user)
@@ -362,7 +383,7 @@ func (b *Backend) CreateAddressBook(ctx context.Context, addressBook *carddav.Ad
 	if !ok || object != "" || user != userID {
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("address books are created under your own home set"))
 	}
-	if strings.HasPrefix(seg, sharedPrefix) {
+	if strings.EqualFold(seg, directorySegment) || strings.HasPrefix(seg, sharedPrefix) {
 		// Constant answer, before any grant is read: the shared- namespace is
 		// the server's, so MKCOL there says nothing about what exists.
 		return webdav.NewHTTPError(http.StatusForbidden, errors.New("invalid address book name"))
@@ -405,6 +426,9 @@ func (b *Backend) DeleteAddressBook(ctx context.Context, path string) error {
 	if t.object != "" {
 		return notFound("not found")
 	}
+	if t.directory {
+		return forbidDirectory()
+	}
 	if t.shared {
 		// A holder of any level may not delete the owner's book, and there is
 		// no leave-the-share DELETE: that is done on the shares page.
@@ -437,6 +461,9 @@ func (b *Backend) GetAddressObject(ctx context.Context, path string, req *cardda
 	if err != nil {
 		return nil, err
 	}
+	if t.directory {
+		return b.directoryObject(t, guid)
+	}
 
 	contact, err := b.contacts.Get(t.keyOwner, guid)
 	if err != nil || store.ContactBook(contact) != t.bookID {
@@ -454,6 +481,9 @@ func (b *Backend) ListAddressObjects(ctx context.Context, path string, req *card
 	}
 	if t.object != "" {
 		return nil, notFound("not found")
+	}
+	if t.directory {
+		return b.directoryObjects(t)
 	}
 
 	contacts, _, err := b.contacts.ListByBook(t.keyOwner, t.bookID, 0, 0)
@@ -496,6 +526,9 @@ func (b *Backend) PutAddressObject(ctx context.Context, path string, card vcard.
 			return nil, webdav.NewHTTPError(http.StatusConflict, err)
 		}
 		return nil, err
+	}
+	if t.directory {
+		return nil, forbidDirectory()
 	}
 	if !t.writable() {
 		return nil, webdav.NewHTTPError(http.StatusForbidden, errReadOnlyShare)
@@ -581,6 +614,9 @@ func (b *Backend) DeleteAddressObject(ctx context.Context, path string) error {
 	t, guid, err := b.resolveObject(ctx, path)
 	if err != nil {
 		return err
+	}
+	if t.directory {
+		return forbidDirectory()
 	}
 	if !t.writable() {
 		return webdav.NewHTTPError(http.StatusForbidden, errReadOnlyShare)

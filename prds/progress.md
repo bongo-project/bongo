@@ -2133,3 +2133,12 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - PATTERN: [security] A "received at" field may be filled from a sender-controlled header; check its source before using it for a security decision.
 - PATTERN: [security] A strict format check added for security must be tested against what real clients send (Thunderbird signs with indefinite-length BER).
 - PATTERN: [testing] A wait helper that reads a status record must also wait for the in-memory state that gates the next call.
+
+## 2026-11-29 — 49.2, 50.2, 51.2 (v0.18 batch 2)
+- Per-user backup and search, the directory address book (GAL and CardDAV), client-certificate login. Built in parallel worktrees, merged on feat/v018-batch2. Review and security MINOR for all three; every finding fixed.
+- Backup: key text kept out of logs and errors; damaged records and manifests skipped; calendar publish tokens and feed URL paths stripped; low disk refused and rechecked between blobs; snapshot closed before blob copy; WAL dir forbidden; planted-file defences (O_EXCL temp names, directory ownership and mode, os.SameFile after validation).
+- Directory: GAL failed open on store errors and did not hide disabled domains (the old comment claimed it did); one shared hiding rule now; the DAV write guard let `//directory` and `..` forms through (the backend 403 held) and now cleans the path; LDAP time limits round up to one second, applied to the login searches too.
+- Client certificates: chain verified before the account lookup on every path; password change and admin resets clear registered certificates so an attacker cannot keep one after the owner recovers the account.
+- PATTERN: [security] A second credential (certificate, app password, device link) must be revoked by the same actions that recover an account from a compromised password.
+- PATTERN: [security] A path guard on a URL must clean the path first; tests should cover doubled slashes, dot segments and encoded separators.
+- PATTERN: [security] Check what a "fails closed" comment claims against the code path it names; a strict resolver may skip the check the lenient one does.

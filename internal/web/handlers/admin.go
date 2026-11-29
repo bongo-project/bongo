@@ -692,6 +692,11 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	// hashing the password. IMAP, POP3 and SMTP pin an epoch computed with
 	// generation 0; they are revoked by the hash change, not by this bump.
 	profile.SessionGeneration++
+	// Registered client certificates go in the same write: a reset answers
+	// a lost or compromised password, and a certificate an attacker
+	// registered would otherwise keep signing in.
+	certsCleared := len(profile.ClientCertificates) > 0
+	profile.ClientCertificates = nil
 	err = h.saveProfile(userID, profile)
 	unlock()
 	if err != nil {
@@ -699,7 +704,7 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.logger.Info("admin: password reset", "user_id", userID, "email", profile.Email)
+	h.logger.Info("admin: password reset", "user_id", userID, "email", profile.Email, "client_certificates_cleared", certsCleared)
 
 	// Render the password in this response instead of redirecting: a URL ends
 	// up in access logs, browser history and Referer headers. The response is
@@ -707,7 +712,11 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	_, email := middleware.UserFromContext(r.Context())
-	h.renderUserForm(w, r, email, userID, profile, "", tempPassword)
+	notice := ""
+	if certsCleared {
+		notice = i18n.T(middleware.LocaleFromContext(r.Context()), "admin.clientCertsCleared")
+	}
+	h.renderUserForm(w, r, email, userID, profile, notice, tempPassword)
 }
 
 // DirectoryInfo is what the admin pages need to know about the LDAP

@@ -55,9 +55,13 @@ type UserProfile struct {
 	// Where the account password is checked: "" for the local bcrypt hash,
 	// "ldap" for the configured directory. An earlier binary keeps the field but
 	// treats the account as local (its hash is an unusable random one).
-	AuthSource    string `protobuf:"bytes,19,opt,name=auth_source,json=authSource,proto3" json:"auth_source,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	AuthSource string `protobuf:"bytes,19,opt,name=auth_source,json=authSource,proto3" json:"auth_source,omitempty"`
+	// Client certificates registered for web login (web.client_ca), at most
+	// store.MaxClientCertificates. An earlier binary keeps the field but has no
+	// certificate login.
+	ClientCertificates []*ClientCertificate `protobuf:"bytes,20,rep,name=client_certificates,json=clientCertificates,proto3" json:"client_certificates,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UserProfile) Reset() {
@@ -223,6 +227,83 @@ func (x *UserProfile) GetAuthSource() string {
 	return ""
 }
 
+func (x *UserProfile) GetClientCertificates() []*ClientCertificate {
+	if x != nil {
+		return x.ClientCertificates
+	}
+	return nil
+}
+
+// ClientCertificate is one registered client certificate, identified by the
+// SHA-256 of its DER encoding.
+type ClientCertificate struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sha256        []byte                 `protobuf:"bytes,1,opt,name=sha256,proto3" json:"sha256,omitempty"`                      // 32 bytes
+	Subject       string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`                    // common name only, for display; untrusted text
+	NotAfter      int64                  `protobuf:"varint,3,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"` // unix seconds, informational
+	AddedAt       int64                  `protobuf:"varint,4,opt,name=added_at,json=addedAt,proto3" json:"added_at,omitempty"`    // unix seconds
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClientCertificate) Reset() {
+	*x = ClientCertificate{}
+	mi := &file_bongo_v1_profile_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClientCertificate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClientCertificate) ProtoMessage() {}
+
+func (x *ClientCertificate) ProtoReflect() protoreflect.Message {
+	mi := &file_bongo_v1_profile_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClientCertificate.ProtoReflect.Descriptor instead.
+func (*ClientCertificate) Descriptor() ([]byte, []int) {
+	return file_bongo_v1_profile_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ClientCertificate) GetSha256() []byte {
+	if x != nil {
+		return x.Sha256
+	}
+	return nil
+}
+
+func (x *ClientCertificate) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *ClientCertificate) GetNotAfter() int64 {
+	if x != nil {
+		return x.NotAfter
+	}
+	return 0
+}
+
+func (x *ClientCertificate) GetAddedAt() int64 {
+	if x != nil {
+		return x.AddedAt
+	}
+	return 0
+}
+
 type SendLimits struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	MessagesPerMinute uint32                 `protobuf:"varint,1,opt,name=messages_per_minute,json=messagesPerMinute,proto3" json:"messages_per_minute,omitempty"`
@@ -234,7 +315,7 @@ type SendLimits struct {
 
 func (x *SendLimits) Reset() {
 	*x = SendLimits{}
-	mi := &file_bongo_v1_profile_proto_msgTypes[1]
+	mi := &file_bongo_v1_profile_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -246,7 +327,7 @@ func (x *SendLimits) String() string {
 func (*SendLimits) ProtoMessage() {}
 
 func (x *SendLimits) ProtoReflect() protoreflect.Message {
-	mi := &file_bongo_v1_profile_proto_msgTypes[1]
+	mi := &file_bongo_v1_profile_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -259,7 +340,7 @@ func (x *SendLimits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendLimits.ProtoReflect.Descriptor instead.
 func (*SendLimits) Descriptor() ([]byte, []int) {
-	return file_bongo_v1_profile_proto_rawDescGZIP(), []int{1}
+	return file_bongo_v1_profile_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *SendLimits) GetMessagesPerMinute() uint32 {
@@ -287,7 +368,7 @@ var File_bongo_v1_profile_proto protoreflect.FileDescriptor
 
 const file_bongo_v1_profile_proto_rawDesc = "" +
 	"\n" +
-	"\x16bongo/v1/profile.proto\x12\bbongo.v1\"\xb8\x05\n" +
+	"\x16bongo/v1/profile.proto\x12\bbongo.v1\"\x86\x06\n" +
 	"\vUserProfile\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12#\n" +
@@ -312,7 +393,13 @@ const file_bongo_v1_profile_proto_rawDesc = "" +
 	"\vsend_limits\x18\x12 \x01(\v2\x14.bongo.v1.SendLimitsR\n" +
 	"sendLimits\x12\x1f\n" +
 	"\vauth_source\x18\x13 \x01(\tR\n" +
-	"authSource\"\x93\x01\n" +
+	"authSource\x12L\n" +
+	"\x13client_certificates\x18\x14 \x03(\v2\x1b.bongo.v1.ClientCertificateR\x12clientCertificates\"}\n" +
+	"\x11ClientCertificate\x12\x16\n" +
+	"\x06sha256\x18\x01 \x01(\fR\x06sha256\x12\x18\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\x12\x1b\n" +
+	"\tnot_after\x18\x03 \x01(\x03R\bnotAfter\x12\x19\n" +
+	"\badded_at\x18\x04 \x01(\x03R\aaddedAt\"\x93\x01\n" +
 	"\n" +
 	"SendLimits\x12.\n" +
 	"\x13messages_per_minute\x18\x01 \x01(\rR\x11messagesPerMinute\x12.\n" +
@@ -331,18 +418,20 @@ func file_bongo_v1_profile_proto_rawDescGZIP() []byte {
 	return file_bongo_v1_profile_proto_rawDescData
 }
 
-var file_bongo_v1_profile_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_bongo_v1_profile_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_bongo_v1_profile_proto_goTypes = []any{
-	(*UserProfile)(nil), // 0: bongo.v1.UserProfile
-	(*SendLimits)(nil),  // 1: bongo.v1.SendLimits
+	(*UserProfile)(nil),       // 0: bongo.v1.UserProfile
+	(*ClientCertificate)(nil), // 1: bongo.v1.ClientCertificate
+	(*SendLimits)(nil),        // 2: bongo.v1.SendLimits
 }
 var file_bongo_v1_profile_proto_depIdxs = []int32{
-	1, // 0: bongo.v1.UserProfile.send_limits:type_name -> bongo.v1.SendLimits
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: bongo.v1.UserProfile.send_limits:type_name -> bongo.v1.SendLimits
+	1, // 1: bongo.v1.UserProfile.client_certificates:type_name -> bongo.v1.ClientCertificate
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_bongo_v1_profile_proto_init() }
@@ -356,7 +445,7 @@ func file_bongo_v1_profile_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bongo_v1_profile_proto_rawDesc), len(file_bongo_v1_profile_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

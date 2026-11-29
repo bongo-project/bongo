@@ -182,6 +182,56 @@ func (s *PebbleStore) PrefixScan(prefix []byte) (Iterator, error) {
 	return &pebbleIterator{iter: iter, started: false}, nil
 }
 
+// PebbleSnapshot is a point-in-time, read-only view of the store. Every read
+// through it sees the same state, whatever is written afterwards. It is O(1)
+// to take, but while it is open Pebble keeps the files it can still see, so
+// callers close it as soon as they are done.
+type PebbleSnapshot struct {
+	snap *pebble.Snapshot
+}
+
+// NewSnapshot takes a consistent snapshot of the store.
+func (s *PebbleStore) NewSnapshot() *PebbleSnapshot {
+	return &PebbleSnapshot{snap: s.db.NewSnapshot()}
+}
+
+// Get retrieves the value for a key as of the snapshot. Returns ErrNotFound
+// if the key did not exist then.
+func (p *PebbleSnapshot) Get(key []byte) ([]byte, error) {
+	val, closer, err := p.snap.Get(key)
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("pebble snapshot get: %w", err)
+	}
+	defer closer.Close()
+	return append([]byte(nil), val...), nil
+}
+
+// PrefixScan returns an iterator over the keys with the given prefix as of
+// the snapshot.
+func (p *PebbleSnapshot) PrefixScan(prefix []byte) (Iterator, error) {
+	iter, err := p.snap.NewIter(&pebble.IterOptions{
+		LowerBound: prefix,
+		UpperBound: prefixUpperBound(prefix),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pebble snapshot scan: %w", err)
+	}
+	return &pebbleIterator{iter: iter}, nil
+}
+
+// Close releases the snapshot. A repeated Close is a no-op.
+func (p *PebbleSnapshot) Close() error {
+	if p.snap == nil {
+		return nil
+	}
+	err := p.snap.Close()
+	p.snap = nil
+	return err
+}
+
 // LastKeyWithPrefix returns the greatest key under prefix, or ok=false when
 // the prefix is empty.
 //

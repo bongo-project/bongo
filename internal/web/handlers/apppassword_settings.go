@@ -86,6 +86,11 @@ func (h *SecurityHandler) renderSecurity(w http.ResponseWriter, r *http.Request,
 		noStore(w)
 	}
 	view := h.appPasswordView(r, userID, plaintext, errText)
+	if h.profiles != nil {
+		if profile, err := h.loadProfile(userID); err == nil {
+			view.ClientCerts = h.clientCertsView(r, profile)
+		}
+	}
 	templ.Handler(templates.SecuritySettings(view.TotpEnabled, email, "", view), templ.WithStatus(status)).ServeHTTP(w, r)
 }
 

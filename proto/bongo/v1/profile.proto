@@ -38,6 +38,19 @@ message UserProfile {
   // "ldap" for the configured directory. An earlier binary keeps the field but
   // treats the account as local (its hash is an unusable random one).
   string auth_source = 19;
+  // Client certificates registered for web login (web.client_ca), at most
+  // store.MaxClientCertificates. An earlier binary keeps the field but has no
+  // certificate login.
+  repeated ClientCertificate client_certificates = 20;
+}
+
+// ClientCertificate is one registered client certificate, identified by the
+// SHA-256 of its DER encoding.
+message ClientCertificate {
+  bytes sha256 = 1;      // 32 bytes
+  string subject = 2;    // common name only, for display; untrusted text
+  int64 not_after = 3;   // unix seconds, informational
+  int64 added_at = 4;    // unix seconds
 }
 
 message SendLimits {
