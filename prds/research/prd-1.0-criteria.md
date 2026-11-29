@@ -1,0 +1,543 @@
+# PRD: Bongo 1.0, single node, feature complete
+
+Status: research. Requested by the operator on 2026-11-29. Defines what 1.0
+means and which work stands between v0.17.0 and a 1.0.0 tag. Clustering is
+2.0 (section 5).
+
+## 1. Introduction / Overview
+
+Bongo has shipped 17 minor releases. Nothing in the repository says what 1.0
+promises, so every release so far has been feature work against a moving
+target. The operator's decision (2026-11-29): **1.0 is a single-node server
+that is feature complete for a small organisation, stores mail efficiently,
+and keeps its config, data and upgrades stable within 1.x.** Multi-node
+clustering, the edge role and remote agents move to 2.0.
+
+The parity audit against the original Bongo
+(`prds/research/parity-audit-original-bongo.md`, 2026-10-26) ranked 20 missing
+features by value. Since then v0.14 to v0.17 have built nearly all of them
+(vacation, postmaster routing, iTIP, port 465, calendar sharing, ICS
+subscription and publishing, header views, rules with several actions, email
+reminders, alias domains, VTODO, `bongo sendmail`, fetch, low-disk guard,
+QUOTA and NAMESPACE, shared inboxes, resource calendars, contact groups,
+journaling and disclaimers). What remains for features is the v0.18 part of the
+v0.17 PRD.
+
+The larger gap is storage. The first VPS load test (2026-11-08,
+`prds/active/prd-load-test-v0.15.4.md`, "Search index size") measured **130 to
+200 KB on disk per bulk-loaded message against about 16 KB of mail**. The
+per-user Bleve index was about 85 KB per message: one account's 50 messages,
+about 800 KB of mail, made a 9.8 MB segment. Per-user SQLite WAL files held
+about 3.4 MB each while open. On a 38 GB disk that caps a store at about
+200,000 to 250,000 messages. The cause found then is still in the code:
+`mailIndexMapping` (`internal/store/search.go:597`) uses Bleve's default text
+mapping for subject and body, which stores the full text and term vectors as
+well as the index. The original Bongo indexed the body with CLucene
+`Field::Text(name, Reader)` (`src/agents/store/filters/mail-filter.cpp:31` in
+bongo-orig), which is indexed and not stored, and kept message files per user
+next to one SQLite `store.db`. Bongo already does better on message bodies
+(content-addressed blobs, deduplicated across users); the index and the
+per-account fixed cost are where it does worse.
+
+The same run gives the whole-store picture: 75,000 messages (1.25 GB) for 1,500
+accounts made a **17 GB data directory, 13.6 times the mail, 16 GB of it the
+search index**. It also set the performance limits on a 2 vCPU, 4 GB machine
+(cx23), none of them fixed since:
+
+- **Search indexing is the first limit**, at about 16 messages a second
+  delivered. At 50 messages a second the indexer queue (4,096 deep,
+  `internal/cluster/fsm.go:97`) stayed full, the FSM indexed inline 5,372
+  times and search fell minutes behind delivery.
+- **Logins are bound by TLS plus bcrypt** at about 16 a second. 15,000 IMAP
+  IDLE connections held at 100 KB each and 9.5% CPU, but at 25,000 the ramp
+  collapsed into timeouts and reconnects that fed themselves. A reconnect
+  wave after a restart would do the same.
+- **Startup opens every user database** (1,500 open before any client
+  connected; 6,000 of 21,336 open files), which loops on evictions above
+  `storage.max_open_user_dbs` (256).
+- Six INFO lines per accepted message on the hot path; resident memory once
+  reached 3.2 GB with a backlogged pipeline (cause unknown, not repeated).
+
+The operator is not sure how much of the growth comes from many accounts and
+wants space and speed looked at together (2026-11-29). Phases S and P
+therefore start with measurement (US-S1, US-P1) and set targets from it.
+
+| Phase | Theme | Stories | Release |
+|-------|-------|---------|---------|
+| D | Backup and export | US-012, US-013 (v0.17 PRD) | v0.18 |
+| E | Directory | US-014, US-015 (v0.17 PRD) | v0.18 |
+| F | Certificates for users and S/MIME | US-016, US-017 (v0.17 PRD) | v0.18 |
+| S | Storage efficiency | US-S1 to US-S6 | v0.19 |
+| P | Performance | US-P1 to US-P6 | v0.19 and v0.20 |
+| R | Reliability on one node | US-R1 to US-R3 | v0.20 |
+| C | Compatibility and stability promises | US-C1 to US-C3 | v0.21 (1.0 release candidate) |
+| Q | Release quality | US-Q1 to US-Q4 | v0.21 then 1.0.0 |
+
+Phases D, E and F are specified in `prds/active/prd-administration-v0.17.md`
+and are not repeated here; 1.0 needs them done and verified.
+
+### Size key
+
+S: a day or two. M: about a week. L: two weeks or more. As in the v0.17 PRD.
+
+## 2. Goals
+
+- A written, testable definition of 1.0 that every later release is planned
+  against.
+- Disk use per message close to the mail it holds, and a small fixed cost per
+  account, measured and published.
+- Delivery, search indexing and logins that keep up with a published load on
+  a small machine, with no self-feeding collapse under reconnects.
+- Every storage change measured for speed as well as space, and every
+  performance change for space, so neither is bought with the other.
+- No known way for a single node to lose or silently drop mail.
+- Config keys, on-disk data and upgrades stable for all of 1.x, written down.
+- Every story of the 1.0 scope verified by `norman verify` with no PARTIAL or
+  FAIL left unrecorded.
+
+## 3. User Stories
+
+### Phase S: Storage efficiency
+
+#### US-S1: Measure where the disk goes
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] A repeatable measurement (a `make` target or a `scripts/` program, no
+      server change) loads a fixed plan into a fresh dev node and reports,
+      per component: blobs, Pebble, the per-user SQLite files (with and
+      without WAL), the per-user Bleve indexes, the spool and the Raft log.
+- [ ] It runs at least three shapes: many small accounts (for example 5,000
+      accounts with 10 messages each), few large accounts (50 accounts with
+      2,000 messages each), and an account with no mail, so the fixed cost
+      per account and the cost per message are separated.
+- [ ] It reports disk per message, disk per account at zero messages, and
+      the ratio of disk used to the raw size of the mail.
+- [ ] It repeats the load-test plan's comparison: the current mapping, body
+      `Store` off, and term vectors off, with index size and load rate for
+      each.
+- [ ] Results are written to `docs/storage.md` (new) with the version,
+      machine and filesystem. They set the targets of US-S2 to US-S4 (open
+      question 1).
+
+#### US-S2: The search index stores no text it does not need
+**Size:** M. **Needs:** US-S1.
+
+**Acceptance Criteria:**
+- [ ] The mail index no longer stores the body or subject text. Search keeps
+      returning GUIDs; display keeps reading from Pebble.
+- [ ] A tag change that re-indexes a message (`IndexMailPreservingBody`, two
+      call sites in `internal/web/handlers/mail.go`) takes the body text from
+      the blob instead of the index, with one read and one MIME parse.
+- [ ] Term vectors stay on only for fields where a search path needs phrase
+      or position matching; the story records which paths were checked (IMAP
+      SEARCH, web search, participants) and the result.
+- [ ] Contact, event and GAL mappings are reviewed the same way; stored
+      fields that a display path reads stay stored.
+- [ ] Existing indexes are rebuilt to the new mapping once, by the existing
+      rebuild path, on the first start of the new version, with progress in
+      the log and search answering from the old index until the new one is
+      complete (or the PRD records why not).
+- [ ] Every existing search test passes unchanged, and a test asserts the
+      body is not retrievable from the index.
+- [ ] The US-S1 measurement is rerun and the before and after figures are in
+      `docs/storage.md`.
+
+#### US-S3: The fixed cost of an account is small
+**Size:** M. **Needs:** US-S1.
+
+**Acceptance Criteria:**
+- [ ] An account with no mail costs no more than the target set from US-S1
+      (open question 1). An empty account has no Bleve index directory or
+      SQLite file until it first needs one, or the PRD records why it must.
+- [ ] The SQLite WAL of a per-user database is checkpointed and truncated
+      when the database is closed by the open-database cache
+      (`storage.max_open_user_dbs`), and a `journal_size_limit` bounds it
+      while open.
+- [ ] The per-user Bleve index settings (segment merge policy, persister)
+      are chosen from US-S1 for many small indexes, and a test pins them.
+- [ ] Measured with the many-small-accounts shape of US-S1; figures in
+      `docs/storage.md`.
+
+#### US-S5: Message bodies are stored compactly
+**Size:** M. **Needs:** US-S1.
+
+**Acceptance Criteria:**
+- [ ] US-S1 reports how much of the blob store is spent on per-file overhead
+      (filesystem block rounding for small messages, two-level directory
+      fan-out) and how much compression would save on the measured mix.
+- [ ] If compression saves more than the target set from US-S1 (open
+      question 6), blobs are written compressed (zstd or the standard
+      library's choice, decided in the story) with the content address still
+      the SHA-256 of the raw message, so deduplication, blob sync and the GC
+      are unchanged; reads decompress transparently; existing uncompressed
+      blobs stay readable and are not rewritten in place.
+- [ ] Fetching a message over IMAP, POP3 and the web is measured before and
+      after; the read cost stays within the US-P1 budget.
+- [ ] If compression does not pay, the story records the figures and closes
+      without a change.
+
+#### US-S6: The file layout holds at scale
+**Size:** M to L. **Needs:** US-S1.
+
+Today's layout (2026-11-29): blobs at `data/blobs/{2 hex}/{sha256}` (256
+directories, `internal/store/blobstore.go:231`); per-user SQLite at
+`data/metadata/users/{user_id}.db` plus `-wal` and `-shm`, all in one directory
+(`metadata.go:705`); per-user Bleve at `data/search/users/{user_id}/`, one
+subdirectory per user in one directory (`search.go:517`). 100 million blobs
+would be about 390,000 files per blob directory, and 1 million users 3
+million entries in one metadata directory.
+
+**Acceptance Criteria:**
+- [ ] US-S1 also reports files and inodes per message and per account, and
+      the measured shapes show whether inodes run out before bytes on ext4
+      with the default inode ratio.
+- [ ] The blob GC and `BlobStore.Stats` no longer hold every hash in memory
+      or stat every blob per call (`ListBlobs` builds one slice of all hashes,
+      `blobstore.go:355`): the GC streams one prefix directory at a time
+      against the reference set, and the size total is kept incrementally or
+      sampled. A test with more blobs than fit a fixed memory bound pins it.
+- [ ] Blobs move to a two-level fan-out (`{2 hex}/{2 hex}/{sha256}`, 65,536
+      directories) and per-user files to hashed buckets
+      (`users/{2 hex of sha256(user_id)}/{user_id}...`), decided against the
+      US-S1 figures. Existing paths stay readable; a background pass moves
+      them; blob sync, backup, restore and the GC follow both layouts until
+      the pass is done.
+- [ ] Startup and `/admin` warn when free inodes fall below a threshold, as
+      the low-disk guard does for bytes, and the low-disk guard counts both.
+- [ ] `docs/storage.md` gives filesystem guidance: ext4 `mkfs` inode ratio
+      and the `large_dir` and `dir_nlink` features, or XFS, with the measured
+      files per message.
+- [ ] A pack-file study (small messages appended to large pack files, as
+      Dovecot mdbox and git packfiles do, with compaction after deletes) is
+      written up with measured savings in inodes, block rounding and GC time,
+      and a recommendation. Building it is a separate decision (open
+      question 8).
+
+#### US-S4: Storage stays bounded over time
+**Size:** M. **Needs:** US-S2.
+
+**Acceptance Criteria:**
+- [ ] A soak of the US-S1 plan with deletes, moves and expunges (a mailbox
+      that is emptied and refilled) shows disk returning towards the
+      steady state: blobs through the GC, Pebble through compaction, Bleve
+      through merges, SQLite through `VACUUM` or `auto_vacuum` (decided in
+      the story).
+- [ ] The Raft log and snapshots on one node are bounded by the configured
+      retention, measured.
+- [ ] `/admin` (global admins) and `/metrics` show disk used per component,
+      so an operator can see which part grows.
+- [ ] `docs/storage.md` gives sizing guidance: disk per message, per account
+      and headroom, from the measured figures.
+
+### Phase P: Performance
+
+Every story in this phase reports its effect on disk as well, and every story
+in Phase S its effect on speed, measured by US-P1.
+
+#### US-P1: A performance baseline that any change can be checked against
+**Size:** M. **Needs:** US-S1 (shares the harness).
+
+**Acceptance Criteria:**
+- [ ] One command runs a fixed short benchmark against a local build on a
+      seeded store and writes a report: delivered messages a second with the
+      index keeping up, search lag, IMAP and DAV login and command latency
+      (p50, p99), fetch latency for small and large messages, startup time,
+      resident memory, open files, and the US-S1 disk figures.
+- [ ] Two runs on the same machine agree within 10%; the report says when
+      they do not.
+- [ ] `report-compare` (from the load-test tool) compares two reports and
+      flags any figure that is worse by more than 10%.
+- [ ] Figures for v0.17.0 are recorded as the baseline in `docs/storage.md`
+      (or `docs/performance.md`).
+
+#### US-P2: Search indexing keeps up with delivery
+**Size:** L. **Needs:** US-P1, US-S2.
+
+**Acceptance Criteria:**
+- [ ] The FSM never indexes inline because the queue is full: indexing is
+      batched per user (one Bleve batch for many messages), and a full queue
+      makes the indexer catch up from Pebble later instead of blocking or
+      running inside Apply. Search lag is a metric and visible on `/admin`.
+- [ ] Indexing work is bounded per message (body text capped at a size set
+      in the story; attachments are not indexed unless they are text).
+- [ ] On the US-P1 machine, delivery with the index keeping up is at least
+      the target set from the baseline (open question 1; first guess: twice
+      the v0.17.0 figure).
+- [ ] No message is missing from search after the backlog drains (the
+      existing probe check), and a crash during a backlog loses no index
+      entry for good (the rebuild or catch-up finds it).
+
+#### US-P3: Logins do not collapse under a reconnect wave
+**Size:** M. **Needs:** US-P1.
+
+**Acceptance Criteria:**
+- [ ] Concurrent password checks (bcrypt) and TLS handshakes are capped per
+      node; an attempt over the cap waits a bounded time and is then refused
+      early with the protocol's temporary error, instead of timing out.
+- [ ] A successful login is cached for a short time per account and
+      credential (a keyed hash, never the password, in memory only), so an
+      IMAP client opening several connections pays bcrypt once; the cache
+      ends on a password change, an app-password revoke, a disabled account
+      and the session epoch, and a test pins each.
+- [ ] The bcrypt cost stays at least `bcrypt.DefaultCost`; the story records
+      why it was not lowered.
+- [ ] The load test's 25,000-connection step no longer collapses on the
+      same machine: connections either establish or are refused with a
+      temporary error, and the open count rises to the cap.
+
+#### US-P4: Startup and background work do not open every account
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] Find the startup caller that opens every user database (usage
+      recompute, header backfill or orphan GC) and make it iterate without
+      holding each one open; at most `storage.max_open_user_dbs` are open at
+      once at any time, pinned by a test with more accounts than the cap.
+- [ ] The search index cache (128 open indexes, hard-coded) gets the same
+      treatment and a config key or a recorded reason for none.
+- [ ] Startup time and open files with 1,500 and 10,000 accounts are in the
+      US-P1 report.
+
+#### US-P5: Memory stays bounded under backlog
+**Size:** M. **Needs:** US-P1.
+
+**Acceptance Criteria:**
+- [ ] With a backlogged pipeline and indexer, resident memory stays under a
+      bound set from US-P1 (the 3.2 GB seen once is the case to explain).
+- [ ] The cause of any growth is found with the exposed Go runtime metrics
+      and a heap profile, and fixed or recorded.
+- [ ] Bleve and SQLite caches have explicit sizes, documented.
+
+#### US-P6: The hot path logs and writes only what it needs
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] An accepted message logs at most one INFO line; SPF result and
+      message enqueued move to DEBUG; the indexer queue-full warning is rate
+      limited.
+- [ ] US-P1 reports the Raft writes and fsyncs per delivered message; any
+      write that can be folded into an existing composite command is, or the
+      story records why not.
+
+### Phase R: Reliability on one node
+
+#### US-R1: A failing pipeline stage retries instead of parking mail
+**Size:** M. **Source:** v0.17 PRD 8.2 ("The pipeline has no
+temporary-failure path").
+
+**Acceptance Criteria:**
+- [ ] A stage can return a temporary failure. The envelope stays in the spool
+      and is retried with backoff (bounded attempts and age, both config keys
+      with defaults), instead of moving to `error/` at the first error.
+- [ ] A permanent failure and an exhausted retry still move it to `error/`,
+      logged with envelope id and stage, and counted in a metric.
+- [ ] A scanner outage (ClamAV, rspamd) follows its configured failure policy
+      unchanged; the retry path does not soften any fail-closed rule.
+- [ ] Tests for each outcome, and a crash during a retry loses no envelope.
+
+#### US-R2: Restore is tested end to end
+**Size:** S. **Needs:** US-013.
+
+**Acceptance Criteria:**
+- [ ] An integration test backs up a node with mail, calendars, contacts,
+      grants and settings, restores into an empty data directory, and checks
+      every account reads the same over IMAP, CalDAV, CardDAV and the web.
+- [ ] `docs/` has one restore runbook for a single node, tested by that test.
+
+#### US-R3: The open single-node follow-ups are closed or accepted
+**Size:** M.
+
+**Acceptance Criteria:**
+- [ ] Every item in section 8.2 of the v0.17 PRD and of this PRD that applies
+      to a single node is fixed or recorded as accepted for 1.0, with the
+      reason. Multi-node and agent items move to the 2.0 PRD.
+- [ ] Known items at the time of writing: `GET /api/gal` has no rate limiter;
+      per-user send limits cover submission and web compose only;
+      uuencoded bodies and `message/global` are not inspected by the
+      attachment policy; registration-listener connection cap and log rate
+      limit.
+
+### Phase C: Compatibility and stability promises
+
+#### US-C1: The 1.x compatibility policy is written down
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] `docs/compatibility.md` states what 1.x keeps stable: config keys
+      (never removed or changed in meaning within 1.x; deprecated with a WARN
+      for at least one minor release), the on-disk data directory, the Pebble
+      key space and protobufs (additive only), the HTTP routes users bookmark,
+      the CLI commands and the control listener.
+- [ ] It states what is not covered: internal Go packages, `/metrics` names
+      marked experimental, the web UI's markup.
+- [ ] It states the supported upgrade path (open question 3) and the support
+      window for the previous minor release (security fixes only).
+
+#### US-C2: Upgrades are tested
+**Size:** M. **Needs:** US-C1.
+
+**Acceptance Criteria:**
+- [ ] CI starts the oldest supported release on a seeded data directory, stops
+      it, starts the current build on the same directory and checks the
+      seeded data over every protocol.
+- [ ] Every one-time migration (`/system/migrations/*`) runs in that test.
+- [ ] A downgrade to the previous minor release is either tested or
+      documented as unsupported.
+
+#### US-C3: Config is checked for 1.x
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] Every config key has a default, validation, a diff class and a line in
+      the reference documentation; a test fails on a key missing any of them.
+- [ ] Keys that exist only for incomplete roles (edge, agent) are marked
+      experimental in the reference and excluded from the 1.x promise.
+- [ ] `bongo config check` (or the existing validation path) reports
+      deprecated keys.
+
+### Phase Q: Release quality
+
+#### US-Q1: Load test results are published for 1.0
+**Size:** M. **Source:** TASKS 37.16.
+
+**Acceptance Criteria:**
+- [ ] The load-test stages run on the 1.0 release candidate on a published
+      machine size; results (message rate, connections, disk per message,
+      memory) are on bongo-project.org.
+- [ ] Results include the before and after of Phases S and P.
+
+#### US-Q2: An external security review of the single-node server
+**Size:** L (mostly waiting). Open question 4.
+
+**Acceptance Criteria:**
+- [ ] A review by someone outside the project covers the mail edge, web
+      authentication, sharing and the admin pages; findings are fixed or
+      listed in `SECURITY.md`.
+
+#### US-Q3: Translations are reviewed
+**Size:** S (mostly waiting).
+
+**Acceptance Criteria:**
+- [ ] pt-BR has had its native-speaker review (bongo-project/bongo#268), or
+      stays labelled beta in 1.0 by decision.
+- [ ] de, es and fr have had a native-speaker pass on strings added since
+      their last review.
+
+#### US-Q4: 1.0 is verified
+**Size:** S.
+
+**Acceptance Criteria:**
+- [ ] `norman verify` over this PRD and the v0.18 part of the v0.17 PRD gives
+      no unrecorded PARTIAL or FAIL; the mutation sweep has run on every
+      phase.
+- [ ] `SECURITY.md` "Known limitations" says single node is the supported
+      configuration for 1.x and clustering is experimental until 2.0.
+- [ ] The release follows the release checklist in CLAUDE.md, plus the
+      compatibility document published on the website.
+
+## 4. Functional Requirements
+
+FR-S1 to FR-S6, FR-P1 to FR-P6, FR-R1 to FR-R3, FR-C1 to FR-C3 and FR-Q1 to FR-Q4 are the
+acceptance criteria of the stories above. In every story: tests first, `-race`,
+no network in tests; new config keys with defaults, validation and a diff
+class; new strings in every locale; CLAUDE.md guardrails apply.
+
+## 5. Non-Goals (Out of Scope)
+
+To 2.0, `prds/research/prd-2.0-clustering.md`:
+- Multi-node clustering as a supported configuration: version-aware nodes,
+  background catch-up for blobs missed while a node was down, a production
+  multi-node run, removal of the "upgrade every node first" rules.
+- The edge role and remote agents (`prds/research/prd-remote-agents.md`),
+  including `DepositMessage` and dispatch.
+- Sharding users across node groups, and object storage for blobs.
+
+Not decided here (open question 2):
+- Mailing lists (`prds/research/prd-mailing-lists.md`).
+
+Not planned:
+- A web UI redesign; new protocols (JMAP, ActiveSync).
+
+## 6. Technical Considerations
+
+- **Index rebuild on upgrade (US-S2).** Bleve indexes keep the mapping they
+  were created with. The rebuild path from `NewRaftNode` exists; at scale it
+  can take hours, so search must keep answering from the old index or the PRD
+  records the outage. There are no users yet (memory, 2026-11-02), so the
+  first rebuild affects only test and the operator's accounts.
+- **Body text for re-indexing.** Reading the blob on a tag change costs one
+  read and one parse. A bulk tag change over thousands of messages becomes a
+  read per message; measure it in US-S2.
+- **Phrase search.** Turning term vectors off breaks phrase queries if any
+  path uses them. US-S2 checks before changing.
+- **What the original did** (bongo-orig `src/agents/store`). One directory per
+  user, `{mail_root}/{username}/`, all users in one flat directory
+  (`store.c:57`). In it one SQLite `store.db` (`db.c:94`), one CLucene `index/`
+  (`index.cpp:68`) whose body field was indexed and not stored
+  (`filters/mail-filter.cpp:31`), and one maildir per folder named by its GUID
+  with one file per message under `cur/` (`maildir.c:53`). Files were spread
+  only by user and folder; a large INBOX was one large directory. COPY made a
+  hard link inside the user's store (`command.c:1594`); there was no
+  deduplication across users and no sharding or replication in the store.
+  So the original was leaner in its index, not in its file layout: Bongo's
+  blob store already beats it on duplicates, and US-S6 has to go further
+  than it did on fan-out.
+- **Space against speed.** Not storing body text in the index makes a
+  re-index read the blob; compressing blobs makes every fetch decompress;
+  batching index writes delays search. Each story measures both sides with
+  US-P1 before it is accepted.
+- **Where Bleve sits.** If US-S1 and US-P1 show Bleve per user cannot meet
+  both targets, the alternatives are one shared index per node with a user
+  field, or SQLite FTS5 in the per-user database (which removes one file set
+  per account). That is a design decision for after the measurements, not
+  part of this PRD's stories (open question 7).
+- **Per-account fixed cost.** Each account today can have a SQLite database
+  with WAL and a Bleve index directory. With thousands of small accounts the
+  fixed cost may dominate the per-message cost; US-S1 measures it.
+
+## 7. Success Metrics
+
+- Disk per message within the target set by US-S1 (open question 1; a first
+  guess is under 2 times the raw mail size including the index).
+- Disk for an account with no mail within the US-S1 target (first guess:
+  under 100 KB).
+- Delivered messages a second with the index keeping up, and logins a
+  second without collapse, at or above the targets set from US-P1 on the
+  published machine.
+- Zero mail moved to `error/` by a transient stage failure in a load-test
+  soak.
+- An upgrade from the oldest supported release passes in CI.
+- `norman verify` clean for the 1.0 scope.
+
+## 8. Open Questions
+
+1. The storage targets. Proposed: set them from US-S1's figures, with the
+   first guesses in section 7 as the starting point.
+2. Are mailing lists part of 1.0? They are a feature small organisations ask
+   for, but groups and shared inboxes cover much of it.
+3. Which releases can upgrade straight to 1.0? Proposed: v0.17.0 and later,
+   with older installs upgrading to v0.17 first. There are no users yet, so a
+   short path costs nothing today.
+4. Who does the external security review (US-Q2), and is 1.0 blocked on it?
+5. Does pt-BR ship in 1.0 as beta if no reviewer turns up?
+6. Blob compression: what saving makes it worth the read cost (US-S5)?
+7. If per-user Bleve cannot meet the space and speed targets, which
+   replacement is studied: one shared index per node, or SQLite FTS5 per
+   user? This would be a separate research PRD.
+8. Pack files for small blobs: build them in 1.x if the US-S6 study shows a
+   large saving, or leave them to 2.0 with object storage?
+
+### 8.1 Decisions
+
+1. (operator, 2026-11-29) 1.0 is single node and feature complete;
+   clustering is 2.0.
+2. (operator, 2026-11-29) Storage efficiency is in 1.0 scope; it starts with
+   measurement because the size of the problem with many accounts is not yet
+   known.
+3. (operator, 2026-11-29) Space and performance are optimised together
+   (Phase P alongside Phase S); there is a lot to do there.
+
+### 8.2 Candidates for later
+
+- (none yet)
