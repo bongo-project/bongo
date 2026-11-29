@@ -111,8 +111,8 @@ func (h *AdminAttachmentsHandler) scoped(w http.ResponseWriter, r *http.Request)
 
 func (h *AdminAttachmentsHandler) formFor(domain string, pol *bongov1.AttachmentPolicy) templates.AttachmentPolicyForm {
 	f := templates.AttachmentPolicyForm{Domain: domain, Action: store.AttachmentActionStrip}
-	for _, l := range i18n.Locales() {
-		f.Languages = append(f.Languages, templates.LocaleOption{Code: l.Code, Name: l.Name})
+	for _, l := range i18n.AvailableLocales() {
+		f.Languages = append(f.Languages, templates.LocaleOption{Code: l.Code, Name: l.Name, Beta: l.Beta})
 	}
 	if pol == nil {
 		f.NoPolicy = true

@@ -10,6 +10,7 @@ import (
 
 	"github.com/a-h/templ"
 
+	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	"github.com/bongo-project/bongo/internal/web/sanitize"
@@ -135,10 +136,10 @@ func (h *PreferencesHandler) SaveSettings(w http.ResponseWriter, r *http.Request
 	}
 	prefs.Timezone = r.FormValue("timezone")
 
-	// Locale.
-	switch r.FormValue("locale") {
-	case "en", "fr", "de", "es":
-		prefs.Locale = r.FormValue("locale")
+	// Locale: stored as the offered code it matches; an unknown value leaves
+	// the stored one unchanged.
+	if code, ok := i18n.MatchLocale(r.FormValue("locale")); ok {
+		prefs.Locale = code
 	}
 
 	// Start page. An unknown value leaves the stored one unchanged.

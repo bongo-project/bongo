@@ -6,18 +6,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/i18n"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
 const localeKey contextKey = "locale"
-
-// validLocales is the set of supported locale codes.
-var validLocales = map[string]bool{
-	"en": true,
-	"fr": true,
-	"de": true,
-	"es": true,
-}
 
 // LocaleFromContext returns the locale stored in the request context.
 // Falls back to "en" if not set.
@@ -48,7 +41,8 @@ func InjectLocale(store ProfileLookup) func(http.Handler) http.Handler {
 }
 
 // localeFromStore loads the user's preferred locale from Pebble.
-// Returns "en" on any error or if the stored locale is not supported.
+// Returns "en" on any error or if the stored locale matches no offered locale
+// (i18n.MatchLocale, so "pt-br" or "pt" resolve to "pt-BR").
 func localeFromStore(store ProfileLookup, r *http.Request) string {
 	userID, _ := UserFromContext(r.Context())
 	if userID == "" {
@@ -66,8 +60,8 @@ func localeFromStore(store ProfileLookup, r *http.Request) string {
 		return "en"
 	}
 
-	if prefs.Locale != "" && validLocales[prefs.Locale] {
-		return prefs.Locale
+	if code, ok := i18n.MatchLocale(prefs.Locale); ok {
+		return code
 	}
 	return "en"
 }

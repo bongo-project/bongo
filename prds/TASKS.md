@@ -250,16 +250,10 @@ Imported 2026-11-26 from [prd-administration-v0.17.md](active/prd-administration
 
 ## Phase 45: Mail policy v0.17.0 (PRD Phase B) — 4 tasks completed 2026-11-28 (see [TASKS-archive.md](TASKS-archive.md)). PRD [active/prd-administration-v0.17.md](active/prd-administration-v0.17.md).
 
-## Phase 46: Settings in the web admin v0.17.0 (PRD Phase C)
-
-| ID | Task | Source | Status | Notes |
-|----|------|--------|--------|-------|
-| 46.1 | US-010 (part 1): web-editable settings store and live apply | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size L, split in two rows. Needs: 44.3. `/system/settings/{area}` protobufs via Raft, applied live on every node; the config loader records which keys the HCL file set, and those stay authoritative; credentials write-only; each change logged with admin id, key, old and new values (credentials excepted) |
-| 46.2 | US-010 (part 2): admin pages for scorer, rspamd, SpamAssassin, ClamAV, DNSBL and greylisting | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size L. Needs: 46.1. `/admin/settings/`, global admins only, HCL-set keys read-only with a note, validation errors name the field; test changes a threshold and classifies one message either side |
-| 46.3 | US-011: Service overview | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Size S. Needs: none. Read-only `/admin/services`: each listener with state, address, port, TLS mode and pending-restart flag; connected agents for the agent role |
+## Phase 46: Settings in the web admin v0.17.0 (PRD Phase C) — 3 tasks completed 2026-11-29 (see [TASKS-archive.md](TASKS-archive.md)). PRD [active/prd-administration-v0.17.md](active/prd-administration-v0.17.md).
 
 ## Phase 47: Translation v0.17.0 (PRD Phase G)
 
 | ID | Task | Source | Status | Notes |
 |----|------|--------|--------|-------|
-| 47.1 | US-018: Brazilian Portuguese | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | TODO | Size M. Needs: every other v0.17.0 row (so pt_BR covers their strings). The four hard-coded locale lists become `i18n.AvailableLocales()`; `pt_BR.json` with every key under `TestI18nCoverage`; ships marked beta with a public issue asking for a native-speaker review (decision 7) |
+| 47.1 | US-018: Brazilian Portuguese | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Ships beta; native-speaker review pending (decision 7). Size M. Needs: every other v0.17.0 row (so pt_BR covers their strings). The four hard-coded locale lists become `i18n.AvailableLocales()`; `pt_BR.json` with every key under `TestI18nCoverage`; ships marked beta with a public issue asking for a native-speaker review (decision 7) |

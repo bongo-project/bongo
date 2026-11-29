@@ -67,7 +67,14 @@ func TestInjectLocale_WithLocale(t *testing.T) {
 		{"de", "de"},
 		{"es", "es"},
 		{"en", "en"},
+		{"pt-BR", "pt-BR"},
+		{"pt-br", "pt-BR"}, // case and separator do not matter
+		{"pt_BR", "pt-BR"},
+		{"pt", "pt-BR"},    // the language alone takes its only offered locale
+		{"pt-PT", "pt-BR"}, // preferred over English
+		{"en-GB", "en"},
 		{"xx", "en"}, // unsupported locale falls back to en
+		{"nl", "en"}, // a real language that is not offered
 		{"", "en"},   // empty falls back to en
 	}
 

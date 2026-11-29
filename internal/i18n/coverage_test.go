@@ -2,9 +2,11 @@ package i18n
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -43,23 +45,90 @@ func TestI18nCoverage(t *testing.T) {
 			len(missing), strings.Join(missing, "\n  "))
 	}
 
-	// 4. Check all locale files have the same keys as en.json.
-	for _, locale := range []string{"fr", "de", "es"} {
-		localeKeys := loadJSONKeys(t, filepath.Join(messagesDir, locale+".json"))
-		localeSet := toSet(localeKeys)
-
-		var locMissing []string
-		for _, key := range enKeys {
-			if !localeSet[key] {
+	// 4. Every offered locale has exactly the keys of en.json, and each
+	// translation keeps the placeholders of the English text. The list comes
+	// from AvailableLocales, so a new locale is covered by adding it there.
+	en := loadCatalogue(t, "en")
+	for _, l := range AvailableLocales() {
+		if l.Code == "en" {
+			continue
+		}
+		msgs := loadCatalogue(t, l.Code)
+		var locMissing, extra, mismatched []string
+		for key, enText := range en {
+			text, ok := msgs[key]
+			if !ok {
 				locMissing = append(locMissing, key)
+				continue
+			}
+			if want, got := placeholders(enText), placeholders(text); !slices.Equal(want, got) {
+				mismatched = append(mismatched, fmt.Sprintf("%s: en %v, %s %v", key, want, l.Code, got))
 			}
 		}
-		if len(locMissing) > 0 {
-			sort.Strings(locMissing)
-			t.Errorf("%s.json missing keys present in en.json (%d):\n  %s",
-				locale, len(locMissing), strings.Join(locMissing, "\n  "))
+		for key := range msgs {
+			if _, ok := en[key]; !ok {
+				extra = append(extra, key)
+			}
+		}
+		for _, list := range []struct {
+			what string
+			keys []string
+		}{
+			{"missing keys present in en.json", locMissing},
+			{"keys absent from en.json", extra},
+			{"placeholders that differ from en.json", mismatched},
+		} {
+			if len(list.keys) > 0 {
+				sort.Strings(list.keys)
+				t.Errorf("%s (%s): %s (%d):\n  %s", l.Code, fileName(l.Code), list.what, len(list.keys), strings.Join(list.keys, "\n  "))
+			}
 		}
 	}
+
+	// 5. Every catalogue in messages/ is an offered locale, so a file added
+	// without its AvailableLocales entry is not silently never loaded.
+	files, err := filepath.Glob(filepath.Join(messagesDir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered := map[string]bool{}
+	for _, l := range AvailableLocales() {
+		offered[filepath.FromSlash(fileName(l.Code))] = true
+	}
+	for _, f := range files {
+		if !offered[f] {
+			t.Errorf("%s has no AvailableLocales entry", f)
+		}
+	}
+}
+
+// placeholderRegex matches the Sprintf verbs and go-i18n template fields the
+// catalogues use.
+var placeholderRegex = regexp.MustCompile(`%(?:\[\d+\])?[-+# 0-9.]*[sdvqfx%]|\{\{\s*\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}`)
+
+// placeholders returns the sorted placeholders in text, with spacing inside
+// template fields removed.
+func placeholders(text string) []string {
+	found := placeholderRegex.FindAllString(text, -1)
+	for i, p := range found {
+		found[i] = strings.ReplaceAll(p, " ", "")
+	}
+	sort.Strings(found)
+	return found
+}
+
+// loadCatalogue reads the catalogue of an offered locale code.
+func loadCatalogue(t *testing.T, code string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.FromSlash(fileName(code)))
+	if err != nil {
+		t.Fatalf("reading catalogue of %s: %v", code, err)
+	}
+	var msgs map[string]string
+	if err := json.Unmarshal(raw, &msgs); err != nil {
+		t.Fatalf("parsing catalogue of %s: %v", code, err)
+	}
+	return msgs
 }
 
 func TestKnownUserFacingStringsAreLocalized(t *testing.T) {
@@ -215,9 +284,8 @@ func TestEditorI18nKeysResolveInAllLocales(t *testing.T) {
 		"compose.editRecipients",
 		"compose.filesSummary",
 	}
-	locales := []string{"en", "de", "es", "fr"}
-
-	for _, locale := range locales {
+	for _, l := range AvailableLocales() {
+		locale := l.Code
 		for _, key := range keys {
 			got := inst.T(locale, key)
 			if got == "" || got == key {

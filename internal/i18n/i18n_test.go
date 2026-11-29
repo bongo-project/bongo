@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -118,43 +119,107 @@ func TestT_SpanishTranslation(t *testing.T) {
 }
 
 func TestAvailableLocales(t *testing.T) {
-	i := NewI18n("en")
-
-	locales := i.AvailableLocales()
-	if len(locales) != 4 {
-		t.Fatalf("AvailableLocales() returned %d locales, want 4", len(locales))
+	want := []LocaleInfo{
+		{Code: "en", Name: "English"},
+		{Code: "fr", Name: "Français"},
+		{Code: "de", Name: "Deutsch"},
+		{Code: "es", Name: "Español"},
+		{Code: "pt-BR", Name: "Português (Brasil)", Beta: true},
 	}
-
-	// Check that all expected locales are present.
-	wantCodes := map[string]string{
-		"en": "English",
-		"fr": "Français",
-		"de": "Deutsch",
-		"es": "Español",
-	}
-
-	for _, locale := range locales {
-		wantName, ok := wantCodes[locale.Code]
-		if !ok {
-			t.Errorf("unexpected locale code %q in AvailableLocales()", locale.Code)
-			continue
-		}
-		if locale.Name != wantName {
-			t.Errorf("locale %q: Name = %q, want %q", locale.Code, locale.Name, wantName)
-		}
+	if got := AvailableLocales(); !slices.Equal(got, want) {
+		t.Fatalf("AvailableLocales() = %+v, want %+v", got, want)
 	}
 }
 
 func TestAvailableLocales_ReturnsCopy(t *testing.T) {
-	i := NewI18n("en")
-
-	locales1 := i.AvailableLocales()
-	locales2 := i.AvailableLocales()
-
-	// Mutating the result should not affect subsequent calls.
+	locales1 := AvailableLocales()
 	locales1[0].Name = "modified"
-	if locales2[0].Name == "modified" {
+	if AvailableLocales()[0].Name == "modified" {
 		t.Error("AvailableLocales() returned the same slice; mutations affect future calls")
+	}
+}
+
+func TestSupportedLocale(t *testing.T) {
+	tests := []struct {
+		code string
+		want bool
+	}{
+		{"en", true},
+		{"fr", true},
+		{"de", true},
+		{"es", true},
+		{"pt-BR", true},
+		{"pt-br", false},
+		{"pt_BR", false},
+		{"pt", false},
+		{"", false},
+		{"xx", false},
+	}
+	for _, tc := range tests {
+		if got := SupportedLocale(tc.code); got != tc.want {
+			t.Errorf("SupportedLocale(%q) = %v, want %v", tc.code, got, tc.want)
+		}
+	}
+}
+
+func TestMatchLocale(t *testing.T) {
+	tests := []struct {
+		tag    string
+		want   string
+		wantOK bool
+	}{
+		{"en", "en", true},
+		{"EN", "en", true},
+		{"en-GB", "en", true},
+		{"de-AT", "de", true},
+		{"es-MX", "es", true},
+		{"fr_CA", "fr", true},
+		{"pt-BR", "pt-BR", true},
+		{"pt-br", "pt-BR", true},
+		{"pt_BR", "pt-BR", true},
+		{"PT-BR", "pt-BR", true},
+		{"pt", "pt-BR", true},
+		{"pt-PT", "pt-BR", true},
+		{"", "", false},
+		{"und", "", false},
+		{"nl", "", false},
+		{"zh-Hans", "", false},
+		{"not a tag!", "", false},
+	}
+	for _, tc := range tests {
+		got, ok := MatchLocale(tc.tag)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("MatchLocale(%q) = %q, %v; want %q, %v", tc.tag, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+// A pt-BR request must render the Portuguese catalogue, not the English
+// fallback, and so must the other spellings go-i18n's matcher receives.
+func TestT_BrazilianPortugueseTranslation(t *testing.T) {
+	i := NewI18n("en")
+	for _, locale := range []string{"pt-BR", "pt-br", "pt", "pt-PT"} {
+		if got := i.T(locale, "nav.unread"); got != "Não lidas" {
+			t.Errorf("T(%s, nav.unread) = %q, want %q", locale, got, "Não lidas")
+		}
+	}
+	if got := i.T("pt-BR", "settings.languageBeta"); got != "beta" {
+		t.Errorf("T(pt-BR, settings.languageBeta) = %q, want %q", got, "beta")
+	}
+}
+
+// Every offered locale's catalogue loads under its own tag, so T never falls
+// back to English for a key the catalogue translates differently.
+func TestEveryAvailableLocaleLoads(t *testing.T) {
+	i := NewI18n("en")
+	have := map[string]bool{}
+	for _, tag := range i.bundle.LanguageTags() {
+		have[tag.String()] = true
+	}
+	for _, l := range AvailableLocales() {
+		if !have[l.Code] {
+			t.Errorf("locale %s: no catalogue loaded under that tag (loaded: %v)", l.Code, i.bundle.LanguageTags())
+		}
 	}
 }
 
