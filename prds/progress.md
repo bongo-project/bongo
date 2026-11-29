@@ -2119,3 +2119,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Follow-ups to PRD 8.2: agent id not bound to the client certificate; no connection cap or log rate limit on the registration listener; native-speaker check of the eight new admin.services strings in de, es, fr, pt_BR.
 - PATTERN: [verify] A task marked DONE can still miss one criterion; verify reads the PRD checkboxes, not the task row.
 - PATTERN: [security] Opening a listener that serves only part of a protocol: refuse the clients that need the missing part at registration, so they fail at startup rather than silently degrading.
+
+## 2026-11-29 — norman import v0.18
+- Phases D, E and F of prd-administration-v0.17.md imported as Phases 49 to 51 (8 tasks): export (49.1), backup and search (49.2), restore (49.3), LDAP (50.1), directory address book (50.2), LDAPv3 listener from decision 8 (50.3, story to be written into the PRD first), S/MIME verification (51.1), client-certificate login (51.2).
+- Notes: the PRD names the CLI `bongo-go`; the binary is `bongo`. `auth_source` is UserProfile field 19. The backup format must stay independent of the on-disk layout that 1.0 US-S6 changes.
