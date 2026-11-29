@@ -2150,3 +2150,10 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - PATTERN: [concurrency] A single-flight fill must release its key on panic and on timeout, and waiters must have a deadline; otherwise one bad fill wedges every later caller.
 - PATTERN: [security] Restore from a directory an operator can touch is untrusted input: verify every blob, bind every length and index in a record to the verified data, cap every list.
 - PATTERN: [design] Extending a composite command's payload is a mixed-version hazard when older nodes ignore the body; use a new key so an older node stores it literally instead of acting on it differently.
+
+## 2026-11-29 — v0.18 verification
+- norman verify (adversarial, 10 agents): stories 5 PASS, 1 PARTIAL, 1 FAIL; cross-cutting 8 PASS, 2 PARTIAL. Report in verification.md.
+- FAIL fixed: the account export of any account with an empty calendar (every new account) failed, because go-ical refuses an empty VCALENDAR; tests used a fake encoder or no calendars. Fixed in ExportCalendarICS with tests wiring the real stores and encoder.
+- Recorded: decision 19 (LDAP timing with auto_provision off), decision 20 (the expunge-by-UID command). 8.2: the LDAP admin-flag profile write race, `/calendar/export` on an empty calendar, the ACME CI timeout.
+- PATTERN: [testing] A test that injects a fake for a third-party encoder must be paired with one that wires the real encoder on the data a new account actually has.
+- PATTERN: [verify] A failure logged by a test that does not assert on it is invisible; grep test logs for "failed" in a verification pass.
