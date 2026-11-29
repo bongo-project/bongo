@@ -97,6 +97,11 @@ type ComposeHandler struct {
 	// sendLocks serialises concurrent submissions of one send ID within this
 	// process (a double click).
 	sendLocks keyedMutex
+
+	// galDir adds directory (LDAP) entries to autocomplete and galLimiter
+	// budgets GET /api/gal per user (compose_gal_directory.go). Both may be nil.
+	galDir     galDirectory
+	galLimiter *mail.RateLimiter
 }
 
 // localSpooler is the slice of the inbound pipeline spool compose needs:
@@ -1543,8 +1548,14 @@ func (h *ComposeHandler) GALSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every search below costs index reads, and the directory part may cost a
+	// network round trip, so the budget is charged before either.
+	userID, _ := middleware.UserFromContext(r.Context())
+	if !h.galAllowed(w, userID) {
+		return
+	}
+
 	if r.URL.Query().Get("share") == "1" {
-		userID, _ := middleware.UserFromContext(r.Context())
 		h.galShareResults(w, r, userID, callerEmail, q)
 		return
 	}
@@ -1584,7 +1595,6 @@ func (h *ComposeHandler) GALSearch(w http.ResponseWriter, r *http.Request) {
 	var result []galJSON
 	var contactGroups []galJSON
 
-	userID, _ := middleware.UserFromContext(r.Context())
 	if userID != "" && h.search != nil {
 		contactResults, _ := h.search.SearchContacts(userID, q, 10)
 		for _, c := range contactResults {
@@ -1627,12 +1637,21 @@ func (h *ComposeHandler) GALSearch(w http.ResponseWriter, r *http.Request) {
 	})
 	result = append(result, contactGroups...)
 
+	// A disabled domain has no GAL: neither its local accounts nor directory
+	// entries are offered, the rule the CardDAV Directory book applies too.
+	if h.pebble != nil {
+		if at := strings.LastIndex(callerEmail, "@"); at >= 0 && store.DirectoryDomainHidden(h.pebble, strings.ToLower(callerEmail[at+1:])) {
+			entries = nil
+		}
+	}
+	galCount := 0
 	for _, e := range entries {
 		lower := strings.ToLower(e.Email)
 		if seen[lower] {
 			continue
 		}
 		seen[lower] = true
+		galCount++
 		item := galJSON{Key: lower, Email: e.Email, DisplayName: e.DisplayName, Source: "gal"}
 		// The stored profile is the authority on the account kind: at most
 		// 10 reads, and no change to the index.
@@ -1644,6 +1663,12 @@ func (h *ComposeHandler) GALSearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result = append(result, item)
+	}
+
+	// Directory entries fill what is left of the GAL section. Local accounts
+	// came first and are never displaced.
+	for _, d := range h.directoryGALHits(userID, q, maxGALSection-galCount, seen) {
+		result = append(result, galJSON{Key: strings.ToLower(d.Email), Email: d.Email, DisplayName: d.DisplayName, Source: "gal"})
 	}
 
 	// Groups are not in the GAL index, which is keyed by user id and rebuilt

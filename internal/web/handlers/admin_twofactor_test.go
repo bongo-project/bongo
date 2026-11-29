@@ -192,10 +192,11 @@ func TestControlResetTwoFactor(t *testing.T) {
 
 func TestClearTwoFactorOff(t *testing.T) {
 	p := &bongov1.UserProfile{SessionGeneration: 4, RequireAppPasswords: true}
-	if clearTwoFactor(p) {
+	p.ClientCertificates = []*bongov1.ClientCertificate{{Sha256: bytes.Repeat([]byte{1}, 32)}}
+	if reset, cleared := clearTwoFactor(p); reset || cleared {
 		t.Error("reported a reset for an account without 2FA")
 	}
-	if p.SessionGeneration != 4 || !p.RequireAppPasswords {
+	if p.SessionGeneration != 4 || !p.RequireAppPasswords || len(p.ClientCertificates) != 1 {
 		t.Error("changed a profile without 2FA")
 	}
 }

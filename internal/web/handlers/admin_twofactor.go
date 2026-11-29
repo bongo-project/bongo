@@ -26,19 +26,24 @@ import (
 // secret, the recovery codes and the require-app-passwords switch, which is
 // only offered with 2FA) and also bumps SessionGeneration, so every web
 // session of the account ends: whoever held a signed-in device no longer
-// does. App passwords are kept. TotpLastStep is kept, so a code from the old
-// secret can never be replayed. The caller holds lockUser and persists the
-// profile.
-func clearTwoFactor(profile *bongov1.UserProfile) bool {
+// does. Registered client certificates are removed too: whoever made the
+// user lose the second factor may have registered a certificate, and a
+// certificate login would outlive the reset. App passwords are kept.
+// TotpLastStep is kept, so a code from the old secret can never be replayed.
+// The caller holds lockUser and persists the profile. certsCleared reports
+// whether any certificate was removed.
+func clearTwoFactor(profile *bongov1.UserProfile) (reset, certsCleared bool) {
 	if !profile.TotpEnabled {
-		return false
+		return false, false
 	}
 	profile.TotpEnabled = false
 	profile.TotpSecret = nil
 	profile.RecoveryCodes = nil
 	profile.RequireAppPasswords = false
 	profile.SessionGeneration++
-	return true
+	certsCleared = len(profile.ClientCertificates) > 0
+	profile.ClientCertificates = nil
+	return true, certsCleared
 }
 
 // ResetTwoFactor handles POST /admin/users/{userID}/reset-2fa: an administrator
@@ -65,7 +70,8 @@ func (h *AdminHandler) ResetTwoFactor(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.err2faSelf"), http.StatusForbidden)
 		return
 	}
-	if !clearTwoFactor(profile) {
+	reset, certsCleared := clearTwoFactor(profile)
+	if !reset {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.err2faNotOnUser"), http.StatusConflict)
 		return
 	}
@@ -74,9 +80,13 @@ func (h *AdminHandler) ResetTwoFactor(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.err2faResetFailed"), http.StatusInternalServerError)
 		return
 	}
-	h.logger.Info("admin: two-factor reset", "admin_id", adminID, "user_id", userID)
+	h.logger.Info("admin: two-factor reset", "admin_id", adminID, "user_id", userID, "client_certificates_cleared", certsCleared)
 
-	redirectAfterAction(w, r, withFlash("/admin/users/"+url.PathEscape(userID), flashTwoFactorReset))
+	flashes := []flashKey{flashTwoFactorReset}
+	if certsCleared {
+		flashes = append(flashes, flashTwoFactorResetClientCerts)
+	}
+	redirectAfterAction(w, r, withFlash("/admin/users/"+url.PathEscape(userID), flashes...))
 }
 
 // TwoFactorResetHandler serves POST /internal/user/reset-2fa on the control
@@ -129,7 +139,8 @@ func (h *TwoFactorResetHandler) Reset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errReadAccount"), http.StatusInternalServerError)
 		return
 	}
-	if !clearTwoFactor(profile) {
+	reset, certsCleared := clearTwoFactor(profile)
+	if !reset {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.err2faNotOnAccount"), http.StatusConflict)
 		return
 	}
@@ -146,7 +157,7 @@ func (h *TwoFactorResetHandler) Reset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.err2faResetFailed"), http.StatusInternalServerError)
 		return
 	}
-	h.logger.Info("control: two-factor reset", "user_id", userID)
+	h.logger.Info("control: two-factor reset", "user_id", userID, "client_certificates_cleared", certsCleared)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"user_id": userID})
 }

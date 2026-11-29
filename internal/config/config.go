@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -634,11 +637,69 @@ type WebConfig struct {
 	// TLS-terminating proxy (e.g. Traefik). When set, auth cookies are marked
 	// Secure even though the local connection is plain HTTP.
 	BehindTLSProxy bool `hcl:"behind_tls_proxy,optional" mapstructure:"behind_tls_proxy"`
+	// ClientCA is a PEM file of CA certificates. When set, the web listener
+	// asks browsers for a client certificate (never requires one) and a user
+	// may register a certificate issued by one of these CAs to sign in with.
+	// Empty (the default) switches the feature off. Restart class.
+	ClientCA string `hcl:"client_ca,optional" mapstructure:"client_ca"`
 	// SourceURL is where the web UI's "Source code" link points. Bongo is
 	// AGPL-3.0, so a deployment running modified code must offer that code to
 	// its users (section 13); a modified deployment points this at its own
 	// source. Must be an http or https URL.
 	SourceURL string `hcl:"source_url,optional" mapstructure:"source_url"`
+}
+
+// LoadClientCAPool reads the web.client_ca bundle. It returns a nil pool and no
+// error when the key is unset. Errors name the key and path, never file
+// contents. Every certificate in the file must parse and be a CA.
+func (c *Config) LoadClientCAPool() (*x509.CertPool, error) {
+	if c.Web.ClientCA == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(c.Web.ClientCA)
+	if err != nil {
+		return nil, fmt.Errorf("web.client_ca: reading %s: %w", c.Web.ClientCA, err)
+	}
+	pool := x509.NewCertPool()
+	n := 0
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("web.client_ca: %s holds a certificate that does not parse", c.Web.ClientCA)
+		}
+		if !cert.IsCA || !cert.BasicConstraintsValid {
+			return nil, fmt.Errorf("web.client_ca: %s holds a certificate that is not a CA", c.Web.ClientCA)
+		}
+		pool.AddCert(cert)
+		n++
+	}
+	if n == 0 {
+		return nil, fmt.Errorf("web.client_ca: %s holds no CA certificate", c.Web.ClientCA)
+	}
+	return pool, nil
+}
+
+// validateClientCA checks web.client_ca: it needs this process to terminate TLS.
+func (c *Config) validateClientCA() error {
+	if c.Web.ClientCA == "" {
+		return nil
+	}
+	if c.Web.BehindTLSProxy {
+		return errors.New("web.client_ca: cannot be combined with web.behind_tls_proxy (client certificates from a proxy are never trusted)")
+	}
+	if c.Web.PlainHTTP {
+		return errors.New("web.client_ca: cannot be combined with web.plain_http (needs this process to terminate TLS)")
+	}
+	_, err := c.LoadClientCAPool()
+	return err
 }
 
 // DefaultSourceURL is the upstream repository, used when web.source_url is
@@ -1157,6 +1218,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateClientCA(); err != nil {
+		return err
+	}
 	if err := c.validateSourceURL(); err != nil {
 		return err
 	}

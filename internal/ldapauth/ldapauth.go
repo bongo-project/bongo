@@ -90,6 +90,10 @@ type Directory struct {
 
 	now func() time.Time
 	sem chan struct{}
+	// searchSem bounds directory searches (autocomplete, the CardDAV book)
+	// apart from logins, so typing in a compose box never takes a login slot.
+	searchSem chan struct{}
+	gal       galState
 
 	mu       sync.Mutex
 	cache    map[string]cached
@@ -142,6 +146,8 @@ func New(cfg config.LDAPConfig, logger *slog.Logger) (*Directory, error) {
 		requestTimeout: request,
 		now:            time.Now,
 		sem:            make(chan struct{}, maxConcurrent),
+		searchSem:      make(chan struct{}, maxSearchConcurrent),
+		gal:            newGalState(),
 		cache:          make(map[string]cached),
 		inflight:       make(map[string]*flight),
 	}, nil
@@ -180,6 +186,9 @@ func NormaliseLogin(login string) (string, error) {
 type session struct {
 	d    *Directory
 	conn *ldap.Conn
+	// fail reports an unavailable directory. Logins log every failure; the
+	// search path uses a throttled reporter.
+	fail func(step string)
 }
 
 func (d *Directory) acquire() (release func(), err error) {
@@ -199,10 +208,13 @@ func (d *Directory) fail(step string) {
 	d.logger.Warn("ldap: directory unavailable", "host", d.host, "step", step)
 }
 
-func (d *Directory) open() (*session, error) {
+func (d *Directory) open() (*session, error) { return d.openWith(d.fail) }
+
+// openWith is open with the reporter for connection failures.
+func (d *Directory) openWith(fail func(step string)) (*session, error) {
 	u, err := url.Parse(d.cfg.URL)
 	if err != nil {
-		d.fail("connect")
+		fail("connect")
 		return nil, ErrUnavailable
 	}
 	port := u.Port()
@@ -220,12 +232,12 @@ func (d *Directory) open() (*session, error) {
 	dialer := &net.Dialer{Timeout: d.connectTimeout, Deadline: deadline}
 	raw, err := dialer.Dial("tcp", net.JoinHostPort(u.Hostname(), port))
 	if err != nil {
-		d.fail("connect")
+		fail("connect")
 		return nil, ErrUnavailable
 	}
 	if err := raw.SetDeadline(deadline); err != nil {
 		_ = raw.Close()
-		d.fail("connect")
+		fail("connect")
 		return nil, ErrUnavailable
 	}
 	nc := raw
@@ -233,7 +245,7 @@ func (d *Directory) open() (*session, error) {
 		tc := tls.Client(raw, d.tlsCfg.Clone())
 		if err := tc.Handshake(); err != nil {
 			_ = raw.Close()
-			d.fail("tls")
+			fail("tls")
 			return nil, ErrUnavailable
 		}
 		nc = tc
@@ -245,11 +257,11 @@ func (d *Directory) open() (*session, error) {
 		// No bind, and so no password, before the channel is encrypted.
 		if err := conn.StartTLS(d.tlsCfg.Clone()); err != nil {
 			_ = conn.Close()
-			d.fail("tls")
+			fail("tls")
 			return nil, ErrUnavailable
 		}
 	}
-	return &session{d: d, conn: conn}, nil
+	return &session{d: d, conn: conn, fail: fail}, nil
 }
 
 func (s *session) close() { _ = s.conn.Close() }
@@ -258,7 +270,7 @@ func (s *session) close() { _ = s.conn.Close() }
 // one and nothing a client supplied.
 func (s *session) serviceBind() error {
 	if err := s.conn.Bind(s.d.cfg.BindDN, s.d.cfg.BindPassword); err != nil {
-		s.d.fail("service_bind")
+		s.fail("service_bind")
 		return ErrUnavailable
 	}
 	return nil
@@ -272,7 +284,7 @@ func (s *session) find(login string) (e Entry, found bool, err error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", d.cfg.UserFilter, d.cfg.MailAttribute, ldap.EscapeFilter(login))
 	res, err := s.conn.Search(ldap.NewSearchRequest(
 		d.cfg.UserBase, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
-		2, int(d.requestTimeout.Seconds()), false, filter,
+		2, searchTimeLimit(d.requestTimeout), false, filter,
 		[]string{d.cfg.MailAttribute, d.cfg.DisplayNameAttribute}, nil))
 	if err != nil {
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
@@ -324,7 +336,7 @@ func (s *session) isAdmin(dn string) (bool, error) {
 	filter := fmt.Sprintf("(%s=%s)", d.cfg.GroupMemberAttribute, ldap.EscapeFilter(dn))
 	res, err := s.conn.Search(ldap.NewSearchRequest(
 		d.cfg.AdminGroup, ldap.ScopeBaseObject, ldap.NeverDerefAliases,
-		1, int(d.requestTimeout.Seconds()), false, filter, []string{"dn"}, nil))
+		1, searchTimeLimit(d.requestTimeout), false, filter, []string{"dn"}, nil))
 	if err != nil {
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject) {
 			return false, nil

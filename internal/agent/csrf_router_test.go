@@ -202,6 +202,12 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"admin user features", "/admin/users/missing/features", func(string) url.Values {
 			return url.Values{"messages_per_minute": {"5"}}
 		}},
+		{"client cert register", "/settings/security/client-certs", func(string) url.Values {
+			return url.Values{"password": {rootPassword}}
+		}},
+		{"client cert remove", "/settings/security/client-certs/remove", func(string) url.Values {
+			return url.Values{"password": {rootPassword}, "fingerprint": {strings.Repeat("ab", 32)}}
+		}},
 		{"account export", "/settings/export", func(string) url.Values { return url.Values{} }},
 		{"admin user export", "/admin/users/missing/export", func(string) url.Values { return url.Values{} }},
 	}

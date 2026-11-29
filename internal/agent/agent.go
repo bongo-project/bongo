@@ -37,6 +37,7 @@ import (
 	"github.com/bongo-project/bongo/internal/antispam"
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/backup"
 	bongocaldav "github.com/bongo-project/bongo/internal/caldav"
 	bongocarddav "github.com/bongo-project/bongo/internal/carddav"
 	"github.com/bongo-project/bongo/internal/cluster"
@@ -49,6 +50,7 @@ import (
 	"github.com/bongo-project/bongo/internal/i18n"
 	bongoimap "github.com/bongo-project/bongo/internal/imap"
 	"github.com/bongo-project/bongo/internal/journal"
+	"github.com/bongo-project/bongo/internal/ldapauth"
 	"github.com/bongo-project/bongo/internal/logfilter"
 	"github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/netx"
@@ -132,11 +134,14 @@ type Agent struct {
 	SettingsStore *store.SettingsStore
 	Settings      *settings.Service
 
-	Store        *store.PebbleStore
-	Blobs        *store.BlobStore
-	Metadata     *store.MetadataManager
-	Search       *store.SearchManager
-	Auth         *auth.LocalAuth
+	Store    *store.PebbleStore
+	Blobs    *store.BlobStore
+	Metadata *store.MetadataManager
+	Search   *store.SearchManager
+	Auth     *auth.LocalAuth
+	// ldapDir is the LDAP directory when auth.ldap is configured; nil
+	// otherwise. Autocomplete and the CardDAV Directory book search it.
+	ldapDir      *ldapauth.Directory
 	AppPasswords *auth.AppPasswords
 	DeviceLinks  *store.DeviceLinkStore // one-time links behind the Add a device QR code
 	Raft         *cluster.RaftNode
@@ -1345,8 +1350,16 @@ func (a *Agent) Run(ctx context.Context) error {
 		tlsEnabled = true
 	}
 
+	// Client-certificate login: the CA pool is read once here, so a bad file
+	// fails startup (Config.Validate already checked it).
+	clientCAPool, err := a.Config.LoadClientCAPool()
+	if err != nil {
+		return err
+	}
+
 	// Auth routes (public).
 	authH := handlers.NewAuthHandler(a.Auth, sessionSecret)
+	authH.SetClientCertPool(clientCAPool)
 	authH.SetProfileLoader(a)
 	authH.SetRateLimiter(loginRL)
 	authH.SetTLSEnabled(tlsEnabled)
@@ -1361,6 +1374,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	r.Get("/login", authH.LoginPage)
 	r.With(middleware.RequireSameOrigin(), loginRL.LoginRateLimit()).Post("/login", authH.Login)
+	r.With(middleware.RequireSameOrigin(), loginRL.LoginRateLimit()).Post("/login/certificate", authH.CertificateLogin)
 	r.Get("/login/2fa", authH.TwoFactorPage)
 	// The 2FA verification endpoint MUST also be rate limited, otherwise the
 	// second factor (a 6-digit TOTP) is brute-forceable once the password is known.
@@ -1384,6 +1398,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			carddavBackend.SetQuotaChecker(a.DomainQuota)
 		}
 		carddavBackend.SetStorageGate(a.storageGate())
+		a.wireCardDAVDirectory(carddavBackend)
 	}
 	if a.Events != nil && a.Calendars != nil {
 		caldavBackend = bongocaldav.NewBackend(a.Events, a.Calendars, a.logger)
@@ -1725,6 +1740,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		securityH.SetTLSEnabled(tlsEnabled)
 		securityH.SetRateLimiter(loginRL)
 		securityH.SetPasswordVerifier(a.Auth)
+		securityH.SetClientCertPool(clientCAPool)
 		if a.AppPasswords != nil {
 			securityH.SetAppPasswords(a.AppPasswords)
 		}
@@ -1737,6 +1753,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Post("/settings/security/totp/confirm", securityH.ConfirmTOTP)
 		r.Post("/settings/security/totp/disable", securityH.DisableTOTP)
 		r.Post("/settings/security/password", securityH.ChangePassword)
+		r.Post("/settings/security/client-certs", securityH.AddClientCert)
+		r.Post("/settings/security/client-certs/remove", securityH.RemoveClientCert)
 		r.Post("/settings/security/app-passwords", securityH.CreateAppPassword)
 		r.Post("/settings/security/app-passwords/revoke", securityH.RevokeAppPassword)
 		r.Get("/settings/security/devices", securityH.AddDevice)
@@ -1864,6 +1882,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				composeH.SetRateLimiter(a.RateLimiter)
 			}
 			a.wireComposeLimits(composeH)
+			a.wireComposeDirectory(composeH)
 			if a.Journaler != nil {
 				composeH.SetJournaler(a.Journaler)
 			}
@@ -2248,6 +2267,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	if webTLSCfg != nil {
+		// Ask browsers for a client certificate (never require one). Set on
+		// the config the web listener owns only: the peer and redirect
+		// listeners build their own.
+		if clientCAPool != nil {
+			handlers.ApplyClientCertTLS(webTLSCfg, clientCAPool)
+		}
 		a.httpServer.TLSConfig = webTLSCfg
 	}
 
@@ -2606,6 +2631,23 @@ func (a *Agent) Run(ctx context.Context) error {
 			cr.Get("/internal/mail/dangling", danglingH.List)
 			cr.Post("/internal/mail/purge-dangling", danglingH.Purge)
 		})
+
+		// Per-user backup and backup search. Control listener only: it
+		// writes files to an operator-chosen directory on this node.
+		if a.Store != nil && a.Blobs != nil {
+			forbidden := backupForbiddenDirs(a.Config, a.dataDir)
+			runner := backup.NewRunner(func() (backup.Snapshot, func() error) {
+				snap := a.Store.NewSnapshot()
+				return snap, snap.Close
+			}, a.Blobs, forbidden, a.logger)
+			runner.LowDisk = backup.LowDiskCheck(a.Storage.Low, a.Config.Storage.MinFreeBytes(), diskspace.FreeBytes)
+			cr.Group(func(cr chi.Router) {
+				cr.Use(middleware.RequireInternalAuth(sessionSecret))
+				backupH := handlers.NewBackupHandler(runner, forbidden, a.logger)
+				cr.Post("/internal/backup/user", backupH.User)
+				cr.Post("/internal/backup/search", backupH.Search)
+			})
+		}
 	}
 
 	// Start event reminder checker.
@@ -3153,13 +3195,8 @@ func collectReferencedBlobs(ps *store.PebbleStore, spool *pipeline.SpoolStore) (
 			_ = mailIter.Close() // best-effort: we are already returning an error
 			return nil, fmt.Errorf("unmarshaling mail meta at %q: %w", key, err)
 		}
-		if meta.RawMessage != nil && meta.RawMessage.Hash != "" {
-			ref[meta.RawMessage.Hash] = true
-		}
-		for _, att := range meta.Attachments {
-			if att.Hash != "" {
-				ref[att.Hash] = true
-			}
+		for _, h := range store.MailMetaBlobHashes(&meta) {
+			ref[h] = true
 		}
 	}
 	if err := mailIter.Close(); err != nil {
@@ -5940,6 +5977,9 @@ func (h *carddavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// go-webdav reports every address book read-write; tell clients which
 	// shares are read-only. The backend refuses their writes regardless.
 	next := bongocaldav.PrivilegeFilter(&handler, h.backend.ReadOnlyShare, h.logger)
+	// The Directory book is read-only: every write to it is refused here,
+	// before go-webdav runs (it would answer PROPPATCH with a 207 of 405s).
+	next = bongocarddav.DirectoryGuard(next)
 	serveDAVBody(w, r, h.budget, h.logger, userID, next)
 }
 

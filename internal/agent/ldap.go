@@ -18,6 +18,7 @@ func (a *Agent) wireDirectory(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	a.ldapDir = dir
 	a.Auth.SetDirectory(dir, a)
 	if a.Mailboxes != nil {
 		a.Auth.SetDefaultMailboxes(a.Mailboxes)

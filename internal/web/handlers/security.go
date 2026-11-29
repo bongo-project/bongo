@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
@@ -60,6 +61,8 @@ type SecurityHandler struct {
 	// qrEncode turns a link into the PNG data URI shown on the page. It is a
 	// field so a test can capture the encoded string; nil uses encodeQRDataURI.
 	qrEncode func(link string) (string, error)
+	// clientCAs is the web.client_ca pool; nil hides certificate registration.
+	clientCAs *x509.CertPool
 }
 
 // AccountPasswordVerifier checks an account password for re-authentication.
@@ -110,6 +113,11 @@ func (h *SecurityHandler) SecuritySettings(w http.ResponseWriter, r *http.Reques
 	userID, email := middleware.UserFromContext(r.Context())
 	view := h.appPasswordView(r, userID, "", "")
 	view.FlashLevel = flashLevel(r)
+	if h.profiles != nil {
+		if profile, err := h.loadProfile(userID); err == nil {
+			view.ClientCerts = h.clientCertsView(r, profile)
+		}
+	}
 
 	templ.Handler(templates.SecuritySettings(view.TotpEnabled, email, flashText(r), view)).ServeHTTP(w, r)
 }
@@ -295,7 +303,8 @@ var hashPassword = bcrypt.GenerateFromPassword
 // account state hashes the password. The calling device stays signed in: its
 // cookie is re-issued with the new epoch and its original expiry. If the
 // current cookie cannot be parsed no cookie is issued and the device is signed
-// out like the others.
+// out like the others. Every registered client certificate is removed in the
+// same profile write, and the user is told when there were any.
 func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
 
@@ -348,6 +357,7 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 	// The lock covers the re-authentication and the profile write only.
 	// Revoking app passwords (up to ten Raft writes) never touches the profile
 	// and runs after the lock is released.
+	var certsCleared bool
 	profile, saved := func() (*bongov1.UserProfile, bool) {
 		defer lockUser(userID)()
 		profile, ok := h.reauthenticate(w, r, userID, email, currentPassword, securityPath)
@@ -363,6 +373,11 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 		}
 		profile.PasswordHash = hash
 		profile.SessionGeneration++
+		// A changed password often answers a compromise, and an attacker
+		// who had the password could have registered a certificate of
+		// their own: registrations go in the same write.
+		certsCleared = len(profile.ClientCertificates) > 0
+		profile.ClientCertificates = nil
 		if err := h.saveProfile(userID, profile); err != nil {
 			http.Error(w, "Failed to save profile", http.StatusInternalServerError)
 			return nil, false
@@ -371,6 +386,9 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 	}()
 	if !saved {
 		return
+	}
+	if certsCleared {
+		slog.Info("login: client certificates cleared", "user_id", userID, "reason", "password changed")
 	}
 	h.succeed(r, email)
 	h.reissueSessionCookie(w, r, userID, profile)
@@ -391,6 +409,9 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 			// refused in mail clients: say so.
 			flashes = []flashKey{flashSecurityAppPasswordsReadd}
 		}
+	}
+	if certsCleared {
+		flashes = append(flashes, flashSecurityClientCertsCleared)
 	}
 
 	http.Redirect(w, r, withFlash(securityPath, flashes...), http.StatusSeeOther)

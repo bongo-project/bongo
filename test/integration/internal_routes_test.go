@@ -96,6 +96,8 @@ func internalRouteTable() []internalRoute {
 		{http.MethodGet, "/internal/domains", ctl, false, false},
 		{http.MethodGet, "/internal/aliases", ctl, false, false},
 		{http.MethodPost, "/internal/mail/purge-dangling", ctl, false, false},
+		{http.MethodPost, "/internal/backup/user", ctl, false, false},
+		{http.MethodPost, "/internal/backup/search", ctl, false, false},
 		// Peer routes of a node without peers: no peer listener exists, so
 		// they live on the control listener.
 		{http.MethodPost, "/internal/cluster/join", ctl, false, false},

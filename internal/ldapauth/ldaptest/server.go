@@ -50,6 +50,9 @@ type Server struct {
 	conns       map[net.Conn]struct{}
 	wg          sync.WaitGroup
 	stallTLS    bool
+	ignoreQuery bool
+	limits      []int64
+	timeLimits  []int64
 	done        chan struct{}
 	closeOnce   sync.Once
 }
@@ -66,6 +69,11 @@ func WithStartTLS() Option { return func(s *Server) { s.implicitTLS = false } }
 func WithStallAfterStartTLS() Option {
 	return func(s *Server) { s.implicitTLS = false; s.stallTLS = true }
 }
+
+// WithIgnoreFilter makes the server answer every search with every entry in
+// scope, whatever the filter says. It models a server that applies a filter
+// loosely, so a test can prove the client checks what comes back.
+func WithIgnoreFilter() Option { return func(s *Server) { s.ignoreQuery = true } }
 
 // New starts a server on a loopback port and stops it when the test ends. It
 // serves ldaps:// unless WithStartTLS is given.
@@ -129,10 +137,27 @@ func (s *Server) Ops() []string {
 	return append([]string(nil), s.ops...)
 }
 
+// SizeLimits returns the size limit of every search received, in order.
+func (s *Server) SizeLimits() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int64(nil), s.limits...)
+}
+
+// TimeLimits returns the time limit (seconds) of every search received, in
+// order.
+func (s *Server) TimeLimits() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int64(nil), s.timeLimits...)
+}
+
 // ResetOps clears the log.
 func (s *Server) ResetOps() {
 	s.mu.Lock()
 	s.ops = nil
+	s.limits = nil
+	s.timeLimits = nil
 	s.mu.Unlock()
 }
 
@@ -288,6 +313,7 @@ func (s *Server) handleSearch(conn net.Conn, id any, op *ber.Packet) {
 	base := content(op.Children[0])
 	scope := op.Children[1].Value
 	sizeLimit, _ := op.Children[3].Value.(int64)
+	timeLimit, _ := op.Children[4].Value.(int64)
 	filterPkt := op.Children[6]
 	text, _ := ldap.DecompileFilter(filterPkt)
 	var want []string
@@ -295,6 +321,10 @@ func (s *Server) handleSearch(conn net.Conn, id any, op *ber.Packet) {
 		want = append(want, content(a))
 	}
 	s.record("search:" + base + ":" + scopeName(scope) + ":" + text)
+	s.mu.Lock()
+	s.limits = append(s.limits, sizeLimit)
+	s.timeLimits = append(s.timeLimits, timeLimit)
+	s.mu.Unlock()
 
 	s.mu.Lock()
 	baseExists := false
@@ -316,7 +346,7 @@ func (s *Server) handleSearch(conn net.Conn, id any, op *ber.Packet) {
 		if !inScope(e.DN, base, scope) {
 			continue
 		}
-		if matches(filterPkt, e) {
+		if s.ignoreQuery || matches(filterPkt, e) {
 			hits = append(hits, e)
 		}
 	}
@@ -427,6 +457,8 @@ func matches(p *ber.Packet, e Entry) bool {
 			}
 		}
 		return false
+	case 4:
+		return matchSubstring(p, e)
 	case 7:
 		attr := content(p)
 		for k, vs := range e.Attrs {
@@ -437,6 +469,53 @@ func matches(p *ber.Packet, e Entry) bool {
 		return false
 	}
 	return false
+}
+
+// matchSubstring evaluates a substring filter: an optional initial part, any
+// number of middle parts in order and an optional final part, compared
+// case-insensitively against each value of the attribute.
+func matchSubstring(p *ber.Packet, e Entry) bool {
+	if len(p.Children) != 2 {
+		return false
+	}
+	attr := content(p.Children[0])
+	for k, vs := range e.Attrs {
+		if !strings.EqualFold(k, attr) {
+			continue
+		}
+		for _, v := range vs {
+			if substringOK(strings.ToLower(v), p.Children[1].Children) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func substringOK(v string, parts []*ber.Packet) bool {
+	var final string
+	hasFinal := false
+	for i, part := range parts {
+		sub := strings.ToLower(content(part))
+		switch part.Tag {
+		case 0: // initial
+			if i != 0 || !strings.HasPrefix(v, sub) {
+				return false
+			}
+			v = v[len(sub):]
+		case 1: // any
+			at := strings.Index(v, sub)
+			if at < 0 {
+				return false
+			}
+			v = v[at+len(sub):]
+		case 2: // final
+			final, hasFinal = sub, true
+		default:
+			return false
+		}
+	}
+	return !hasFinal || strings.HasSuffix(v, final)
 }
 
 // makeTLS writes a CA to dir and returns its path with a server config whose

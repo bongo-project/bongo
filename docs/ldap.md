@@ -170,6 +170,91 @@ Bongo never logs the error text of the LDAP library, a DN, a filter or a
 password, only the host and that step. Local accounts, including local
 administrators, are unaffected.
 
+## The directory as an address book
+
+With `auth.ldap` configured, the directory also fills two address lists. Both
+use the service account from the block above, and both are scoped to the
+caller's own domain.
+
+**Compose autocomplete** (`GET /api/gal`) adds directory entries after the
+local accounts. The GAL part of an answer holds at most 10 entries: local
+accounts come first, and directory entries fill what is left. An address that is
+already a local account, a contact or a group is shown once, from the local
+source, and an address that belongs to a local account that is disabled (or
+whose primary domain is disabled), a room, a piece of equipment or a shared
+inbox is never offered from the directory (a user disabled in Bongo does not
+come back through LDAP). When the address cannot be checked (a store read
+fails), the entry is left out. A user whose domain is disabled gets no GAL
+entries at all, local or directory, and the Directory address book applies the
+same rule. Directory entries show
+as ordinary GAL entries. The share forms (calendar, folder, address book)
+never offer directory entries: they accept local accounts only.
+
+**The Directory address book** is a read-only CardDAV address book that every
+user has, with or without LDAP. See `docs/caldav-carddav.md`. With LDAP it also
+lists the directory entries that are not local accounts.
+
+### Which entries a user sees
+
+A user sees entries whose `mail` value ends in `@` plus **their own primary
+address domain**, and only that domain. Bongo reads the domain from the stored
+profile on every request. It never comes from the URL, a query parameter or the
+session's email, and it is matched exactly (case does not matter). Alias
+domains are not added: a user of `a.test` does not see `b.test` entries even
+when `b.test` is an alias domain of `a.test`. The domain is in the search
+filter, and every entry that comes back is checked again, so a directory server
+that applies the filter loosely cannot show one domain's people to another. An
+entry with several `mail` values is offered under the first one on the user's
+domain, never under an address on another domain.
+
+### What is searched
+
+Autocomplete needs at least two characters and at most 64 bytes; a shorter,
+longer or control-character query is answered with local results and never
+reaches the directory. The query is escaped as an RFC 4515 filter value. The
+search asks for the `mail` and display name attributes only, under `user_base`
+with `user_filter` applied (so users the filter excludes are not offered), with
+a size limit of 20 for autocomplete and 5000 for the address book listing, and
+`request_timeout` as the time limit, in whole seconds rounded up and at least
+1 (a `request_timeout` under a second still sends a limit of 1 second, never 0,
+which LDAP reads as no limit). A size limit answer uses the entries that
+arrived.
+
+### Caching, limits and staleness
+
+- Autocomplete answers are cached for 10 minutes per node, keyed by domain and
+  query, at most 1024 of them. The address book listing is cached for 10
+  minutes per domain in the directory client, and 60 seconds in the CardDAV
+  layer, so a multiget does not search again for each card.
+- A user removed or disabled in the directory can therefore still be offered
+  for up to 10 minutes (plus 60 seconds in CardDAV). A local change (a new
+  account, a disabled account, a changed name) shows in CardDAV within 60
+  seconds.
+- Searches have their own connection slots (4 at a time), apart from the 16 for
+  sign-ins, so typing in a compose box cannot slow directory sign-in. When all 4
+  are busy the answer is local results only.
+- `GET /api/gal` has a budget of 600 calls per user per hour on each node. Over
+  it the answer is `429` with `Retry-After` and an empty list. The share-form
+  variant counts too; an empty query does not.
+- The Directory address book has no per-user request budget. What bounds it is
+  the cache: however often a user's client syncs, the directory is asked at
+  most once per domain per 10 minutes per node (one listing search, with a size
+  limit of 5000), and the local accounts are read at most once per domain per
+  60 seconds per node. A user can make Bongo build their card list as often as
+  they like from that cache, which costs CPU but no directory or Pebble scan.
+  The book holds at most 5000 entries (local accounts first, then directory
+  entries), and the CardDAV cache keeps at most 64 domains.
+
+### When the directory is down
+
+Autocomplete and the address book give local results only, with no error. After
+a failure the directory is not asked again for 30 seconds, so a dead server is
+not tried on every keystroke. The failure is logged at most once a minute as
+`ldap: directory search unavailable host=... step=...`; the query, the filter,
+a DN and the cache key are never logged. A directory that answers more entries
+than the size limit logs `ldap: directory search truncated` (at most once a
+minute) and the entries received are used.
+
 ## Security notes
 
 - The address typed at sign-in is checked (a bare address, at most 320 bytes, no
@@ -199,6 +284,13 @@ unusable password and refuses the sign-in (safe), but an administrator who
 resets that account's password on an older node gives it a usable local
 password there.
 
+Directory entries in autocomplete and the Directory address book are node-local
+reads with no Raft write, so nodes cannot diverge, but an older node has none
+of it: its `/api/gal` shows local accounts only and has no per-user budget, and
+it answers 404 on the Directory address book path and does not list it. A CardDAV
+client that is balanced across nodes would see the book appear and vanish and
+could drop its local copy, so upgrade every node before relying on it.
+
 Auto-provisioning writes through the leader. A sign-in that reaches a follower
 cannot create the account and fails. The user retries once the request lands on
 the leader. Two nodes creating the same account at once is resolved by the
@@ -206,7 +298,8 @@ second one losing the address record and failing.
 
 ## Not included
 
-- The directory as an address book (GAL) and LDAP-backed CardDAV.
+- Writing to the directory, or a directory book that clients can edit.
+- Distribution groups and directory groups in the Directory address book.
 - An LDAP server for other applications.
 - Converting a local account to a directory account, and syncing the display
   name after creation.

@@ -300,10 +300,13 @@ func TestShareBookDefaultAndForeign404(t *testing.T) {
 	want := i18n.T("en", "contacts.errBookNotFound")
 	for name, book := range map[string]string{
 		"default": store.DefaultAddressBookID,
-		"foreign": e.bobBook,
-		"unknown": store.NewAddressBookID(),
-		"invalid": "../x",
-		"empty":   "",
+		// The CardDAV Directory book is not a stored book and cannot be shared.
+		"directory": "directory",
+		"Directory": "Directory",
+		"foreign":   e.bobBook,
+		"unknown":   store.NewAddressBookID(),
+		"invalid":   "../x",
+		"empty":     "",
 	} {
 		rr := e.share("alice", book, "bob@d.test", "read")
 		if rr.Code != http.StatusNotFound || strings.TrimSpace(rr.Body.String()) != want {
