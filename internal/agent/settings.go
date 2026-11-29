@@ -151,6 +151,9 @@ func maps_clone(m config.FileKeys) config.FileKeys {
 // Run; the settings never override those keys.
 func (a *Agent) SetFileKeys(fk config.FileKeys) { a.fileKeys = fk }
 
+// FileKeys returns the keys recorded by SetFileKeys.
+func (a *Agent) FileKeys() config.FileKeys { return a.fileKeys }
+
 func (s *settingsApplier) baseSnapshot() (*config.Config, config.FileKeys) {
 	b := s.base.Load()
 	return b.cfg, b.fk

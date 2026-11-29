@@ -815,3 +815,216 @@ func TestAgentRoleHonoursBuiltinEnabled(t *testing.T) {
 		})
 	}
 }
+
+// fixedProcessor is a pipeline.Processor that returns one result.
+type fixedProcessor struct{ action string }
+
+func (p fixedProcessor) Name() string { return "fixed" }
+
+func (p fixedProcessor) Process(context.Context, *bongov1.QueueEnvelope, io.Reader) (*bongov1.StageResult, error) {
+	return &bongov1.StageResult{Stage: "antivirus", Action: p.action}, nil
+}
+
+// Process loads the processor once per message. One goroutine flips the stage
+// between a processor and nil as fast as it can while others push messages
+// through; a second load after the nil check would sometimes see nil and
+// panic. Each message must get either the processor's result or the pass.
+func TestSwapProcessorLoadsOncePerMessage(t *testing.T) {
+	sp := newSwapProcessor("antivirus", "clamav", nil)
+	fake := fixedProcessor{action: "fake"}
+	const readers, calls = 4, 5000
+
+	done := make(chan struct{})
+	var swapper sync.WaitGroup
+	swapper.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			sp.Swap(fake)
+			sp.Swap(nil)
+		}
+	})
+
+	var wg sync.WaitGroup
+	var panics, got atomic.Int64
+	for range readers {
+		wg.Go(func() {
+			for range calls {
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							panics.Add(1)
+						}
+					}()
+					res, err := sp.Process(context.Background(), &bongov1.QueueEnvelope{}, strings.NewReader("x"))
+					if err != nil {
+						t.Errorf("Process: %v", err)
+						return
+					}
+					switch {
+					case res.Action == "fake":
+					case res.Action == "pass" && len(res.Reasons) == 1 && res.Reasons[0] == "antivirus_off":
+					default:
+						t.Errorf("unexpected result %+v", res)
+						return
+					}
+					got.Add(1)
+				}()
+			}
+		})
+	}
+	wg.Wait()
+	close(done)
+	swapper.Wait()
+	if n := panics.Load(); n > 0 {
+		t.Fatalf("%d of %d messages panicked: the processor was loaded twice", n, readers*calls)
+	}
+	if got.Load() != readers*calls {
+		t.Errorf("results = %d, want %d", got.Load(), readers*calls)
+	}
+}
+
+// attachSettings gives a reload fixture's agent a real settings store and the
+// keys fk the file sets, and returns its applier.
+func attachSettings(t *testing.T, f *reloadFixture, fk config.FileKeys) *settingsApplier {
+	t.Helper()
+	f.a.fileKeys = fk
+	ps, err := store.NewPebbleStore(filepath.Join(t.TempDir(), "pebble"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ps.Close() })
+	f.a.Store = ps
+	ta := &settingsTestApplier{ps: ps}
+	f.a.SettingsStore = store.NewSettingsStore(ps, ta)
+	app := f.a.settingsApplierOnce()
+	ta.notify = app.notify
+	return app
+}
+
+// stripThresholds removes the builtin threshold pair from a rendered config.
+func stripThresholds(body string) string {
+	var out []string
+	for line := range strings.SplitSeq(body, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "threshold ") || strings.HasPrefix(trim, "high_threshold ") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// A SIGHUP moves file ownership of a hot key: adding the threshold to the
+// file takes it from the store, removing it hands it back.
+func TestSettingsSIGHUPMovesThresholdOwnership(t *testing.T) {
+	f := newReloadFixture(t, defaultConf(), nil)
+	// Start from a file that leaves the threshold pair out.
+	f.writeRaw(stripThresholds(defaultConf().render(f.socket)))
+	startCfg, _, fk, err := config.LoadFileWithKeys(f.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fk.Has("antispam.builtin.threshold") {
+		t.Fatal("precondition: the stripped file still sets the threshold")
+	}
+	f.a.Config = startCfg
+	f.a.EnableReload(f.v, f.file, false, config.Clone(startCfg))
+	app := attachSettings(t, f, fk)
+
+	stored := pipeline.SpamThresholds{Tag: 0.2, High: 0.25}
+	if err := f.a.Settings.Save(store.SettingsAreaAntispamBuiltin, "admin-1", map[string]string{"threshold": "0.2", "high_threshold": "0.25"}, nil); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	app.applyNow()
+	if got := f.a.spamThresholds.Thresholds(); got != stored {
+		t.Fatalf("holder = %+v, want the stored %+v", got, stored)
+	}
+
+	// The operator adds the pair to the file: the file now wins.
+	next := defaultConf()
+	next.Threshold, next.High = "0.3", "0.7"
+	f.write(next)
+	if err := f.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.a.spamThresholds.Thresholds(); got != (pipeline.SpamThresholds{Tag: 0.3, High: 0.7}) {
+		t.Errorf("after adding the keys holder = %+v, want the file's {0.3 0.7}", got)
+	}
+	app.applyNow()
+	if got := f.a.spamThresholds.Thresholds(); got != (pipeline.SpamThresholds{Tag: 0.3, High: 0.7}) {
+		t.Errorf("after a later apply holder = %+v, the stored value took the key back", got)
+	}
+
+	// The operator removes it again: the stored value wins once more.
+	f.writeRaw(stripThresholds(next.render(f.socket)))
+	if err := f.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.a.spamThresholds.Thresholds(); got != stored {
+		t.Errorf("after removing the keys holder = %+v, want the stored %+v", got, stored)
+	}
+}
+
+// A SIGHUP hands the applier only the hot keys. A restart-class value it
+// builds stages from (the rspamd url) keeps its startup value, and so does
+// the file ownership of every key outside the hot set.
+func TestSettingsSIGHUPMovesOnlyHotKeys(t *testing.T) {
+	f := newReloadFixture(t, defaultConf(), nil)
+	startCfg, _, fk, err := config.LoadFileWithKeys(f.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := attachSettings(t, f, fk)
+	cfg0, fk0 := app.baseSnapshot()
+	startURL := cfg0.Antispam.Rspamd.URL
+	if startURL != startCfg.Antispam.Rspamd.URL || !fk0.Has("antivirus.clamav.socket") || fk0.Has("smtp.greylisting.enabled") {
+		t.Fatalf("precondition: unexpected startup base (url %q, keys %v)", startURL, fk0)
+	}
+
+	next := defaultConf()
+	next.Threshold, next.High = "0.3", "0.7"
+	body := next.render(f.socket)
+	// A restart-class change the applier reads, a key added and a key removed.
+	edits := []struct{ old, new string }{
+		{`url     = "http://localhost:11333"`, `url     = "http://rspamd.changed.example:11333"`},
+		{"  relay {\n", "  greylisting {\n    enabled = true\n  }\n\n  relay {\n"},
+		{"    socket     = \"" + f.socket + "\"\n", ""},
+	}
+	for _, e := range edits {
+		if !strings.Contains(body, e.old) {
+			t.Fatalf("config template lacks %q", e.old)
+		}
+		body = strings.Replace(body, e.old, e.new, 1)
+	}
+	f.writeRaw(body)
+	if err := f.reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.a.spamThresholds.Thresholds(); got != (pipeline.SpamThresholds{Tag: 0.3, High: 0.7}) {
+		t.Fatalf("hot threshold not applied: %+v", got)
+	}
+
+	cfg1, fk1 := app.baseSnapshot()
+	if cfg1.Antispam.Rspamd.URL != startURL {
+		t.Errorf("rspamd url in the applier base = %q, want the startup %q", cfg1.Antispam.Rspamd.URL, startURL)
+	}
+	if cfg1.Antivirus.ClamAV.Socket != cfg0.Antivirus.ClamAV.Socket {
+		t.Errorf("clamav socket in the applier base = %q, want the startup %q", cfg1.Antivirus.ClamAV.Socket, cfg0.Antivirus.ClamAV.Socket)
+	}
+	if cfg1.SMTP.Greylisting != nil {
+		t.Errorf("greylisting block reached the applier base: %+v", cfg1.SMTP.Greylisting)
+	}
+	if fk1.Has("smtp.greylisting.enabled") {
+		t.Error("a key the reloaded file added outside the hot set became file-owned")
+	}
+	if !fk1.Has("antivirus.clamav.socket") {
+		t.Error("a key the reloaded file removed outside the hot set lost its file ownership")
+	}
+	if !fk1.Has("antispam.builtin.threshold") || !fk1.Has("antispam.builtin.high_threshold") {
+		t.Error("the hot threshold keys are no longer file-owned")
+	}
+}

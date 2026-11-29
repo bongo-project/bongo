@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -225,7 +227,9 @@ func TestAdminSettings_UnknownCodeIsGeneric(t *testing.T) {
 
 func TestAdminSettings_StoreFailureIs500WithSubmittedValues(t *testing.T) {
 	f := &fakeEditor{fields: rspamdFields(), saveErr: errors.New("raft: leadership lost " + storedSecretMarker)}
-	w := settingsPost(settingsHandler(f), url.Values{"timeout": {"9s"}, "password": {"hunter2-secret"}}, withGlobalAdmin)
+	var logs bytes.Buffer
+	h := NewAdminSettingsHandler(func() SettingsEditor { return f }, slog.New(slog.NewTextHandler(&logs, nil)))
+	w := settingsPost(h, url.Values{"timeout": {"9s"}, "password": {"hunter2-secret"}}, withGlobalAdmin)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -238,6 +242,13 @@ func TestAdminSettings_StoreFailureIs500WithSubmittedValues(t *testing.T) {
 	}
 	if !strings.Contains(body, i18n.T("en", "adminSettings.saveFailed")) {
 		t.Error("generic failure message missing")
+	}
+	// The failure is logged, and the log never carries what was submitted.
+	if !strings.Contains(logs.String(), "save failed") {
+		t.Fatalf("save failure not logged: %q", logs.String())
+	}
+	if strings.Contains(logs.String(), "hunter2-secret") {
+		t.Errorf("submitted values reached the log: %q", logs.String())
 	}
 }
 

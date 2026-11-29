@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/hcl/v2/hclsimple"
 )
 
 func TestParseFileKeys(t *testing.T) {
@@ -229,5 +231,48 @@ func TestLoadFileBoundsTheRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A .json file decodes as JSON, but the keys are parsed as native HCL, which
+// cannot read it. The load must fail rather than hand back the decoded config
+// with no file keys, which would let every stored setting override the file.
+func TestLoadFileWithKeysRefusesJSON(t *testing.T) {
+	const secret = "json-secret-value-zz7"
+	src := `{
+  "server": {"role": "server", "name": "mail-01"},
+  "cluster": {"raft": {}, "gossip": {}, "tls": {}},
+  "storage": {"data_dir": "/var/lib/bongo", "pebble": {}},
+  "smtp": {"tls": {}, "limits": {}, "relay": {}, "dkim": {}},
+  "imap": {},
+  "pop3": {},
+  "web": {"session_secret": "` + secret + `", "tls": {}},
+  "caldav": {},
+  "antispam": {"builtin": {"threshold": 0.4}, "rspamd": {}},
+  "antivirus": {"clamav": {}},
+  "pipeline": {},
+  "telemetry": {"prometheus": {}, "log": {}}
+}
+`
+	path := filepath.Join(t.TempDir(), "bongo.json")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: the file itself decodes, so any failure is the key parse.
+	if err := hclsimple.Decode(path, []byte(src), nil, Defaults()); err != nil {
+		t.Fatalf("precondition: the JSON config does not decode: %v", err)
+	}
+	cfg, _, fk, err := LoadFileWithKeys(path)
+	if err == nil {
+		t.Fatalf("LoadFileWithKeys accepted a JSON file (keys %v)", fk)
+	}
+	if !strings.Contains(err.Error(), "parsing config file keys") {
+		t.Errorf("error = %q, want a key parse failure", err)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error echoes the file contents: %q", err)
+	}
+	if cfg != nil || fk != nil {
+		t.Errorf("got config %v and keys %v alongside the error, want nil", cfg != nil, fk)
 	}
 }

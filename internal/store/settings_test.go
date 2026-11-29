@@ -4,6 +4,9 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
+
+	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
 func newSettingsEnv(t *testing.T) (*PebbleStore, *SettingsStore) {
@@ -29,6 +32,10 @@ func TestSettingsRoundTrip(t *testing.T) {
 		{"dnsbl", SettingsAreaDNSBL, map[string]string{"enabled": "true", "timeout": "3s", "cache_ttl": "5m", "zones": "zen.example 0.25\nbl.example 0.5"}},
 		{"greylisting", SettingsAreaGreylisting, map[string]string{"enabled": "true", "delay": "2m", "retry_window": "3h", "pass_lifetime": "720h"}},
 		{"dnsbl empty zone list", SettingsAreaDNSBL, map[string]string{"zones": ""}},
+		// No zones key saved: the record must not read back as a stored
+		// empty list, which would switch every zone off over the file's.
+		{"dnsbl without zones", SettingsAreaDNSBL, map[string]string{"enabled": "true", "timeout": "3s"}},
+		{"dnsbl cache_ttl only", SettingsAreaDNSBL, map[string]string{"cache_ttl": "10m"}},
 		{"clamav partial", SettingsAreaClamAV, map[string]string{"socket": "/run/other.sock"}},
 	}
 	for _, tc := range tests {
@@ -109,5 +116,30 @@ func TestSettingsGetCorruptRecord(t *testing.T) {
 	rec, err := s.Get(SettingsAreaClamAV)
 	if err == nil || rec != nil {
 		t.Fatalf("Get of a corrupt record = %v, %v; want an error", rec, err)
+	}
+}
+
+// settingsFailApplier refuses every command with err, as a follower with no
+// leader or a timed-out Raft write does.
+type settingsFailApplier struct{ err error }
+
+func (a settingsFailApplier) ApplyCommand(*bongov1.RaftCommand, time.Duration) error { return a.err }
+
+// A failed Raft write is returned, so the caller never reports or audits a
+// save that did not replicate.
+func TestSettingsPutReturnsRaftError(t *testing.T) {
+	ps, err := NewPebbleStore(t.TempDir() + "/pebble")
+	if err != nil {
+		t.Fatalf("NewPebbleStore: %v", err)
+	}
+	t.Cleanup(func() { ps.Close() })
+	sentinel := errors.New("no leader")
+	s := NewSettingsStore(ps, settingsFailApplier{err: sentinel})
+	err = s.Put(SettingsAreaGreylisting, map[string]string{"enabled": "true"}, "admin")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Put = %v, want the applier error", err)
+	}
+	if rec, err := s.Get(SettingsAreaGreylisting); rec != nil || err != nil {
+		t.Errorf("Get after a failed Put = %v, %v; want nil, nil", rec, err)
 	}
 }

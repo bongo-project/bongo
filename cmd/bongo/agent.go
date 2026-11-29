@@ -167,15 +167,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		)
 	}
 
-	// Create agent.
-	a, err := agent.NewAgent(cfg, logger)
+	a, err := newServeAgent(cfg, fileKeys, logger, logSink, logLevelVar, logFilter)
 	if err != nil {
-		return fmt.Errorf("starting server: %w", err)
+		return err
 	}
-	a.LogSink = logSink
-	a.LogLevel = logLevelVar
-	a.LogComponents = logFilter
-	a.SetFileKeys(fileKeys)
 	if reloadBaseline != nil {
 		a.EnableReload(v, reloadFile, servePlainHTTP, reloadBaseline)
 	}
@@ -188,6 +183,21 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	return a.Run(ctx)
+}
+
+// newServeAgent creates the agent and hands it what it needs before Run: the
+// log plumbing and the keys the configuration file set, which the settings
+// never override.
+func newServeAgent(cfg *config.Config, fileKeys config.FileKeys, logger *slog.Logger, sink *handlers.LogSink, lv *slog.LevelVar, filter *logfilter.Filter) (*agent.Agent, error) {
+	a, err := agent.NewAgent(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("starting server: %w", err)
+	}
+	a.LogSink = sink
+	a.LogLevel = lv
+	a.LogComponents = filter
+	a.SetFileKeys(fileKeys)
+	return a, nil
 }
 
 // watchSignals routes process signals: SIGINT and SIGTERM call cancel, SIGHUP
