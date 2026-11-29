@@ -2100,3 +2100,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Review and security MINOR. Fixed at merge: every settings area added to `TestProductionRouterCSRFGroup`; the 64 KiB form bound comment corrected (RequireCSRF parses the form first under 10 MiB; the store caps the zone list before parsing).
 - Left as is: numbers compared as strings, so "0.50" against "0.5" pins the default into the store (the "use default" box recovers); the Settings nav entry shows for domain admins, who get 403 (same as Services).
 - PATTERN: [security] A body bound in a handler is moot when middleware has already parsed the form; check what runs first before claiming a limit.
+
+## 2026-11-29 — Phase 46 sweep
+- Invariants: 71 enumerated, 59 kept, 47 guarded, 11 confirmed gaps (1 refuted), all now tested: the serve path hands the file keys to the agent (`newServeAgent` extracted from `runServe`); a SIGHUP moves ownership of the threshold pair both ways and changes only hot keys in the applier base; a DNSBL record saved without zones keeps the file's zones; a failed Raft write fails the settings Put; the swap processor is loaded once per message under concurrent swaps; a valid JSON config fails the key parse instead of loading with no file keys; the services page reader returns the fixed error, logs no HCL detail and is race-free against a reload; the save-failure log carries no submitted value.
+- PATTERN: [wiring] Startup code in cmd/ that hands state to the agent needs a helper a test can call; runServe itself is never exercised.
