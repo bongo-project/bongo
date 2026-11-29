@@ -155,25 +155,21 @@ func (a *LocalAuth) syncAdmin(userID string, profile *bongov1.UserProfile, admin
 	return nil
 }
 
+// writeAdminFlag stores the admin flag through the conditional composite
+// command (store.BuildProfileAdminCommand), never a read-modify-write Put of
+// the profile: the FSM sets is_admin on the profile as it stands when the
+// command is applied, so a concurrent profile write is not reverted and a
+// profile deleted in the meantime is not written back (the command then does
+// nothing).
 func (a *LocalAuth) writeAdminFlag(userID string, admin bool) error {
 	if a.applier == nil {
 		return errors.New("no applier")
 	}
-	key := []byte(fmt.Sprintf("/user/%s/profile", userID))
-	data, err := a.store.Get(key)
+	cmd, err := store.BuildProfileAdminCommand(userID, admin)
 	if err != nil {
-		return fmt.Errorf("reading profile: %w", err)
+		return err
 	}
-	var fresh bongov1.UserProfile
-	if err := proto.Unmarshal(data, &fresh); err != nil {
-		return fmt.Errorf("parsing profile: %w", err)
-	}
-	fresh.IsAdmin = admin
-	out, err := proto.Marshal(&fresh)
-	if err != nil {
-		return fmt.Errorf("marshaling profile: %w", err)
-	}
-	return a.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_PUT, Key: key, Value: out}, 5*time.Second)
+	return a.applier.ApplyCommand(cmd, 5*time.Second)
 }
 
 // CreateDirectoryUser creates an account whose password the directory checks:

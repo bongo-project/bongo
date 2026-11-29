@@ -52,7 +52,8 @@ Stories: 5 PASS, 1 PARTIAL, 1 FAIL. Cross-cutting: 8 PASS, 2 PARTIAL.
 - US-012: `ExportCalendarICS` writes an empty VCALENDAR itself. `TestExportCalendarICSEmpty` and
   `TestExportAccountWithEmptyDefaultCalendars` (real calendar stores and encoder, as the agent
   wires them) fail before the fix and pass after.
-- US-014 and US-013: decisions 19 and 20 in PRD 8.1. TC-atomicity: PRD 8.2.
+- US-014 and US-013: decisions 19 and 20 in PRD 8.1.
+- TC-atomicity: the admin-group sync is now the conditional command `/__profile_admin__/` (task 52.2).
 
 ## Sweep
 

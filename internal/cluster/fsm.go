@@ -473,6 +473,19 @@ func (f *FSM) applyProto(cmd *bongov1.RaftCommand) interface{} {
 		return nil
 	}
 
+	// The directory admin-group sync sets is_admin here, against the profile
+	// as it stands at this point in the log, so it can neither revert a
+	// concurrent profile write nor bring back a deleted profile. It does
+	// nothing when the profile is absent or already carries the flag. It
+	// skips derived-index updates: none of them derive from is_admin.
+	if cmd.Op == bongov1.Op_OP_PUT && store.IsProfileAdminSyntheticCommand(cmd.Key) {
+		if err := store.ApplyProfileAdmin(f.store, cmd); err != nil {
+			f.logger.Error("fsm: profile admin synthetic command failed", "error", err)
+			return err
+		}
+		return nil
+	}
+
 	// A device link is consumed conditionally here, so it works once across
 	// every node. A refusal (absent, used or expired) is the normal losing
 	// outcome of a second fetch, not a failure: it is returned to the caller,
