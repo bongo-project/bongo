@@ -146,6 +146,13 @@ func ExportCalendarICS(events []*bongov1.Event, tasks []*bongov1.Task) ([]byte, 
 		cal.Children = append(cal.Children, todos...)
 	}
 	var buf bytes.Buffer
+	if len(cal.Children) == 0 {
+		// go-ical refuses to encode a VCALENDAR with no components, but a
+		// calendar with no events or tasks (every new account has two) is
+		// still a calendar: write the empty object with its two properties.
+		buf.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Bongo//Calendar//EN\r\nEND:VCALENDAR\r\n")
+		return buf.Bytes(), nil
+	}
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
 		return nil, err
 	}

@@ -999,6 +999,20 @@ by govulncheck.
    service when configured, and `/admin/services` lists the agents
    registered with that node, with role and version.
 
+19. (verification, 2026-11-29) US-014 timing: with `auto_provision` off, a
+    wrong password on a directory account costs a directory round trip and an
+    unknown address does not, so an attacker can tell directory accounts from
+    unknown addresses by timing. Accepted: making every unknown login query
+    the directory would add load for every guess. docs/ldap.md states it; the
+    login limiter bounds the guesses.
+20. (verification, 2026-11-29) US-013 replace mode adds one composite
+    command, `/__mailbox_expunge_uids__/`, despite 6.2: an existing command
+    with a new body would be applied differently by an older node (it would
+    expunge every \Deleted message). A new key is stored literally there and
+    removes nothing; the CLAUDE.md guardrail says to upgrade every node first.
+    Restore writes one message per Raft command, not in batches, to stay
+    inside the blob GC grace.
+
 ### 8.2 Candidates for the next release
 
 Found while building Phases 49 to 51 (2026-11-29):
@@ -1034,6 +1048,16 @@ Found while building Phases 49 to 51 (2026-11-29):
 - `ldap_directory.port`: 0 means the default port and -1 turns LDAPS off
   (the design said 0 disables it; changed because the config test walkers
   cannot handle a pointer).
+- LDAP admin-group sync (`auth.LocalAuth.writeAdminFlag`) reads and PUTs the
+  whole profile from the login path. A concurrent profile write is reverted,
+  and a profile deleted in between is written back. Candidate: a conditional
+  composite command that changes only `is_admin` and does nothing when the
+  profile is gone, as for app-password last-used.
+- `GET /calendar/export` answers 500 for a user with no events (go-ical
+  refuses an empty VCALENDAR); pre-existing. The account export and the
+  published feed already handle it.
+- `TestACMEIssuesAndServesEveryListener` timed out once in CI (PR #276) on a
+  runner where internal/agent took 860 s; passed on rerun.
 - `TestSamplerScrapesAtTheInterval` (scripts/loadgen) failed once in CI
   (PR #275): 6 scrapes in 520 ms on a slow runner. It asserts on wall-clock
   counts; widen the window or count ticks instead.

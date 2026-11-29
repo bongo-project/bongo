@@ -1,81 +1,61 @@
-# Verification: Administration and organisational deployments v0.17
+# Verification: v0.18 (Administration PRD Phases D, E, F)
 
-PRD: `prds/active/prd-administration-v0.17.md`, in-scope stories US-001 to US-011 and
-US-018 to US-023 (Phases D, E and F moved to v0.18). Verified 2026-11-29 on `main` at
-`7271b97`, rigour `adversarial`: two opus verifiers per PRD phase (implementation and
-tests; edge cases and constraints), one for the cross-cutting requirements, and a
-completeness critic that broke ties. 10 agents, 0 dropped; key tests run narrowly and
-passing. The previous report (v0.16) is in git history.
+PRD: `prds/active/prd-administration-v0.17.md`, stories US-012 to US-017 and US-015b (Phases D,
+E and F, released as v0.18). Verified 2026-11-29 on `main` at `4d65398`, rigour `adversarial`:
+two opus verifiers per story group (implementation and tests; edge cases and constraints), one
+for the cross-cutting requirements across `v0.17.0..main`, and a completeness critic that broke
+ties. 10 agents, 0 dropped; key tests run narrowly. The v0.17 report is in git history.
 
 ## Summary
 
 | Item | Verdict |
 |------|---------|
-| US-001 to US-004, US-006, US-008, US-009, US-010 | PASS |
-| US-019 to US-022 | PASS |
-| US-005 | PARTIAL: eviction policy differs from the PRD wording, no recorded deviation |
-| US-007 | PARTIAL: skip metric `bongo_disclaimer_skipped_total` untested |
-| US-011 | PARTIAL: remote-agent listing not built (criterion FAIL), no recorded deferral |
-| US-018 | PARTIAL: public native-speaker review issue (decision 7) not yet filed |
-| US-023 | PARTIAL: client-side folder filter checked by source strings only |
-| FR-csrf, FR-persist, FR-authz, FR-i18n, FR-config | PASS |
-| FR-logcomp, FR-keytable, FR-mixedversion | PASS |
-| TC-security, TC-atomicity | PASS |
+| US-013, US-015, US-015b, US-016, US-017 | PASS |
+| US-012 | FAIL: an account with an empty calendar cannot be exported (fixed, see below) |
+| US-014 | PARTIAL: timing is not equalised with `auto_provision` off (recorded as decision 19) |
+| FR-csrf, FR-authz, FR-i18n, FR-config, FR-logcomp, FR-keytable, FR-mixedversion, TC-security | PASS |
+| FR-persist | PARTIAL: the same empty-calendar export failure |
+| TC-atomicity | PARTIAL: the LDAP admin-flag sync writes the whole profile from the login path (PRD 8.2) |
 
-Stories: 12 PASS, 5 PARTIAL, 0 FAIL. Cross-cutting: 10 PASS.
+Stories: 5 PASS, 1 PARTIAL, 1 FAIL. Cross-cutting: 8 PASS, 2 PARTIAL.
 
 ## Gaps
 
-### US-005 (greylisting)
-- The criterion says "1 million, oldest evicted". The shipped policy evicts pending
-  triplets before known networks and drains the largest budget group among the 16
-  oldest pending entries (a flood defence, `docs/greylisting.md`). Neither 8.1 nor 8.2
-  records the deviation. No test asserts the one-hour sweep interval.
+### US-012 (account export)
+- `handlers.ExportCalendarICS` passed a VCALENDAR with no components to go-ical, which refuses
+  to encode it ("calendar is empty"). Every account has an empty default and an empty tasks
+  calendar (`CalendarStore.EnsureDefault`), so the export of a typical account ended `failed`.
+  The unit tests used a fake encoder and the handler tests wired no calendars; the production
+  router test logged the failure without asserting on it.
 
-### US-007 (disclaimer)
-- Signed and encrypted messages are left untouched (`TestLeftUntouched`), but no test
-  references `DisclaimerSkippedTotal` and `DisclaimerPlan.Record` is not called from a
-  test: removing the increment fails nothing.
+### US-014 (LDAP authentication)
+- With `auto_provision` off (the default), a directory account with a wrong password costs a
+  directory round trip and an unknown address does not, so timing tells a directory account
+  from an unknown address. docs/ldap.md says so; the PRD did not record it.
 
-### US-011 (service overview)
-- "For the agent role, connected remote agents are listed with role and version" is
-  not built: `grpc.NewAgentServer` is never started, so there is no registry, and the
-  page says so (`admin.services.agentsNoRegistry`, documented in CLAUDE.md). Task 46.3
-  is marked DONE, and the PRD records no deferral. The PRD's read-only checkbox is also
-  unticked although the page is read-only and both verifiers passed it.
+### TC-atomicity
+- `auth.LocalAuth.writeAdminFlag` (the `admin_group` sync at login) reads the profile and PUTs it
+  back with only `is_admin` changed. A profile write between the read and the PUT (an admin
+  disabling the account, a password change, a removed client certificate) is reverted, and a
+  profile deleted in between is written back. It fires only when group membership changed.
 
-### US-018 (Brazilian Portuguese)
-- Decision 7 replaces native-speaker review before release with a beta label plus a
-  public review issue. The beta label ships; the issue is drafted
-  (`scratchpad/ptbr/issue.md`) and waits for the operator.
+### Recorded, not gaps
+- US-013: replace mode adds the composite command `/__mailbox_expunge_uids__/` although PRD 6.2
+  says no new command type (decision 20). Restore writes one message at a time rather than in
+  batches, to stay inside the blob GC grace; documented in docs/backup.md.
+- US-013: the restore CLI wrapper has no unit test; the route is tested end to end in the
+  integration suite.
+- US-012: the round trip reads the export through the importer's mbox source, not the
+  `bongo-import` binary.
 
-### US-023 (folder search)
-- `TestFolderTreeComponent` checks that `filter()`, `clear()`, `snapshot` and the aria
-  names appear in `bongo-components.js`. Nothing runs the filter, so case-insensitive
-  matching, ancestors staying visible, expand-on-match, the no-match message and the
-  restore after clearing are untested.
-
-### Notes (PASS with caveats)
-- US-001: leader-only checking is tested by a worker-level simulation with a fake
-  leadership oracle, not a three-node Raft cluster.
-- US-002: the PostgreSQL tests skip without `BONGO_UPDATE_TEST_DSN` and run in CI only.
+## Fixed on this branch
+- US-012: `ExportCalendarICS` writes an empty VCALENDAR itself. `TestExportCalendarICSEmpty` and
+  `TestExportAccountWithEmptyDefaultCalendars` (real calendar stores and encoder, as the agent
+  wires them) fail before the fix and pass after.
+- US-014 and US-013: decisions 19 and 20 in PRD 8.1. TC-atomicity: PRD 8.2.
 
 ## Sweep
 
-The invariant sweep was already run per phase as each closed (progress.md: Phase 43
-2026-11-27, Phase 44 and Phase 45 2026-11-28, Phase 46 2026-11-29); Phase 47 adds a
-catalogue and locale plumbing covered by `TestLocaleKeyParity`. Not repeated here. The
-sweeps cover every story that passed above.
-
-## Gaps closed (Phase 48, 2026-11-29)
-- US-005: decision 17 records the eviction policy; `TestGreylistSweepIntervalIsOneHour` and
-  `TestRunSweepRemovesExpiredKeepsLive` pin the hourly sweep.
-- US-007: `TestSubmissionDisclaimerSkipMetric` counts each skipped kind once through SMTP
-  submission; fails with the increment or the `Record` call removed.
-- US-011: decision 18. Server nodes accept agent registrations when `agent_server.enabled` is
-  set (registration only, mTLS), and `/admin/services` lists the agents registered with that
-  node with role and version. smtp agents are refused at registration, because deposit is not
-  served.
-- US-018: public review issue opened (bongo-project/bongo#268).
-- US-023: `TestFolderTreeBrowser` runs the component in headless Chrome (skips without a
-  browser, so not in CI) and a folders phase in `scripts/ui-test`.
+Each batch had a code review and a security review per task, with every finding fixed before
+merge (progress.md, 2026-11-29). A mutation sweep of v0.18 was not run; it is the next step if
+the operator wants one before the release.
