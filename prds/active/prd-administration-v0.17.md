@@ -411,7 +411,7 @@ which keys the file set.
       to apply a pending configuration change.
 - [x] The page is read-only; enabling or disabling a listener stays in HCL
       (listeners need a restart).
-- [ ] For the agent role, connected remote agents are listed with role and
+- [x] For the agent role, connected remote agents are listed with role and
       version.
 
 ### Phase D: Backup and export

@@ -671,6 +671,38 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "agent role with a server name that cannot be an agent id",
+			modify: func(c *Config) {
+				c.Server.Role = "agent"
+				c.Server.Name = "mail host"
+				c.Server.Agents = []string{"antispam"}
+				c.AgentServer = &AgentConfig{ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: true,
+			errMsg:  "server.name",
+		},
+		{
+			name: "agent role with a server name too long for the processor suffix",
+			modify: func(c *Config) {
+				c.Server.Role = "agent"
+				c.Server.Name = strings.Repeat("a", 119)
+				c.Server.Agents = []string{"antivirus"}
+				c.AgentServer = &AgentConfig{ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: true,
+			errMsg:  "server.name",
+		},
+		{
+			name: "agent role with the longest allowed server name",
+			modify: func(c *Config) {
+				c.Server.Role = "agent"
+				c.Server.Name = strings.Repeat("a", 118)
+				c.Server.Agents = []string{"antivirus"}
+				c.AgentServer = &AgentConfig{ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: false,
+		},
+		{
 			name: "agent role with all valid agent types",
 			modify: func(c *Config) {
 				c.Server.Role = "agent"
@@ -755,6 +787,119 @@ func TestConfigValidate(t *testing.T) {
 			},
 			wantErr: true,
 			errMsg:  "agent_server.tls.ca_file",
+		},
+		{
+			name: "server with agent registration enabled and full tls",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: false,
+		},
+		{
+			name: "agent registration enabled on role dev",
+			modify: func(c *Config) {
+				c.Server.Role = "dev"
+				c.AgentServer = &AgentConfig{Enabled: true, ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: true,
+			errMsg:  "agent_server.enabled",
+		},
+		{
+			name: "agent registration enabled on role edge",
+			modify: func(c *Config) {
+				c.Server.Role = "edge"
+				c.AgentServer = &AgentConfig{Enabled: true, ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: true,
+			errMsg:  "agent_server.enabled",
+		},
+		{
+			name: "agent registration enabled on role agent",
+			modify: func(c *Config) {
+				c.Server.Role = "agent"
+				c.Server.Agents = []string{"antispam"}
+				c.AgentServer = &AgentConfig{Enabled: true, ServerAddress: "127.0.0.1:8400", TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+			},
+			wantErr: true,
+			errMsg:  "agent_server.enabled",
+		},
+		{
+			name: "agent registration without tls cert_file",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.TLS.CertFile = ""
+			},
+			wantErr: true,
+			errMsg:  "agent_server.tls.cert_file",
+		},
+		{
+			name: "agent registration without tls key_file",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.TLS.KeyFile = ""
+			},
+			wantErr: true,
+			errMsg:  "agent_server.tls.key_file",
+		},
+		{
+			name: "agent registration without tls ca_file",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.TLS.CAFile = ""
+			},
+			wantErr: true,
+			errMsg:  "agent_server.tls.ca_file",
+		},
+		{
+			name: "agent registration port out of range",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.Port = 70000
+			},
+			wantErr: true,
+			errMsg:  "agent_server.port",
+		},
+		{
+			name: "agent registration negative port",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.Port = -1
+			},
+			wantErr: true,
+			errMsg:  "agent_server.port",
+		},
+		{
+			name: "agent registration wildcard bind",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.Server.AdvertiseAddr = "0.0.0.0"
+			},
+			wantErr: true,
+			errMsg:  "agent_server.enabled",
+		},
+		{
+			name: "agent registration with explicit port",
+			modify: func(c *Config) {
+				c.Server.Role = "server"
+				c.Server.AdvertiseAddr = "127.0.0.1"
+				c.AgentServer = &AgentConfig{Enabled: true, TLS: TLSConfig{CertFile: "c.crt", KeyFile: "c.key", CAFile: "ca.pem"}}
+				c.AgentServer.Port = 9400
+			},
+			wantErr: false,
 		},
 		{
 			name: "single-node server without cluster security is allowed",
@@ -1732,5 +1877,19 @@ func TestWebSourceURL(t *testing.T) {
 				t.Fatalf("Validate error = %v, want one naming web.source_url", err)
 			}
 		})
+	}
+}
+
+func TestAgentRegistrationDefaults(t *testing.T) {
+	c := Defaults()
+	if c.AgentRegistrationEnabled() {
+		t.Error("agent registration is on by default")
+	}
+	if got := c.AgentRegistrationPort(); got != DefaultAgentRegistrationPort {
+		t.Errorf("default port = %d, want %d", got, DefaultAgentRegistrationPort)
+	}
+	c.AgentServer = &AgentConfig{Enabled: true, Port: 9400}
+	if !c.AgentRegistrationEnabled() || c.AgentRegistrationPort() != 9400 {
+		t.Errorf("enabled = %v port = %d", c.AgentRegistrationEnabled(), c.AgentRegistrationPort())
 	}
 }

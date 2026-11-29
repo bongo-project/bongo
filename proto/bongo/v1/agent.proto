@@ -19,6 +19,9 @@ message RegisterRequest {
   repeated string roles = 2;
   string address = 3;
   map<string, string> meta = 4;
+  // version is the agent's release version, informational only. Older agents
+  // send none; the server bounds it before storing.
+  string version = 5;
 }
 
 message RegisterResponse {

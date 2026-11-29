@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/a-h/templ"
 
@@ -17,6 +18,24 @@ import (
 type PendingRestartReader interface {
 	PendingRestartKeys() (keys []string, haveFile bool, err error)
 }
+
+// ServiceAgent is one remote agent registered with this node. It carries no
+// address and no meta, so neither can reach the page.
+type ServiceAgent struct {
+	ID       string
+	Roles    []string
+	Version  string
+	LastSeen time.Time
+}
+
+// AgentLister reports whether agent registration is enabled on this node and
+// the agents currently registered with it. It is called on every request.
+type AgentLister interface {
+	RegisteredAgents() (enabled bool, agents []ServiceAgent)
+}
+
+// SetAgentLister wires the agent list of the service overview.
+func (h *AdminHandler) SetAgentLister(l AgentLister) { h.agentLister = l }
 
 // SetServiceOverview wires the service overview: cfg is the running
 // configuration (never a reloader baseline, so startup adjustments such as
@@ -74,6 +93,19 @@ func (h *AdminHandler) ServicesOverview(w http.ResponseWriter, r *http.Request) 
 				CertSource: l.CertSource,
 				OnWeb:      l.OnWeb,
 				Restart:    restart,
+			})
+		}
+	}
+
+	if h.agentLister != nil {
+		enabled, agents := h.agentLister.RegisteredAgents()
+		view.AgentsEnabled = enabled
+		for _, a := range agents {
+			view.Agents = append(view.Agents, templates.ServiceAgentRow{
+				ID:       a.ID,
+				Roles:    slices.Clone(a.Roles),
+				Version:  a.Version,
+				LastSeen: a.LastSeen.UTC(),
 			})
 		}
 	}

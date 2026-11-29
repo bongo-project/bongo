@@ -126,7 +126,7 @@ var restartKeys = []string{
 	"telemetry.log.format", "telemetry.log.file", "telemetry.log.max_size_mb",
 	"telemetry.log.max_backups", "telemetry.log.max_age_days", "telemetry.log.compress",
 	"telemetry.pprof",
-	"agent_server.address",
+	"agent_server.address", "agent_server.enabled", "agent_server.port",
 	"agent_server.tls.cert_file", "agent_server.tls.key_file", "agent_server.tls.ca_file",
 }
 

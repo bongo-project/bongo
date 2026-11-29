@@ -335,7 +335,7 @@ func TestDiffIncrementOneClasses(t *testing.T) {
 		ClassRestart: {
 			"storage.blob_gc", "pipeline.quarantine_retention", "pipeline.error_retention",
 			"storage.pebble.cache_size", "agent_server.tls.cert_file", "agent_server.tls.key_file",
-			"agent_server.tls.ca_file", "antispam.builtin.enabled", "antispam.rspamd.timeout", "antispam.rspamd.password",
+			"agent_server.tls.ca_file", "agent_server.enabled", "agent_server.port", "antispam.builtin.enabled", "antispam.rspamd.timeout", "antispam.rspamd.password",
 		},
 		ClassNoOp: {
 			"telemetry.prometheus.enabled", "telemetry.prometheus.port",

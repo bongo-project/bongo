@@ -1,6 +1,7 @@
 package greylist
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -710,5 +711,48 @@ func TestPendingBudgetBoundsGroupCount(t *testing.T) {
 				t.Errorf("pending list holds %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestRunSweepRemovesExpiredKeepsLive(t *testing.T) {
+	tb, c := newTestTable(0)
+	const sender, rcpt = "a@x.example", "b@y.example"
+	known := net.ParseIP("10.1.1.1")
+	for i := 1; i <= 4; i++ {
+		if tb.Check(net.IPv4(10, 1, byte(i), 1), sender, rcpt) {
+			t.Fatal("new triplet passed")
+		}
+	}
+	c.advance(6 * time.Minute)
+	if !tb.Check(known, sender, rcpt) {
+		t.Fatal("retry after delay did not pass")
+	}
+	// Past the retry window for the three pending triplets; the known
+	// network lives for PassLifetime.
+	c.advance(5 * time.Hour)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		tb.RunSweep(ctx, time.Millisecond, nil)
+		close(done)
+	}()
+	// The deadline guards against a hang; it bounds nothing about behaviour.
+	deadline := time.Now().Add(10 * time.Second)
+	for tb.Len() != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := tb.Len(); n != 1 {
+		t.Fatalf("Len = %d after sweeping, want 1 (the known network)", n)
+	}
+	if !tb.Check(known, "other@x.example", "c@y.example") {
+		t.Error("known network no longer passes")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunSweep did not return on cancellation")
 	}
 }

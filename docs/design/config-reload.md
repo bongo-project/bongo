@@ -167,12 +167,13 @@ Legend for "Class":
 | `server.agents` | `agent.go:2624,2643,2698` (`runAgent`) | ctor; agent role only | RESTART |
 | `server.trusted_proxies` | `agent.go` `trustedProxies` (`ServerConfig.ParseTrustedProxies`) -> PROXY-protocol listeners and `middleware.SetTrustedProxies` | ctor, parsed once at startup | RESTART |
 
-`agent_server` (pointer block; only meaningful for role `agent`)
+`agent_server` (pointer block; role `agent` uses address and tls, role `server` uses enabled, port and tls)
 
 | Key | Consumer | How read today | Class |
 |---|---|---|---|
 | `agent_server.address` | `agent.go:2625,2658,2804` (`runAgent`, `startProcessorAgent`) | ctor, gRPC dial target | RESTART |
-| `agent_server.tls.cert_file`, `.key_file`, `.ca_file` | `agent.go` `startProcessorAgent` -> `agentgrpc.NewAgentProcessorServer`; `agentgrpc.AgentServer.Start` (server side, not yet wired) | ctor, read once at listener start (mutual TLS) | RESTART |
+| `agent_server.enabled`, `agent_server.port` | `agent.go` `startAgentRegistration` (server role only) -> `agentgrpc.NewRegistrationServer` | ctor, read once at listener start; off by default, port 0 means 8400 | RESTART |
+| `agent_server.tls.cert_file`, `.key_file`, `.ca_file` | `agent.go` `startProcessorAgent` -> `agentgrpc.NewAgentProcessorServer`; `startAgentRegistration` (server role) | ctor, read once at listener start (mutual TLS) | RESTART |
 
 `cluster`
 

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -29,6 +31,7 @@ type AgentClientConfig struct {
 	Roles             []string
 	ListenAddr        string
 	Meta              map[string]string
+	Version           string // reported at registration; informational
 	HeartbeatInterval time.Duration
 	DialTimeout       time.Duration
 	TLS               TLSFiles // mutual TLS material; NewAgentClient fails when incomplete
@@ -103,12 +106,7 @@ func (c *AgentClient) Start(ctx context.Context) error {
 	c.mu.Unlock()
 
 	// Register with the server, applying the dial timeout to the first RPC.
-	resp, err := c.client.Register(dialCtx, &bongov1.RegisterRequest{
-		AgentId: c.config.AgentID,
-		Roles:   c.config.Roles,
-		Address: c.config.ListenAddr,
-		Meta:    c.config.Meta,
-	})
+	resp, err := c.client.Register(dialCtx, c.registerRequest())
 	if err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
 			c.logger.Warn("agent client: failed to close rejected connection", "error", closeErr)
@@ -172,6 +170,16 @@ func (c *AgentClient) Client() bongov1.AgentServiceClient {
 	return c.client
 }
 
+func (c *AgentClient) registerRequest() *bongov1.RegisterRequest {
+	return &bongov1.RegisterRequest{
+		AgentId: c.config.AgentID,
+		Roles:   c.config.Roles,
+		Address: c.config.ListenAddr,
+		Meta:    c.config.Meta,
+		Version: c.config.Version,
+	}
+}
+
 func (c *AgentClient) heartbeatLoop(ctx context.Context) {
 	defer close(c.done)
 
@@ -202,7 +210,23 @@ func (c *AgentClient) heartbeatLoop(ctx context.Context) {
 					"agent_id", c.config.AgentID,
 					"error", err,
 				)
+				// The server forgot this agent (restart, or the reaper
+				// removed it): register again, at most once per tick.
+				if status.Code(err) == codes.NotFound {
+					c.reRegister(ctx, client)
+				}
 			}
 		}
 	}
+}
+
+func (c *AgentClient) reRegister(ctx context.Context, client bongov1.AgentServiceClient) {
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := client.Register(rctx, c.registerRequest())
+	if err != nil || !resp.GetAccepted() {
+		c.logger.Warn("agent client: re-registration failed", "agent_id", c.config.AgentID, "error", err)
+		return
+	}
+	c.logger.Info("agent client: re-registered", "agent_id", c.config.AgentID)
 }

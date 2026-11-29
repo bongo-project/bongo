@@ -66,3 +66,16 @@ The invariant sweep was already run per phase as each closed (progress.md: Phase
 2026-11-27, Phase 44 and Phase 45 2026-11-28, Phase 46 2026-11-29); Phase 47 adds a
 catalogue and locale plumbing covered by `TestLocaleKeyParity`. Not repeated here. The
 sweeps cover every story that passed above.
+
+## Gaps closed (Phase 48, 2026-11-29)
+- US-005: decision 17 records the eviction policy; `TestGreylistSweepIntervalIsOneHour` and
+  `TestRunSweepRemovesExpiredKeepsLive` pin the hourly sweep.
+- US-007: `TestSubmissionDisclaimerSkipMetric` counts each skipped kind once through SMTP
+  submission; fails with the increment or the `Record` call removed.
+- US-011: decision 18. Server nodes accept agent registrations when `agent_server.enabled` is
+  set (registration only, mTLS), and `/admin/services` lists the agents registered with that
+  node with role and version. smtp agents are refused at registration, because deposit is not
+  served.
+- US-018: public review issue opened (bongo-project/bongo#268).
+- US-023: `TestFolderTreeBrowser` runs the component in headless Chrome (skips without a
+  browser, so not in CI) and a folders phase in `scripts/ui-test`.
