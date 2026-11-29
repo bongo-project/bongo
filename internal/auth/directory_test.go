@@ -51,11 +51,16 @@ func dirEntries(adminMembers ...string) []ldaptest.Entry {
 	}
 }
 
-// kvApplier applies puts and deletes to the same map the LocalAuth reads.
+// kvApplier applies puts and deletes to the same map the LocalAuth reads. It
+// dispatches the admin-flag command as the FSM does, so a directory login with
+// admin_group exercises the real conditional apply.
 type kvApplier struct {
 	mu   sync.Mutex
 	kv   *mockKeyGetter
 	fail bool
+	// before, when set, runs under the lock just before a command is applied:
+	// it stands in for a write that reached the log first.
+	before func(cmd *bongov1.RaftCommand)
 }
 
 // Get makes the applier a KeyGetter that shares its lock with the writes.
@@ -70,6 +75,17 @@ func (a *kvApplier) ApplyCommand(cmd *bongov1.RaftCommand, _ time.Duration) erro
 	defer a.mu.Unlock()
 	if a.fail {
 		return errors.New("not the leader")
+	}
+	if a.before != nil {
+		a.before(cmd)
+	}
+	if cmd.Op == bongov1.Op_OP_PUT && store.IsProfileAdminSyntheticCommand(cmd.Key) {
+		k, v, err := store.PlanProfileAdmin(a.kv.Get, cmd)
+		if err != nil || k == nil {
+			return err
+		}
+		a.kv.data[string(k)] = v
+		return nil
 	}
 	if cmd.Op == bongov1.Op_OP_DELETE {
 		delete(a.kv.data, string(cmd.Key))

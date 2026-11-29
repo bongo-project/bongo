@@ -1048,11 +1048,6 @@ Found while building Phases 49 to 51 (2026-11-29):
 - `ldap_directory.port`: 0 means the default port and -1 turns LDAPS off
   (the design said 0 disables it; changed because the config test walkers
   cannot handle a pointer).
-- LDAP admin-group sync (`auth.LocalAuth.writeAdminFlag`) reads and PUTs the
-  whole profile from the login path. A concurrent profile write is reverted,
-  and a profile deleted in between is written back. Candidate: a conditional
-  composite command that changes only `is_admin` and does nothing when the
-  profile is gone, as for app-password last-used.
 - `GET /calendar/export` answers 500 for a user with no events (go-ical
   refuses an empty VCALENDAR); pre-existing. The account export and the
   published feed already handle it.

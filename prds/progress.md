@@ -2157,3 +2157,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Recorded: decision 19 (LDAP timing with auto_provision off), decision 20 (the expunge-by-UID command). 8.2: the LDAP admin-flag profile write race, `/calendar/export` on an empty calendar, the ACME CI timeout.
 - PATTERN: [testing] A test that injects a fake for a third-party encoder must be paired with one that wires the real encoder on the data a new account actually has.
 - PATTERN: [verify] A failure logged by a test that does not assert on it is invisible; grep test logs for "failed" in a verification pass.
+
+## 2026-11-29 — 52.2 LDAP admin-group sync
+- The login-time admin flag sync read and PUT the whole profile; now a conditional composite command `/__profile_admin__/{user}` decided inside the FSM (absent profile or equal flag: no write). Race tests (concurrent write not reverted, deleted profile not resurrected) proven failing on the old code by overlay.
+- PATTERN: [security] Any write from a login path that touches a shared record must be a conditional command decided in the FSM, never a read-then-PUT of the whole record.
