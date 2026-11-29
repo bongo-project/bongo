@@ -66,6 +66,8 @@ type AdminHandler struct {
 	// serviceCfg and servicePending feed the service overview (SetServiceOverview).
 	serviceCfg     *config.Config
 	servicePending PendingRestartReader
+	// agentLister is read per request, never captured as a snapshot.
+	agentLister AgentLister
 	// authorizedDomainsFn resolves a user's admin scope (owned and granted
 	// domains). Set by SetDomainAdminStore; replaceable in tests.
 	authorizedDomainsFn func(userID string, isGlobalAdmin bool) ([]string, error)

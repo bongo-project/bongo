@@ -111,7 +111,7 @@ func TestRegisterAgent(t *testing.T) {
 			name: "re-register updates roles",
 			req: &bongov1.RegisterRequest{
 				AgentId: "agent-1",
-				Roles:   []string{"rules"},
+				Roles:   []string{"antivirus"},
 				Address: "127.0.0.1:9001",
 			},
 			wantOK: true,
@@ -144,9 +144,9 @@ func TestRegisterAgent(t *testing.T) {
 	if agent.Address != "127.0.0.1:9001" {
 		t.Errorf("address = %q, want %q", agent.Address, "127.0.0.1:9001")
 	}
-	// After re-registration, agent-1 should only have "rules".
-	if len(agent.Roles) != 1 || agent.Roles[0] != "rules" {
-		t.Errorf("roles = %v, want [rules]", agent.Roles)
+	// After re-registration, agent-1 should only have "antivirus".
+	if len(agent.Roles) != 1 || agent.Roles[0] != "antivirus" {
+		t.Errorf("roles = %v, want [antivirus]", agent.Roles)
 	}
 	// Old role mapping should be gone.
 	if ids := srv.Registry().AgentsForRole("antispam"); len(ids) != 0 {

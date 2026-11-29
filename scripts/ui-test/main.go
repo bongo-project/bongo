@@ -116,6 +116,9 @@ func main() {
 	// Phase 13: Responsive and keyboard-only interaction contracts
 	phase13Interactions(c, alicePage)
 
+	// Phase 14: Settings > Folders search and tree state
+	phase14Folders(c, alicePage)
+
 	c.report()
 
 	if c.failed > 0 {

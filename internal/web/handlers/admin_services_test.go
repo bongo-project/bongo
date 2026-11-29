@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bongo-project/bongo/internal/config"
 )
@@ -171,5 +172,86 @@ func TestServicesOverview_NeverRendersSecrets(t *testing.T) {
 	}
 	if !strings.Contains(body, "<code>web.session_secret</code>") {
 		t.Error("secret key name not listed")
+	}
+}
+
+type fakeAgentLister struct {
+	enabled bool
+	agents  []ServiceAgent
+}
+
+func (f fakeAgentLister) RegisteredAgents() (bool, []ServiceAgent) { return f.enabled, f.agents }
+
+func TestServicesOverview_AgentList(t *testing.T) {
+	seen := time.Date(2026, 11, 29, 8, 30, 15, 0, time.UTC)
+	tests := []struct {
+		name    string
+		lister  AgentLister
+		want    []string
+		notWant []string
+	}{
+		{"no lister wired", nil, []string{`data-services-agents="disabled"`}, []string{`data-services-agents="list"`, `data-services-agents="per-node"`}},
+		{"service off", fakeAgentLister{}, []string{`data-services-agents="disabled"`}, []string{`data-services-agents="list"`}},
+		{"on with no agents", fakeAgentLister{enabled: true},
+			[]string{`data-services-agents="per-node"`, `data-services-agents="none"`}, []string{`data-services-agents="list"`}},
+		{"on with agents", fakeAgentLister{enabled: true, agents: []ServiceAgent{
+			{ID: "<script>alert(1)</script>", Roles: []string{"imap", "smtp"}, Version: "v1.2.3", LastSeen: seen},
+			{ID: "old", Roles: []string{"pop3"}, LastSeen: seen},
+		}}, []string{
+			`data-services-agents="list"`, `data-agent="old"`, "imap, smtp", "v1.2.3",
+			"&lt;script&gt;alert(1)&lt;/script&gt;", "08:30:15",
+		}, []string{"<script>alert(1)</script>", `data-services-agents="none"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewAdminHandler(nil, nil, nil, nil, discardLogger())
+			h.SetServiceOverview(serverConfig(), fakePending{haveFile: true})
+			if tt.lister != nil {
+				h.SetAgentLister(tt.lister)
+			}
+			w := servicesRequest(h, http.MethodGet, servicesAsGlobal)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d", w.Code)
+			}
+			body := w.Body.String()
+			for _, s := range tt.want {
+				if !strings.Contains(body, s) {
+					t.Errorf("body lacks %q", s)
+				}
+			}
+			for _, s := range tt.notWant {
+				if strings.Contains(body, s) {
+					t.Errorf("body contains %q", s)
+				}
+			}
+		})
+	}
+}
+
+// An agent with no version shows the localised unknown text, not an empty cell.
+func TestServicesOverview_AgentVersionUnknown(t *testing.T) {
+	h := NewAdminHandler(nil, nil, nil, nil, discardLogger())
+	h.SetServiceOverview(serverConfig(), fakePending{haveFile: true})
+	h.SetAgentLister(fakeAgentLister{enabled: true, agents: []ServiceAgent{{ID: "old", Roles: []string{"pop3"}}}})
+	w := servicesRequest(h, http.MethodGet, servicesAsGlobal)
+	row := regexp.MustCompile(`(?s)<tr data-agent="old">.*?</tr>`).FindString(w.Body.String())
+	if row == "" {
+		t.Fatalf("no row in %s", w.Body.String())
+	}
+	if !strings.Contains(row, "unknown") && !strings.Contains(row, "agentsVersionUnknown") {
+		t.Errorf("row lacks the unknown-version text: %s", row)
+	}
+}
+
+func TestServicesOverview_AgentListRefusedForDomainAdmin(t *testing.T) {
+	h := NewAdminHandler(nil, nil, nil, nil, discardLogger())
+	h.SetServiceOverview(serverConfig(), fakePending{haveFile: true})
+	h.SetAgentLister(fakeAgentLister{enabled: true, agents: []ServiceAgent{{ID: "secret-agent-id"}}})
+	w := servicesRequest(h, http.MethodGet, func(r *http.Request) *http.Request { return withDomainAdmin1(r, "d1") })
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "secret-agent-id") {
+		t.Error("agent id leaked to a domain admin")
 	}
 }

@@ -22,11 +22,14 @@ const (
 )
 
 type RegisterRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	Roles         []string               `protobuf:"bytes,2,rep,name=roles,proto3" json:"roles,omitempty"`
-	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
-	Meta          map[string]string      `protobuf:"bytes,4,rep,name=meta,proto3" json:"meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	AgentId string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Roles   []string               `protobuf:"bytes,2,rep,name=roles,proto3" json:"roles,omitempty"`
+	Address string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
+	Meta    map[string]string      `protobuf:"bytes,4,rep,name=meta,proto3" json:"meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// version is the agent's release version, informational only. Older agents
+	// send none; the server bounds it before storing.
+	Version       string `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -87,6 +90,13 @@ func (x *RegisterRequest) GetMeta() map[string]string {
 		return x.Meta
 	}
 	return nil
+}
+
+func (x *RegisterRequest) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
 }
 
 type RegisterResponse struct {
@@ -513,12 +523,13 @@ var File_proto_bongo_v1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_bongo_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1aproto/bongo/v1/agent.proto\x12\bbongo.v1\x1a\x1dproto/bongo/v1/pipeline.proto\"\xce\x01\n" +
+	"\x1aproto/bongo/v1/agent.proto\x12\bbongo.v1\x1a\x1dproto/bongo/v1/pipeline.proto\"\xe8\x01\n" +
 	"\x0fRegisterRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
 	"\x05roles\x18\x02 \x03(\tR\x05roles\x12\x18\n" +
 	"\aaddress\x18\x03 \x01(\tR\aaddress\x127\n" +
-	"\x04meta\x18\x04 \x03(\v2#.bongo.v1.RegisterRequest.MetaEntryR\x04meta\x1a7\n" +
+	"\x04meta\x18\x04 \x03(\v2#.bongo.v1.RegisterRequest.MetaEntryR\x04meta\x12\x18\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\x1a7\n" +
 	"\tMetaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"H\n" +

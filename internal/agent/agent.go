@@ -66,6 +66,7 @@ import (
 	"github.com/bongo-project/bongo/internal/srs"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/unsubscribe"
+	"github.com/bongo-project/bongo/internal/version"
 	"github.com/bongo-project/bongo/internal/web/handlers"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -284,6 +285,11 @@ type Agent struct {
 	// and antivirus agent roles. Each server receives ProcessMessage RPCs from the
 	// bongo server and delegates to a pipeline.Processor.
 	agentProcessors []*agentgrpc.AgentProcessorServer
+
+	// agentRegistration is the registration-only listener of a server-role
+	// node with agent_server.enabled. Read through RegisteredAgents at request
+	// time, never captured at router build.
+	agentRegistration atomic.Pointer[agentgrpc.AgentServer]
 
 	httpServer            *http.Server
 	ready                 atomic.Bool
@@ -1546,6 +1552,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.Config.SMTP.Limits.OutboundRecipientsPerHour, a.Config.SMTP.Limits.MaxRecipients)
 		adminH.SetACMEStatus(a.acmeStatusReader())
 		adminH.SetServiceOverview(a.Config, a)
+		adminH.SetAgentLister(a)
 
 		r.Get("/admin", adminH.Dashboard)
 		r.Get("/admin/users", adminH.ListUsers)
@@ -2637,6 +2644,15 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 		}()
 		a.logger.Info("pop3: started", "plain", pop3PlainAddr, "tls", pop3TlsAddr)
+	}
+
+	// Agent registration (server role only, off by default). Registration
+	// only: no deposit, blob or processing RPC is reachable. A failure fails
+	// startup because the operator asked for the service.
+	if a.Config.Server.Role == "server" && a.Config.AgentRegistrationEnabled() {
+		if err := a.startAgentRegistration(); err != nil {
+			return err
+		}
 	}
 
 	// Dev mode: auto-create test user.
@@ -5018,6 +5034,42 @@ func (a *Agent) startProcessorAgent(ctx context.Context, role string) error {
 	return nil
 }
 
+// startAgentRegistration starts the registration-only agent listener on the
+// cluster bind host with the agent_server.tls material.
+func (a *Agent) startAgentRegistration() error {
+	host, err := a.Config.ClusterBindHost()
+	if err != nil {
+		return fmt.Errorf("agent registration: %w", err)
+	}
+	srv := agentgrpc.NewRegistrationServer(a.logger, agentgrpc.AgentServerConfig{
+		Port:         a.Config.AgentRegistrationPort(),
+		BindHost:     host,
+		AgentTTL:     agentgrpc.DefaultAgentTTL,
+		ReapInterval: agentgrpc.DefaultReapInterval,
+		TLS:          a.agentTLSFiles(),
+	})
+	if err := srv.Start(); err != nil {
+		return fmt.Errorf("agent registration: %w", err)
+	}
+	a.agentRegistration.Store(srv)
+	return nil
+}
+
+// RegisteredAgents reports whether this node accepts agent registrations and
+// the agents registered with it. The list is in memory and per node.
+func (a *Agent) RegisteredAgents() (bool, []handlers.ServiceAgent) {
+	srv := a.agentRegistration.Load()
+	if srv == nil {
+		return false, nil
+	}
+	snaps := srv.Registry().List()
+	out := make([]handlers.ServiceAgent, 0, len(snaps))
+	for _, s := range snaps {
+		out = append(out, handlers.ServiceAgent{ID: s.ID, Roles: s.Roles, Version: s.Version, LastSeen: s.LastSeen})
+	}
+	return true, out
+}
+
 // agentTLSFiles returns the agent_server.tls material used by every agent
 // gRPC listener and client on this node.
 func (a *Agent) agentTLSFiles() agentgrpc.TLSFiles {
@@ -5037,6 +5089,7 @@ func (a *Agent) newAgentClient(agentID string, roles []string, listenAddr string
 	cfg.AgentID = agentID
 	cfg.Roles = roles
 	cfg.ListenAddr = listenAddr
+	cfg.Version = version.Version
 	cfg.TLS = a.agentTLSFiles()
 	client, err := agentgrpc.NewAgentClient(cfg, a.logger)
 	if err != nil {
@@ -5353,6 +5406,12 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 		} else {
 			a.logger.Info("pop3 server closed")
 		}
+	}
+
+	// 3.2. Agent registration listener.
+	if srv := a.agentRegistration.Swap(nil); srv != nil {
+		srv.Stop()
+		a.logger.Info("agent registration listener closed")
 	}
 
 	// 3.5. Stop the pipeline runner and store-touching background workers, and

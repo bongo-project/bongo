@@ -150,10 +150,34 @@ func (s *ServerConfig) ParseTrustedProxies() (*netx.TrustedProxies, error) {
 	return tp, nil
 }
 
-// AgentConfig holds connection settings for an agent-role node to reach its server.
+// DefaultAgentRegistrationPort is the port a server-role node accepts agent
+// registrations on when agent_server.port is unset. It mirrors
+// agentgrpc.DefaultGRPCPort, which config cannot import.
+const DefaultAgentRegistrationPort = 8400
+
+// AgentConfig holds the agent_server block. On an agent-role node it says how
+// to reach the server (address, tls). On a server-role node, enabled and port
+// switch on the registration-only listener, which uses the same tls files.
 type AgentConfig struct {
 	ServerAddress string    `hcl:"address,optional" mapstructure:"address"`
+	Enabled       bool      `hcl:"enabled,optional" mapstructure:"enabled"`
+	Port          int       `hcl:"port,optional" mapstructure:"port"`
 	TLS           TLSConfig `hcl:"tls,block" mapstructure:"tls"`
+}
+
+// AgentRegistrationEnabled reports whether a server-role node accepts agent
+// registrations. It is false when the agent_server block is absent.
+func (c *Config) AgentRegistrationEnabled() bool {
+	return c.AgentServer != nil && c.AgentServer.Enabled
+}
+
+// AgentRegistrationPort returns the registration listener port, applying the
+// default for an unset (zero) value.
+func (c *Config) AgentRegistrationPort() int {
+	if c.AgentServer == nil || c.AgentServer.Port == 0 {
+		return DefaultAgentRegistrationPort
+	}
+	return c.AgentServer.Port
 }
 
 type ClusterConfig struct {
@@ -1168,6 +1192,9 @@ func (c *Config) Validate() error {
 					name, strings.Join(ValidAgentNames(), ", "))
 			}
 		}
+		if !validAgentServerName(c.Server.Name) {
+			return fmt.Errorf("server.name: must be 1 to %d characters of letters, digits, '.', '_' or '-' when role is \"agent\" (it names the agent when it registers)", maxAgentServerNameLen)
+		}
 		if c.AgentServer == nil || c.AgentServer.ServerAddress == "" {
 			return fmt.Errorf("agent_server.address: required when role is \"agent\"")
 		}
@@ -1180,6 +1207,10 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("%s: required when role is \"agent\" (agent gRPC uses mutual TLS)", k.key)
 			}
 		}
+	}
+
+	if err := c.validateAgentRegistration(); err != nil {
+		return err
 	}
 
 	// Multi-node cluster transport gate. A server that joins peers carries the
@@ -2073,6 +2104,56 @@ func validatePostmasterAccount(v string) error {
 	}
 	if _, domain, _ := strings.Cut(v, "@"); domain == "" {
 		return bad("empty domain")
+	}
+	return nil
+}
+
+// maxAgentServerNameLen keeps the agent ids built from server.name (the name,
+// or the name plus "-" and the longest processor role) within the 128
+// characters the registration service accepts.
+const maxAgentServerNameLen = 128 - len("-antivirus")
+
+// validAgentServerName reports whether name can be sent as an agent id.
+func validAgentServerName(name string) bool {
+	if name == "" || len(name) > maxAgentServerNameLen {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateAgentRegistration checks agent_server.enabled and agent_server.port.
+// The registration listener exists on the server role only and, like every
+// agent gRPC listener, needs mutual TLS and a specific bind host.
+func (c *Config) validateAgentRegistration() error {
+	if c.AgentServer == nil {
+		return nil
+	}
+	if c.AgentServer.Port < 0 || c.AgentServer.Port > 65535 {
+		return fmt.Errorf("agent_server.port: must be between 1 and 65535, got %d", c.AgentServer.Port)
+	}
+	if !c.AgentServer.Enabled {
+		return nil
+	}
+	if c.Server.Role != "server" {
+		return fmt.Errorf("agent_server.enabled: only valid when role is \"server\" (role is %q)", c.Server.Role)
+	}
+	for _, k := range []struct{ key, val string }{
+		{"agent_server.tls.cert_file", c.AgentServer.TLS.CertFile},
+		{"agent_server.tls.key_file", c.AgentServer.TLS.KeyFile},
+		{"agent_server.tls.ca_file", c.AgentServer.TLS.CAFile},
+	} {
+		if k.val == "" {
+			return fmt.Errorf("%s: required when agent_server.enabled is set (agent gRPC uses mutual TLS)", k.key)
+		}
+	}
+	if _, err := c.ClusterBindHost(); err != nil {
+		return fmt.Errorf("agent_server.enabled: %w", err)
 	}
 	return nil
 }

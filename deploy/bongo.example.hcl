@@ -876,8 +876,25 @@ telemetry {
 
 
 # -----------------------------------------------------------------------------
-# agent_server — ONLY for role = "agent": how this agent reaches its server.
+# agent_server — role "agent": how this agent reaches its server. Role "server":
+# enabled and port accept agent registrations (registration only).
 # -----------------------------------------------------------------------------
+#
+# On a server node, enabled = true starts a registration-only gRPC listener
+# (off by default) on the cluster bind host and port (default 8400), secured
+# with the same tls files. Agents can register and heartbeat and are listed on
+# /admin/services; no mail is deposited, fetched or processed over it. The list
+# is per node and in memory. Both keys need a restart. An older node rejects
+# them, so upgrade every node first.
+# agent_server {            # role "server"
+#   enabled = true
+#   port    = 8400
+#   tls {
+#     cert_file = "/etc/bongo/certs/node.crt"
+#     key_file  = "/etc/bongo/certs/node.key"
+#     ca_file   = "/etc/bongo/certs/ca.pem"
+#   }
+# }
 #
 # The tls files are REQUIRED for role = "agent" (config validation and listener
 # start-up both refuse to proceed without all three). They secure the agent

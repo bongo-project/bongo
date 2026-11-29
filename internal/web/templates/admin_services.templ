@@ -1,6 +1,13 @@
 package templates
 
-import "strconv"
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bongo-project/bongo/internal/i18n"
+)
 
 // ServiceRow is one listener on the service overview.
 type ServiceRow struct {
@@ -19,6 +26,15 @@ type ServiceRow struct {
 	Restart string
 }
 
+// ServiceAgentRow is one agent registered with this node. Version is empty for
+// an agent that reports none.
+type ServiceAgentRow struct {
+	ID       string
+	Roles    []string
+	Version  string
+	LastSeen time.Time
+}
+
 // ServicesView is the data of the read-only service overview.
 type ServicesView struct {
 	Rows []ServiceRow
@@ -29,6 +45,18 @@ type ServicesView struct {
 	Unreadable bool
 	// PendingKeys are the restart-class keys that differ on disk, names only.
 	PendingKeys []string
+	// AgentsEnabled is true when this node accepts agent registrations.
+	AgentsEnabled bool
+	// Agents are the agents registered with this node, sorted by id.
+	Agents []ServiceAgentRow
+}
+
+func servicesAgentRoles(roles []string) string { return strings.Join(roles, ", ") }
+
+// servicesAgentSeen formats a last-seen time in UTC with the locale's date.
+func servicesAgentSeen(ctx context.Context, ts time.Time) string {
+	ts = ts.UTC()
+	return i18n.FormatDate(localeFromCtx(ctx), ts, true) + " " + ts.Format("15:04:05")
 }
 
 func servicesRestartClass(s string) string {
@@ -116,7 +144,45 @@ templ AdminServicesOverview(view ServicesView, email string) {
 				</ul>
 			}
 			<h2 class="section-title">{ t(ctx, "admin.services.agentsHeading") }</h2>
-			<p class="u-text-muted" data-services-agents="true">{ t(ctx, "admin.services.agentsNoRegistry") }</p>
+			if !view.AgentsEnabled {
+				<p class="u-text-muted" data-services-agents="disabled">{ t(ctx, "admin.services.agentsDisabled") }</p>
+			} else {
+				<p class="u-text-muted" data-services-agents="per-node">{ t(ctx, "admin.services.agentsPerNode") }</p>
+				if len(view.Agents) == 0 {
+					<p class="u-text-muted" data-services-agents="none">{ t(ctx, "admin.services.agentsNone") }</p>
+				} else {
+					<div class="card">
+						<div class="card-body flush">
+							<table class="admin-table data-table" data-services-agents="list" aria-label={ t(ctx, "admin.services.agentsHeading") }>
+								<thead>
+									<tr>
+										<th scope="col">{ t(ctx, "admin.services.agentsColID") }</th>
+										<th scope="col">{ t(ctx, "admin.services.agentsColRoles") }</th>
+										<th scope="col">{ t(ctx, "admin.services.agentsColVersion") }</th>
+										<th scope="col">{ t(ctx, "admin.services.agentsColLastSeen") }</th>
+									</tr>
+								</thead>
+								<tbody>
+									for _, ag := range view.Agents {
+										<tr data-agent={ ag.ID }>
+											<th scope="row">{ ag.ID }</th>
+											<td>{ servicesAgentRoles(ag.Roles) }</td>
+											<td>
+												if ag.Version == "" {
+													{ t(ctx, "admin.services.agentsVersionUnknown") }
+												} else {
+													{ ag.Version }
+												}
+											</td>
+											<td>{ servicesAgentSeen(ctx, ag.LastSeen) }</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				}
+			}
 		</div>
 	}
 }

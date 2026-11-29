@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/bongo-project/bongo/internal/config"
 )
@@ -60,5 +61,13 @@ func TestSMTPBackendWithoutGreylistHasNone(t *testing.T) {
 	}
 	if backend.Greylister() != nil {
 		t.Fatal("greylisting is off by default")
+	}
+}
+
+// Expired greylist entries must be swept hourly; a longer interval lets the
+// table hold dead triplets, a shorter one wastes work.
+func TestGreylistSweepIntervalIsOneHour(t *testing.T) {
+	if greylistSweepInterval != time.Hour {
+		t.Fatalf("greylistSweepInterval = %v, want 1h", greylistSweepInterval)
 	}
 }

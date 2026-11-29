@@ -5,10 +5,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -17,9 +21,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/config"
 	"github.com/bongo-project/bongo/internal/pipeline"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -37,7 +43,33 @@ const (
 
 	// blobChunkSize is the size of chunks streamed in FetchBlob.
 	blobChunkSize = 64 * 1024 // 64 KiB
+
+	// MaxRegisteredAgents caps the registry; a new agent id beyond it is
+	// refused, while an id already registered may always re-register.
+	MaxRegisteredAgents = 256
+
+	// Bounds on every field of a Register request.
+	maxAgentIDLen     = 128
+	maxAgentRoles     = 8
+	maxAgentAddrLen   = 255
+	maxAgentMetaCount = 16
+	maxAgentMetaKey   = 64
+	maxAgentMetaValue = 256
+	maxAgentVersion   = 64
+
+	// registrationMaxRecvMsg bounds a request on the registration-only
+	// listener; a Register request is far smaller.
+	registrationMaxRecvMsg = 64 << 10
+	// registrationMaxStreams bounds concurrent streams per connection.
+	registrationMaxStreams = 16
+	// stopGrace is how long Stop waits for in-flight RPCs before closing
+	// connections.
+	stopGrace = 5 * time.Second
 )
+
+// ErrRegistryFull is returned by AgentRegistry.Register when a new agent id
+// would exceed MaxRegisteredAgents.
+var ErrRegistryFull = errors.New("agent registry is full")
 
 // RegisteredAgent holds metadata for an agent registered with the server.
 type RegisteredAgent struct {
@@ -45,6 +77,16 @@ type RegisteredAgent struct {
 	Roles    []string
 	Address  string
 	Meta     map[string]string
+	Version  string
+	LastSeen time.Time
+}
+
+// AgentSnapshot is the part of a registered agent that is safe to show an
+// administrator: no address and no meta.
+type AgentSnapshot struct {
+	ID       string
+	Roles    []string
+	Version  string
 	LastSeen time.Time
 }
 
@@ -63,22 +105,55 @@ func NewAgentRegistry() *AgentRegistry {
 	}
 }
 
-// Register adds or updates an agent in the registry.
-func (r *AgentRegistry) Register(agent *RegisteredAgent) {
+// Register adds or updates an agent in the registry. It stores a copy, so the
+// caller's slices and maps are never shared. A new id is refused with
+// ErrRegistryFull at MaxRegisteredAgents; re-registering an id is always
+// allowed.
+func (r *AgentRegistry) Register(agent *RegisteredAgent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	old, existed := r.agents[agent.ID]
+	if !existed && len(r.agents) >= MaxRegisteredAgents {
+		return ErrRegistryFull
+	}
 	// Remove old role mappings if agent already existed.
-	if old, ok := r.agents[agent.ID]; ok {
+	if existed {
 		r.removeRoleMappingsLocked(old)
 	}
 
-	agent.LastSeen = time.Now()
-	r.agents[agent.ID] = agent
-
-	for _, role := range agent.Roles {
-		r.byRole[role] = append(r.byRole[role], agent.ID)
+	cp := *agent
+	cp.Roles = slices.Clone(agent.Roles)
+	cp.Meta = make(map[string]string, len(agent.Meta))
+	for k, v := range agent.Meta {
+		cp.Meta[k] = v
 	}
+	cp.LastSeen = time.Now()
+	r.agents[cp.ID] = &cp
+
+	for _, role := range cp.Roles {
+		r.byRole[role] = append(r.byRole[role], cp.ID)
+	}
+	return nil
+}
+
+// List returns a copy of every registered agent without its address or meta,
+// sorted by id.
+func (r *AgentRegistry) List() []AgentSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]AgentSnapshot, 0, len(r.agents))
+	for _, a := range r.agents {
+		out = append(out, AgentSnapshot{
+			ID:       a.ID,
+			Roles:    slices.Clone(a.Roles),
+			Version:  a.Version,
+			LastSeen: a.LastSeen,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // Heartbeat refreshes the LastSeen timestamp for an agent.
@@ -170,6 +245,9 @@ type AgentServerConfig struct {
 	AgentTTL     time.Duration
 	ReapInterval time.Duration
 	TLS          TLSFiles // mutual TLS material; Start fails when incomplete
+	// RegistrationOnly serves Register and Heartbeat only; every other RPC
+	// answers codes.Unimplemented. Set by NewRegistrationServer.
+	RegistrationOnly bool
 }
 
 // DefaultAgentServerConfig returns configuration with sensible defaults.
@@ -196,6 +274,45 @@ type AgentServer struct {
 
 	grpcServer *grpc.Server
 	stopReaper chan struct{}
+	stopOnce   sync.Once
+}
+
+// NewRegistrationServer creates the server-role listener that accepts agent
+// registrations and nothing else. It holds no blob store or spool, so no
+// other RPC can be reached even by mistake.
+func NewRegistrationServer(logger *slog.Logger, config AgentServerConfig) *AgentServer {
+	config.RegistrationOnly = true
+	return NewAgentServer(nil, nil, logger, config)
+}
+
+// registrationService exposes only Register and Heartbeat of an AgentServer.
+// The embedded stub answers codes.Unimplemented for everything else, notably
+// DepositMessage, which accepts caller-supplied flags and stage results.
+type registrationService struct {
+	bongov1.UnimplementedAgentServiceServer
+	s *AgentServer
+}
+
+func (r registrationService) Register(ctx context.Context, req *RegisterRequest) (*RegisterResponse, error) {
+	if msg := validateRegister(req); msg == "" {
+		for _, role := range req.Roles {
+			if depositRoles[role] {
+				// An smtp agent hands every message over with DepositMessage,
+				// which this listener does not serve. Refusing it here makes the
+				// agent fail at startup instead of deferring all its mail.
+				r.s.logger.Warn("agent: registration refused", "reason", "role needs message deposit", "role", role)
+				return nil, status.Error(codes.FailedPrecondition, "this server accepts registration only; the smtp agent role needs message deposit")
+			}
+		}
+	}
+	return r.s.Register(ctx, req)
+}
+
+// depositRoles are the agent roles that deliver through DepositMessage.
+var depositRoles = map[string]bool{"smtp": true}
+
+func (r registrationService) Heartbeat(ctx context.Context, req *HeartbeatRequest) (*HeartbeatResponse, error) {
+	return r.s.Heartbeat(ctx, req)
 }
 
 // NewAgentServer creates an AgentServer with the given dependencies.
@@ -250,8 +367,22 @@ func (s *AgentServer) Start() error {
 	s.listenAddr = lis.Addr().String()
 	s.dialTLS = dialTLS
 
-	s.grpcServer = grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
-	bongov1.RegisterAgentServiceServer(s.grpcServer, s)
+	opts := []grpc.ServerOption{grpc.Creds(credentials.NewTLS(tlsCfg))}
+	var svc bongov1.AgentServiceServer = s
+	if s.config.RegistrationOnly {
+		opts = append(opts,
+			grpc.MaxRecvMsgSize(registrationMaxRecvMsg),
+			grpc.MaxConcurrentStreams(registrationMaxStreams),
+			grpc.ConnectionTimeout(10*time.Second),
+			grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+				MinTime:             5 * time.Second,
+				PermitWithoutStream: true,
+			}),
+		)
+		svc = registrationService{s: s}
+	}
+	s.grpcServer = grpc.NewServer(opts...)
+	bongov1.RegisterAgentServiceServer(s.grpcServer, svc)
 
 	go s.reapLoop()
 
@@ -265,32 +396,103 @@ func (s *AgentServer) Start() error {
 	return nil
 }
 
-// Stop gracefully stops the gRPC server and reaper.
+// Stop stops the gRPC server and reaper. It is safe to call more than once and
+// closes remaining connections after a short grace period.
 func (s *AgentServer) Stop() {
-	close(s.stopReaper)
-	if s.grpcServer != nil {
-		s.grpcServer.GracefulStop()
-	}
+	s.stopOnce.Do(func() {
+		close(s.stopReaper)
+		if s.grpcServer == nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			s.grpcServer.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(stopGrace):
+			s.grpcServer.Stop()
+			<-done
+		}
+	})
 }
 
-// Register implements AgentServiceServer.Register.
-func (s *AgentServer) Register(_ context.Context, req *RegisterRequest) (*RegisterResponse, error) {
-	if req.AgentId == "" {
-		return nil, status.Error(codes.InvalidArgument, "agent_id is required")
+var (
+	agentIDPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	validAgentRoleSet = func() map[string]bool {
+		m := map[string]bool{}
+		for _, n := range config.ValidAgentNames() {
+			m[n] = true
+		}
+		return m
+	}()
+)
+
+// validateRegister bounds every field of a Register request. The returned
+// message is fixed text and never echoes the input.
+func validateRegister(req *RegisterRequest) string {
+	if n := len(req.AgentId); n == 0 || n > maxAgentIDLen || !agentIDPattern.MatchString(req.AgentId) {
+		return "agent_id is invalid"
 	}
-	if len(req.Roles) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "at least one role is required")
+	if n := len(req.Roles); n == 0 || n > maxAgentRoles {
+		return "roles are invalid"
+	}
+	seen := make(map[string]bool, len(req.Roles))
+	for _, role := range req.Roles {
+		if !validAgentRoleSet[role] || seen[role] {
+			return "roles are invalid"
+		}
+		seen[role] = true
+	}
+	if len(req.Address) > maxAgentAddrLen {
+		return "address is invalid"
+	}
+	if req.Address != "" {
+		if _, _, err := net.SplitHostPort(req.Address); err != nil {
+			return "address is invalid"
+		}
+	}
+	if len(req.Meta) > maxAgentMetaCount {
+		return "meta is invalid"
+	}
+	for k, v := range req.Meta {
+		if len(k) > maxAgentMetaKey || len(v) > maxAgentMetaValue {
+			return "meta is invalid"
+		}
+	}
+	if len(req.Version) > maxAgentVersion {
+		return "version is invalid"
+	}
+	for i := 0; i < len(req.Version); i++ {
+		if c := req.Version[i]; c < 0x21 || c > 0x7e {
+			return "version is invalid"
+		}
+	}
+	return ""
+}
+
+// Register implements AgentServiceServer.Register. Input is bounded before it
+// is stored; refusals use fixed messages and are logged without the values.
+func (s *AgentServer) Register(_ context.Context, req *RegisterRequest) (*RegisterResponse, error) {
+	if msg := validateRegister(req); msg != "" {
+		s.logger.Debug("agent: registration refused", "reason", msg,
+			"id_len", len(req.AgentId), "roles", len(req.Roles), "meta", len(req.Meta))
+		return nil, status.Error(codes.InvalidArgument, msg)
 	}
 
-	agent := &RegisteredAgent{
+	err := s.registry.Register(&RegisteredAgent{
 		ID:      req.AgentId,
 		Roles:   req.Roles,
 		Address: req.Address,
 		Meta:    req.Meta,
+		Version: req.Version,
+	})
+	if err != nil {
+		s.logger.Warn("agent: registration refused", "reason", "registry full", "limit", MaxRegisteredAgents)
+		return nil, status.Error(codes.ResourceExhausted, "too many agents registered")
 	}
-
-	s.registry.Register(agent)
-	s.logger.Info("agent registered", "agent_id", req.AgentId, "roles", req.Roles, "address", req.Address)
+	s.logger.Info("agent: registered", "agent_id", req.AgentId, "roles", req.Roles, "version", req.Version)
 
 	return &RegisterResponse{
 		Accepted: true,
@@ -306,7 +508,7 @@ func (s *AgentServer) Heartbeat(_ context.Context, req *HeartbeatRequest) (*Hear
 
 	ok := s.registry.Heartbeat(req.AgentId)
 	if !ok {
-		return nil, status.Errorf(codes.NotFound, "agent %s not registered", req.AgentId)
+		return nil, status.Error(codes.NotFound, "agent not registered")
 	}
 
 	return &HeartbeatResponse{Ok: true}, nil

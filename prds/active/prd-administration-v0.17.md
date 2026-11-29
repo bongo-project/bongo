@@ -249,8 +249,8 @@ greylist anyway.
       let a spam run amplify writes across the cluster) and shared between
       MX nodes over gossip, bounded in size and rate (decision 15), so a
       retry reaching another node passes.
-- [x] Entries are bounded (1 million, oldest evicted) and expired entries
-      are swept hourly.
+- [x] Entries are bounded (1 million, oldest evicted; see decision 17) and
+      expired entries are swept hourly.
 - [x] The rspamd comment is corrected; rspamd's `greylist` action stays
       mapped to pass.
 
@@ -405,13 +405,13 @@ which keys the file set.
 **Source:** audit #98. **Size:** S.
 
 **Acceptance Criteria:**
-- [ ] `/admin/services` lists each protocol listener (SMTP MX, submission,
+- [x] `/admin/services` lists each protocol listener (SMTP MX, submission,
       submissions, IMAP, IMAPS, POP3, POP3S, web, CalDAV, CardDAV) with
       enabled state, address, port, TLS mode and whether a restart is needed
       to apply a pending configuration change.
-- [ ] The page is read-only; enabling or disabling a listener stays in HCL
+- [x] The page is read-only; enabling or disabling a listener stays in HCL
       (listeners need a restart).
-- [ ] For the agent role, connected remote agents are listed with role and
+- [x] For the agent role, connected remote agents are listed with role and
       version.
 
 ### Phase D: Backup and export
@@ -948,6 +948,16 @@ by govulncheck.
    not live at the v0.17.0 release, servers record a failed check once a
    day (10 s timeout, a debug log line, no banner) and nothing else is
    affected.
+17. (verification, 2026-11-29) US-005's "oldest evicted" is met by a
+   flood-resistant variant: when the table is full, pending triplets go
+   before known networks, and the victim is the largest budget group among
+   the 16 oldest pending entries, drained first (`docs/greylisting.md`). A
+   sender flood therefore displaces its own entries rather than older
+   legitimate ones.
+18. (operator, 2026-11-29) US-011's agent listing is built for v0.17
+   (Phase 48) rather than deferred: server nodes run the agent registration
+   service when configured, and `/admin/services` lists the agents
+   registered with that node, with role and version.
 
 ### 8.2 Candidates for the next release
 

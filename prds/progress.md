@@ -2110,3 +2110,12 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 - Translation made by eight parallel agents from en with es as context, then checked by script: key set equal, placeholders identical, no string left in English, no European Portuguese terms.
 - Open: the native-speaker review (PRD criterion, decision 7). The public review issue is drafted and waits for the operator; the beta label stays until a review is done. Login pages remain lang="en" (no Accept-Language handling exists).
 - PATTERN: [i18n] Translate a whole catalogue in parallel chunks with a fixed glossary, then verify keys and placeholders by script before wiring it in.
+
+## 2026-11-29 — v0.17 verification and Phase 48
+- norman verify (adversarial, 10 agents): 12 PASS, 5 PARTIAL, 0 FAIL; cross-cutting 10 PASS. Report in verification.md.
+- Operator chose to fix every gap, including the agent registry. pt-BR review issue #268 opened.
+- 48.1 tests for the disclaimer skip metric and hourly greylist sweep; 48.2 browser test for the folder search (rod, skips without a browser); 48.3 registration-only agent listener and agent list on /admin/services.
+- Orchestrator fixes after review: smtp agents refused at registration (FailedPrecondition) instead of starting and deferring all mail; Heartbeat NotFound no longer echoes the agent id; `server.name` validated for the agent role (ids must fit 128 characters with the processor suffix).
+- Follow-ups to PRD 8.2: agent id not bound to the client certificate; no connection cap or log rate limit on the registration listener; native-speaker check of the eight new admin.services strings in de, es, fr, pt_BR.
+- PATTERN: [verify] A task marked DONE can still miss one criterion; verify reads the PRD checkboxes, not the task row.
+- PATTERN: [security] Opening a listener that serves only part of a protocol: refuse the clients that need the missing part at registration, so they fail at startup rather than silently degrading.
