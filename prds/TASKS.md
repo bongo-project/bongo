@@ -257,3 +257,12 @@ Imported 2026-11-26 from [prd-administration-v0.17.md](active/prd-administration
 | ID | Task | Source | Status | Notes |
 |----|------|--------|--------|-------|
 | 47.1 | US-018: Brazilian Portuguese | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | DONE | Ships beta; native-speaker review pending (decision 7). Size M. Needs: every other v0.17.0 row (so pt_BR covers their strings). The four hard-coded locale lists become `i18n.AvailableLocales()`; `pt_BR.json` with every key under `TestI18nCoverage`; ships marked beta with a public issue asking for a native-speaker review (decision 7) |
+
+## Phase 48: v0.17 verification gaps (see [verification.md](verification.md))
+
+| ID | Task | Source | Status | Notes |
+|----|------|--------|--------|-------|
+| 48.1 | Tests for the disclaimer skip metric and the greylisting sweep interval | [verification.md](verification.md) | TODO | Size S. US-007: a test that fails when the `bongo_disclaimer_skipped_total{reason}` increment is removed (signed, pkcs7-mime and encrypted each counted once, a plain message not counted). US-005: a test pinning the hourly sweep of expired greylisting entries |
+| 48.2 | Executable tests for the Settings → Folders search | [verification.md](verification.md) | TODO | Size S. US-023: run the real `folderTree` component in a browser (go-rod is already a dependency; `scripts/ui-test` is the harness): case-insensitive match, ancestors of a match stay visible and expand, the no-match message, and the expanded state restored after clearing. A Go test that drives it skips cleanly when no browser is available |
+| 48.3 | US-011: agent registration service and the agent list on /admin/services | [prd-administration-v0.17.md](active/prd-administration-v0.17.md) | TODO | Size M. Decision 18. Server nodes start the existing `AgentServer` (internal/agent/grpc) when configured, mTLS only, on a specific bind host; agents report their version on Register (additive proto field); `/admin/services` lists the agents registered with this node (id, roles, version, last seen) and says the list is per node. Registration only: ProcessMessage, DepositMessage and dispatch stay refused (the DepositMessage flag and stage-result gap is not fixed here). New config keys with defaults, validation and a diff class; off by default; dev unchanged. Security review |
+
