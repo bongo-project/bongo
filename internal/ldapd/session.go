@@ -493,9 +493,10 @@ func (s *session) handleSearch(m *Message) bool {
 		}
 		sent++
 	}
-	ok := s.reply(encResult(m.ID, tagSearchDone, code, ""))
+	// Log before the reply, so the line exists by the time the client sees
+	// the result.
 	s.srv.logger.Info("ldap-directory: search", "user_id", s.userID, "entries", sent, "result", code, "filter_nodes", req.Filter.nodes())
-	return ok
+	return s.reply(encResult(m.ID, tagSearchDone, code, ""))
 }
 
 func (s *session) rootDSE(m *Message, req *SearchRequest, domain string) bool {
