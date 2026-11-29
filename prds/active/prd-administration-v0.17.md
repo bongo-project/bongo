@@ -529,6 +529,46 @@ open question 4.
 - [x] Users of one domain never see another domain's entries (a test with
       two domains).
 
+### US-015b: A read-only LDAP directory for mail clients
+**Source:** decision 8 (open question 4). **Size:** L. **Needs:** US-015.
+
+**Design:** a small LDAPv3 listener that answers address-book searches from
+mail clients (Thunderbird, Outlook, Apple Mail) with the same entries as the
+CardDAV Directory book: the bound user's domain only, built from the same
+source and hiding rule. It is a new internet-facing protocol, written for
+search only: no add, modify, delete, modify-DN, compare or extended
+operations other than StartTLS.
+
+**Acceptance Criteria:**
+- [ ] `ldap_directory` config block, off by default: enabled, port (LDAPS)
+      and/or StartTLS port, certificate from the mail listener holder (or
+      ACME), size limit, connection and rate limits, idle and request
+      timeouts. Restart class; refused for roles other than server and dev;
+      dev needs zero config.
+- [ ] TLS only: LDAPS, or StartTLS that must succeed before any bind; a bind
+      or search on a plain connection is refused.
+- [ ] No anonymous bind and no unauthenticated search: users bind as
+      themselves (simple bind with the full address or `mail=address` DN)
+      through `LocalAuth.AuthenticateProtocol` (account and app passwords,
+      directory accounts as for IMAP; a new feature switch `ldap` or the
+      `dav` switch, decided in the design), with the protocol login limiter
+      and lockout.
+- [ ] Search results are scoped to the bound user's domain and come from the
+      Directory source (disabled accounts and domains hidden, kinds shown),
+      with a size limit; attributes are limited to cn, displayName, mail,
+      givenName, sn and objectClass (inetOrgPerson); filters support the
+      subset clients send (equality, substring, presence, and, or, not) with
+      a depth and length cap; any other request answers with the matching
+      LDAP error, never a crash.
+- [ ] BER parsing is bounded (message size, nesting depth, element count)
+      with linear-time tests and a fuzz or malformed-input table; per
+      connection request rate and per IP connection caps; idle and request
+      timeouts.
+- [ ] `/admin/services` lists the listener; logs carry user id and counts,
+      never passwords or search text beyond its length.
+- [ ] Mixed versions: an older node refuses the unknown config block, so the
+      block is added only after every node is upgraded (documented).
+
 ### Phase F: Certificates for users and S/MIME
 
 ### US-016: Verify S/MIME signatures in the web view
@@ -986,6 +1026,9 @@ Found while building Phases 49 to 51 (2026-11-29):
   disabled accounts (pre-existing; the Directory book leaves them out).
 - Client-certificate login: turning off one's own 2FA keeps registered
   certificates (password change and admin resets clear them).
+- `TestSamplerScrapesAtTheInterval` (scripts/loadgen) failed once in CI
+  (PR #275): 6 scrapes in 520 ms on a slow runner. It asserts on wall-clock
+  counts; widen the window or count ticks instead.
 - `TestPebbleMetricsAreOptIn` failed once in CI (PR #273): the metrics
   store's last WAL fsync was counted after the baseline. Wait for the count
   as `TestPebbleStallAndCompactionMetricsMove` does.
