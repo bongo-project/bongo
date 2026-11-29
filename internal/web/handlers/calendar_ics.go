@@ -118,3 +118,36 @@ func buildCalendarICS(events []*bongov1.Event, transform func(vevents []*ical.Co
 	cal.Children = append(zones, vevents...)
 	return cal
 }
+
+// ExportCalendarICS renders one calendar's events and tasks as an iCalendar
+// file for the whole-account export. Events go through buildCalendarICS, as
+// the single-file export does; a task contributes its stored VTODO, or one
+// synthesised from the record when it has none that decodes.
+func ExportCalendarICS(events []*bongov1.Event, tasks []*bongov1.Task) ([]byte, error) {
+	cal := buildCalendarICS(events, nil, nil)
+	for _, t := range tasks {
+		var todos []*ical.Component
+		if len(t.IcalRaw) > 0 {
+			if raw, err := ical.NewDecoder(bytes.NewReader(t.IcalRaw)).Decode(); err == nil {
+				for _, child := range raw.Children {
+					if child.Name == ical.CompToDo {
+						todos = append(todos, child)
+					}
+				}
+			}
+		}
+		if len(todos) == 0 {
+			for _, child := range icalevent.SynthesiseTodo(t).Children {
+				if child.Name == ical.CompToDo {
+					todos = append(todos, child)
+				}
+			}
+		}
+		cal.Children = append(cal.Children, todos...)
+	}
+	var buf bytes.Buffer
+	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

@@ -914,3 +914,41 @@ telemetry {
 #     ca_file   = "/etc/bongo/certs/ca.pem"
 #   }
 # }
+
+# -----------------------------------------------------------------------------
+# auth.ldap — sign in with an LDAP or Active Directory account
+# -----------------------------------------------------------------------------
+# An account created from the directory (or auto-provisioned) checks its
+# password against the directory instead of a local hash. Local accounts are
+# unaffected, and a local administrator keeps working when the directory is
+# down. See docs/ldap.md, including the filter examples for Active Directory
+# and OpenLDAP and the rules for upgrading a cluster: upgrade EVERY node
+# before adding this block, because an older node rejects it.
+#
+# The connection is ldaps://, or ldap:// with StartTLS, which must succeed
+# before any password is sent. There is no option to skip certificate
+# verification; use ca_file for a private CA. Every key needs a restart.
+# BONGO_AUTH_LDAP_BIND_PASSWORD overrides bind_password.
+#
+# auth {
+#   ldap {
+#     url           = "ldaps://ldap.example.com"
+#     ca_file       = "/etc/bongo/ldap-ca.pem"
+#     bind_dn       = "cn=bongo,ou=services,dc=example,dc=com"
+#     bind_password = "change-me"
+#     user_base     = "ou=people,dc=example,dc=com"
+#     # Entries this filter excludes cannot log in: that is how a disabled
+#     # directory account is recognised.
+#     # OpenLDAP: "(&(objectClass=inetOrgPerson)(!(pwdAccountLockedTime=*)))"
+#     # Active Directory: "(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))"
+#     user_filter   = "(objectClass=person)"
+#     mail_attribute         = "mail"
+#     display_name_attribute = "displayName"
+#     # Members of this group are Bongo administrators (direct members only).
+#     # admin_group            = "cn=mail-admins,ou=groups,dc=example,dc=com"
+#     # group_member_attribute = "member"
+#     auto_provision = false     # create the account on first login (hosted domains only)
+#     connect_timeout = "5s"
+#     request_timeout = "10s"
+#   }
+# }

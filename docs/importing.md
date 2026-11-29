@@ -126,6 +126,12 @@ Import one or more mbox files into a single folder.
 ./bin/bongo-import mbox ~/mail/*.mbox --dst-user admin@localhost --dst-pass admin
 ```
 
+Messages start at a line beginning `From `. A body line that was quoted by the
+writer as `>From ` (mboxo) or `>>From ` (mboxrd) has one `>` removed, so the
+message comes back as it was before it was written. This also reads the files
+of the whole-account export ([account-export.md](account-export.md)). Lines are
+joined with CRLF, and a line over 10 MiB is refused.
+
 ### Maildir
 
 Import from a Maildir directory. Maildir++ subfolder conventions are

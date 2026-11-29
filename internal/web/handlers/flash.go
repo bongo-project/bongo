@@ -118,6 +118,7 @@ var (
 	flashFetchCreated                = flashKey{"fetch-created"}
 	flashFetchSaved                  = flashKey{"fetch-saved"}
 	flashFetchDeleted                = flashKey{"fetch-deleted"}
+	flashExportStarted               = flashKey{"export-started"}
 	flashFetchResumed                = flashKey{"fetch-resumed"}
 	flashSendAsRequested             = flashKey{"send-as-requested"}
 	flashFwdCodeSent                 = flashKey{"forward-code-sent"}
@@ -253,6 +254,7 @@ var flashMessages = map[string]string{
 	flashFetchCreated.id:                "fetch.flashCreated",
 	flashFetchSaved.id:                  "fetch.flashSaved",
 	flashFetchDeleted.id:                "fetch.flashDeleted",
+	flashExportStarted.id:               "export.flashStarted",
 	flashFetchResumed.id:                "fetch.flashResumed",
 	flashSent.id:                        "compose.flashSent",
 	flashSentLocalQueued.id:             "compose.flashSentLocalQueued",

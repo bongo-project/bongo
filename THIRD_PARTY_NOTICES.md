@@ -26,6 +26,20 @@ Copyright (c) 2013-2021 Jack Christensen) with its dependencies
 `github.com/jackc/pgservicefile` (MIT). None of them ships an Apache-2.0 NOTICE
 file, so nothing is reproduced in part 2; each module's licence is in its source.
 
+LDAP authentication (`internal/ldapauth`) uses `github.com/go-ldap/ldap/v3`
+v3.4.13 (MIT, Copyright (c) 2011-2015 Michael Mitton, portions copyright
+(c) 2015-2024 go-ldap Authors) with its dependencies
+`github.com/go-asn1-ber/asn1-ber` v1.5.8-0.20250403174932-29230038a667 (MIT,
+Copyright (c) 2011-2015 Michael Mitton, portions copyright (c) 2015-2016
+go-asn1-ber Authors) and `github.com/Azure/go-ntlmssp` v0.1.0 (MIT, Copyright
+(c) 2016 Microsoft). None of them ships an Apache-2.0 NOTICE file, so nothing
+is reproduced in part 2; each module's licence is in its source.
+
+S/MIME signature checks in the web view (`internal/smime`) use
+`github.com/smallstep/pkcs7` v0.2.3 (MIT, Copyright (c) 2015 Andrew Smith), the
+maintained fork of `go.mozilla.org/pkcs7`. It ships no Apache-2.0 NOTICE file, so
+nothing is reproduced in part 2; its licence is in its source.
+
 ## 1. Vendored static assets (`internal/web/static/`)
 
 | Asset | File | Version | Licence | Copyright |

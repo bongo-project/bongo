@@ -251,7 +251,8 @@ func (h *MailHandler) SharedShow(w http.ResponseWriter, r *http.Request) {
 		Seen: seen, Flagged: sm.msg.Flags&store.FlagFlagged != 0,
 		AttachmentBase: f.baseURL(),
 	}
-	h.applyEnvelopeBody(&detail, sm.meta)
+	env, raw := h.applyEnvelopeBody(&detail, sm.meta)
+	h.applySMIME(r.Context(), &detail, env, raw, sm.meta, userID, sm.msg.MailGuid)
 	detail.Attachments = slices.DeleteFunc(detail.Attachments, func(a templates.Attachment) bool { return a.URL == "" })
 	// A hash would let the templates build /mail/blob links, which authorise
 	// against the session user's own mail and are never valid here.

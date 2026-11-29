@@ -44,6 +44,7 @@ func (h *SecurityHandler) appPasswordView(r *http.Request, userID, plaintext, er
 	if h.profiles != nil {
 		if profile, err := h.loadProfile(userID); err == nil {
 			view.TotpEnabled = profile.TotpEnabled
+			view.DirectoryManaged = profile.AuthSource == auth.AuthSourceLDAP
 			// A flag without 2FA is not enforced, so it is not shown as on.
 			view.RequireAppPasswords = profile.TotpEnabled && profile.RequireAppPasswords
 		}

@@ -34,7 +34,9 @@ type Config struct {
 	Calendar *CalendarConfig `hcl:"calendar,block" mapstructure:"calendar"`
 	// Fetch is a pointer block for the same reason. A nil block means the
 	// remote-account fetcher is off.
-	Fetch       *FetchConfig    `hcl:"fetch,block" mapstructure:"fetch"`
+	Fetch *FetchConfig `hcl:"fetch,block" mapstructure:"fetch"`
+	// Auth is a pointer block: nil means every account is local.
+	Auth        *AuthConfig     `hcl:"auth,block" mapstructure:"auth"`
 	Antispam    AntispamConfig  `hcl:"antispam,block" mapstructure:"antispam"`
 	Antivirus   AntivirusConfig `hcl:"antivirus,block" mapstructure:"antivirus"`
 	Pipeline    PipelineConfig  `hcl:"pipeline,block" mapstructure:"pipeline"`
@@ -1159,6 +1161,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateAuth(); err != nil {
+		return err
+	}
 	if err := c.validateFetch(); err != nil {
 		return err
 	}
@@ -1939,6 +1944,11 @@ func ApplyOverrides(v *viper.Viper, cfg *Config) {
 			cfg.Fetch = &FetchConfig{}
 		}
 		cfg.Fetch.CredentialsKey = s
+	}
+	// The directory bind password is injected the same way. It only has an
+	// effect when the file has an auth { ldap { } } block.
+	if s := v.GetString("auth.ldap.bind_password"); s != "" && cfg.LDAPEnabled() {
+		cfg.Auth.LDAP.BindPassword = s
 	}
 }
 

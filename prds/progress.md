@@ -2123,3 +2123,13 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 ## 2026-11-29 — norman import v0.18
 - Phases D, E and F of prd-administration-v0.17.md imported as Phases 49 to 51 (8 tasks): export (49.1), backup and search (49.2), restore (49.3), LDAP (50.1), directory address book (50.2), LDAPv3 listener from decision 8 (50.3, story to be written into the PRD first), S/MIME verification (51.1), client-certificate login (51.2).
 - Notes: the PRD names the CLI `bongo-go`; the binary is `bongo`. `auth_source` is UserProfile field 19. The backup format must stay independent of the on-disk layout that 1.0 US-S6 changes.
+
+## 2026-11-29 — 49.1, 50.1, 51.1 (v0.18 batch 1)
+- Three stories built in parallel worktrees (norman workflow), merged on feat/v018-batch1: account export, LDAP authentication, S/MIME signature badge.
+- Export and LDAP: review and security MINOR; every finding fixed (export: disk checked during the build, real grants in the exclusion test, start/delete race, shared scope predicate; LDAP: StartTLS handshake deadline, ChangePassword recheck inside the lock, default mailboxes on auto-provision, TOTP login test, user-base log, go mod tidy).
+- S/MIME: security REJECT twice, then MINOR. Fixed: RFC 2047 boundary divergence between Go and enmime; a signature part with a boundary that enmime opened as a multipart; subject emailAddress fallback outside name constraints; Thunderbird's indefinite-length BER refused (functional); validity judged at the sender's Date; quadratic parse of deeply nested input; a signer name that reads as an address.
+- Gate: TestOpenAuthorisation (export) failed once: the test's wait returned before the build left the running map; fixed in the helper. TestIMAPFullRoundTrip failed again in the full run, output captured: SEARCH found nothing because indexing is asynchronous (PRD 8.2).
+- PATTERN: [security] Two MIME parsers on one message must agree on structure: bind the verdict to the bytes the display parser used (same boundary, digest of the part, every displayed part under the signed part), not to what the verifier parsed.
+- PATTERN: [security] A "received at" field may be filled from a sender-controlled header; check its source before using it for a security decision.
+- PATTERN: [security] A strict format check added for security must be tested against what real clients send (Thunderbird signs with indefinite-length BER).
+- PATTERN: [testing] A wait helper that reads a status record must also wait for the in-memory state that gates the next call.

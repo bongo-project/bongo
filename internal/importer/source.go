@@ -342,7 +342,7 @@ func (s *MboxSource) Messages(ctx context.Context, folder string) (<-chan Messag
 					flush()
 					continue
 				}
-				lines = append(lines, line)
+				lines = append(lines, mboxUnescape(line))
 			}
 			if !cancelled {
 				flush()
@@ -364,6 +364,23 @@ func (s *MboxSource) Messages(ctx context.Context, folder string) (<-chan Messag
 }
 
 func (s *MboxSource) Close() error { return nil }
+
+// mboxUnescape undoes the mboxrd quoting of a body line: one ">" is removed
+// from a line that is any number of ">" followed by "From ". A line that
+// starts with "From " never reaches it (it starts a message), and a header
+// such as "From:" or a line like ">Fromage" is left alone. mboxo producers
+// escape a "From " line once, mboxrd producers escape it at every depth;
+// removing one ">" is right for both.
+func mboxUnescape(line string) string {
+	i := 0
+	for i < len(line) && line[i] == '>' {
+		i++
+	}
+	if i > 0 && strings.HasPrefix(line[i:], "From ") {
+		return line[1:]
+	}
+	return line
+}
 
 // MaildirSource reads messages from a Maildir directory.
 type MaildirSource struct {
