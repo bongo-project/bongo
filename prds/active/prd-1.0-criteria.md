@@ -1,6 +1,6 @@
 # PRD: Bongo 1.0, single node, feature complete
 
-Status: research. Requested by the operator on 2026-11-29. Defines what 1.0
+Status: active (Phases S and P imported 2026-12-01). Requested by the operator on 2026-11-29. Defines what 1.0
 means and which work stands between v0.17.0 and a 1.0.0 tag. Clustering is
 2.0 (section 5).
 
@@ -537,6 +537,11 @@ Not planned:
    known.
 3. (operator, 2026-11-29) Space and performance are optimised together
    (Phase P alongside Phase S); there is a lot to do there.
+4. (orchestrator at import, 2026-12-01; the operator may move stories) v0.19
+   is Phase S (US-S1 to US-S6) with US-P1, US-P4 and US-P6. US-P2, US-P3 and
+   US-P5 go to v0.20 with Phase R: P2 needs US-S2 and is the largest story,
+   and P3 and P5 set their bounds from the US-P1 baseline. US-P6 is split:
+   the logging half has no dependency, the Raft-writes half needs US-P1.
 
 ### 8.2 Candidates for later
 

@@ -296,3 +296,26 @@ Imported 2026-11-26 from [prd-administration-v0.17.md](active/prd-administration
 |----|------|--------|--------|-------|
 | 52.1 | Account export of an account with an empty calendar | [verification.md](verification.md) | DONE | `ExportCalendarICS` writes an empty VCALENDAR itself (go-ical refuses one with no components). `TestExportCalendarICSEmpty` and `TestExportAccountWithEmptyDefaultCalendars` fail before and pass after. Decisions 19 and 20 record the US-014 timing and the new expunge-by-UID command; the LDAP admin-flag write race is in PRD 8.2 |
 | 52.2 | LDAP admin-group sync as a conditional command | [verification.md](verification.md) | DONE | `/__profile_admin__/{user}` sets only `is_admin` against the profile as it stands in the log; nothing when the profile is absent or the flag already matches. Replaces the read-and-PUT from the login path, which reverted concurrent profile writes and could resurrect a deleted profile. Race tests with a forced overlap fail on the old code (overlay). CLAUDE.md guardrail for mixed versions |
+
+
+## Phase 53: Storage efficiency v0.19.0 (1.0 PRD Phase S)
+
+| ID | Task | Source | Status | Notes |
+|----|------|--------|--------|-------|
+| 53.1 | US-S1: measure where the disk goes | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size S. A `scripts/` program and `make` target, no server change: loads a fixed plan into a fresh dev node and reports per component (blobs, Pebble, per-user SQLite with and without WAL, per-user Bleve, spool, Raft log). Shapes: many small accounts, few large accounts, empty account. Disk per message, per empty account, ratio to raw mail; files and inodes per message and account (US-S6); blob per-file overhead and compression saving (US-S5); Bleve mapping comparison (current, body Store off, term vectors off). Results in new `docs/storage.md` with version, machine, filesystem. Sets the targets for S2 to S4 (open question 1) |
+| 53.2 | US-S2: the search index stores no text it does not need | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M. Needs: 53.1 |
+| 53.3 | US-S3: the fixed cost of an account is small | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M. Needs: 53.1 |
+| 53.4 | US-S5: message bodies are stored compactly | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M. Needs: 53.1, 54.1 (read-cost budget). Closes without a change if compression does not pay |
+| 53.5 | US-S6: the file layout holds at scale | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M to L. Needs: 53.1. Streaming GC and Stats, two-level blob fan-out and hashed per-user buckets with a background move, inode guard, filesystem guidance, pack-file study (study only) |
+| 53.6 | US-S4: storage stays bounded over time | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M. Needs: 53.2 |
+
+## Phase 54: Performance v0.19.0 (1.0 PRD Phase P, part)
+
+| ID | Task | Source | Status | Notes |
+|----|------|--------|--------|-------|
+| 54.1 | US-P1: a performance baseline that any change can be checked against | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size M. Needs: 53.1 (shares the harness). v0.17.0 figures as the baseline; `report-compare` flags regressions over 10% |
+| 54.2 | US-P4: startup and background work do not open every account | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size S. No dependency |
+| 54.3 | US-P6 part 1: one INFO line per accepted message | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size S. SPF result and message enqueued to DEBUG; indexer queue-full warning rate limited. No dependency |
+| 54.4 | US-P6 part 2: Raft writes and fsyncs per delivered message | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size S. Needs: 54.1 |
+
+US-P2, US-P3 and US-P5 are v0.20 (PRD decision 4).
