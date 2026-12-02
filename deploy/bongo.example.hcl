@@ -186,11 +186,19 @@ storage {
   # min_free_mb = 1024
 
   # Most per-user SQLite databases held open at once. Each open database uses
-  # about three file descriptors (db, -wal, -shm), so keep this well inside the
-  # process limit (RLIMIT_NOFILE). With more active users than this, the least
-  # recently used database is closed and reopened on next use; watch
+  # three file descriptors (db, -wal, -shm) and up to about seven when several
+  # requests use it at once, so keep this well inside the process limit
+  # (RLIMIT_NOFILE). With more active users than this, the least recently used
+  # database that is not in use is closed and reopened on next use; watch
   # bongo_user_db_evictions_total. Range 1 to 16384. Restart required.
   # max_open_user_dbs = 256
+
+  # Most per-user search indexes held open at once, with the same eviction
+  # rule. A search index holds about two descriptors of its own on top of the
+  # user databases above, so size RLIMIT_NOFILE for both caches
+  # (docs/performance.md has the figures). Watch
+  # bongo_search_index_evictions_total. Range 1 to 4096. Restart required.
+  # max_open_search_indexes = 128
 
   # Unreferenced-blob garbage collector:
   #   "off"    (default) — never runs; blobs are retained forever

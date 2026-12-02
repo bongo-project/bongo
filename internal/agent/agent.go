@@ -614,7 +614,7 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 	logger.Info("metadata manager opened", "dir", filepath.Join(dataDir, "metadata"))
 
 	// Open search manager (per-user Bleve + GAL).
-	searchMgr, err := store.NewSearchManager(dataDir)
+	searchMgr, err := store.NewSearchManager(dataDir, store.WithMaxOpenIndexes(cfg.Storage.MaxOpenSearchIndexes))
 	if err != nil {
 		closeErr := errors.Join(metaMgr.Close(), pebbleStore.Close())
 		return nil, fmt.Errorf("opening search manager: %w", errors.Join(err, closeErr))

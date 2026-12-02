@@ -188,66 +188,73 @@ func (u *UserIndex) queryGUIDs(query string, args ...any) ([]string, error) {
 
 // SetMailHeaders opens the user's database and records a mail's header columns.
 func (m *MetadataManager) SetMailHeaders(userID, guid string, v MailHeaderValues) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.SetMailHeaders(guid, v)
 }
 
 // PendingHeaders opens the user's database and lists mail awaiting header columns.
 func (m *MetadataManager) PendingHeaders(userID, afterGUID string, limit int) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.PendingHeaders(afterGUID, limit)
 }
 
 // QueryToMe opens the user's database and returns the guids of mail to the user.
 func (m *MetadataManager) QueryToMe(userID string) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryToMe()
 }
 
 // QueryByParticipants opens the user's database and returns the guids of mail
 // that has any of addrs among its participants. Only that user's database is read.
 func (m *MetadataManager) QueryByParticipants(userID string, addrs []string) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryByParticipants(addrs)
 }
 
 // QueryByListID opens the user's database and returns the guids of one list's mail.
 func (m *MetadataManager) QueryByListID(userID, listID string) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryByListID(listID)
 }
 
 // QueryBySenders opens the user's database and returns the guids of mail sent
 // from any of the given normalised addresses.
 func (m *MetadataManager) QueryBySenders(userID string, senders map[string]bool) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryBySenders(senders)
 }
 
 // ListGroups opens the user's database and returns the mailing lists in it.
 func (m *MetadataManager) ListGroups(userID string) ([]ListGroup, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.ListGroups()
 }
 

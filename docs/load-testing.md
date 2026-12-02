@@ -154,6 +154,7 @@ as `/etc/bongo/bongo.hcl` and edit the sink address. What it sets and why:
 | `imap.max_connections`, `max_connections_per_ip` | 65000 | `max_connections` counts per listener (plain and TLS apart). |
 | `pop3.max_connections`, `max_connections_per_ip` | 20000 | Same. |
 | `storage.max_open_user_dbs` | 2048 | The default of 256 causes repeated closing and opening of user databases. |
+| `storage.max_open_search_indexes` | 512 | The default of 128 closes and reopens search indexes once more accounts than that are active. Size the open-file limit for both caches (`docs/performance.md`). |
 | `storage.blob_gc` | `"on"` | Unset means off, and the collector never runs: `bongo_blobs`, `bongo_blob_bytes` and `bongo_blob_gc_*` would stay at zero for the whole test. Production runs `"on"`. |
 | `antivirus.clamav.enabled` | `true` | Scanning stays on. Needs clamd installed and running. |
 | `antispam` | no `dnsbl` block | No live blocklist lookups. The built-in scorer always runs. |
@@ -561,10 +562,11 @@ something breaks. About 4 to 8 hours. Load a larger account set (section 6),
 then run the 7.3 commands with `--imap-idle`, `--imap-active`, `--dav` and
 `--pop3` scaled to the same share of the accounts. Watch `bongo_user_dbs_open`
 and `bongo_user_db_evictions_total` against `storage.max_open_user_dbs`, and
-the memory of the server. Open search indexes have their own cap of 128 that no
-config key changes: `bongo_search_indexes_open` stops at 128 and
-`bongo_search_index_evictions_total` starts to rise once more than 128 accounts
-are active. Stop when latency or errors leave the range of the previous step.
+the memory of the server. Open search indexes have their own cap,
+`storage.max_open_search_indexes` (default 128): `bongo_search_indexes_open`
+stops at the cap and `bongo_search_index_evictions_total` starts to rise once
+more accounts than that are active. Stop when latency or errors leave the
+range of the previous step.
 
 ### 7.6 Storage scale
 

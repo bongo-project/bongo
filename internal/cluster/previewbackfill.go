@@ -55,6 +55,10 @@ func NewPreviewBackfill(ps *store.PebbleStore, blobs *store.BlobStore, metadata 
 	}
 }
 
+// SetPause sets the pause between batches. Measurement harnesses use it to
+// run a pass without the production pacing; the server never calls it.
+func (b *PreviewBackfill) SetPause(d time.Duration) { b.pause = d }
+
 // Run does one pass immediately, then repeats every b.interval
 // until ctx is cancelled. The repeat picks up rows whose blob arrived later
 // through blob sync.
@@ -106,28 +110,20 @@ func (b *PreviewBackfill) backfillUser(ctx context.Context, userID string) (int,
 		if ctx.Err() != nil {
 			return filled, false
 		}
-		guids, err := b.metadata.PendingPreviews(userID, cursor, b.batch)
-		if err != nil {
-			b.logger.Warn("preview-backfill: listing pending failed", "user", userID, "error", err)
+		next, n, state := b.runBatch(ctx, userID, cursor)
+		cursor = next
+		filled += n
+		switch state {
+		case batchCancelled:
+			return filled, false
+		case batchDone:
 			return filled, true
-		}
-		if len(guids) == 0 {
-			return filled, true
-		}
-		for _, guid := range guids {
-			if ctx.Err() != nil {
-				return filled, false
-			}
-			cursor = guid
-			if b.fill(userID, guid) {
-				filled++
-			}
-			if b.afterFill != nil {
-				b.afterFill()
-			}
 		}
 		if b.afterBatch != nil {
 			b.afterBatch()
+		}
+		if state == batchLast {
+			return filled, ctx.Err() == nil
 		}
 		select {
 		case <-ctx.Done():
@@ -137,7 +133,46 @@ func (b *PreviewBackfill) backfillUser(ctx context.Context, userID string) (int,
 	}
 }
 
-func (b *PreviewBackfill) fill(userID, guid string) bool {
+// runBatch handles one batch of the user's pending rows, holding the user's
+// database only for the batch (see HeaderBackfill.runBatch).
+func (b *PreviewBackfill) runBatch(ctx context.Context, userID, cursor string) (string, int, batchState) {
+	idx, release, err := b.metadata.Borrow(userID)
+	if err != nil {
+		b.logger.Warn("preview-backfill: opening user index failed", "user", userID, "error", err)
+		return cursor, 0, batchDone
+	}
+	defer release()
+	guids, err := idx.PendingPreviews(cursor, b.batch)
+	if err != nil {
+		b.logger.Warn("preview-backfill: listing pending failed", "user", userID, "error", err)
+		return cursor, 0, batchDone
+	}
+	if len(guids) == 0 {
+		return cursor, 0, batchDone
+	}
+	filled := 0
+	for _, guid := range guids {
+		if ctx.Err() != nil {
+			return cursor, filled, batchCancelled
+		}
+		cursor = guid
+		if b.fill(idx, userID, guid) {
+			filled++
+		}
+		if b.afterFill != nil {
+			b.afterFill()
+		}
+	}
+	if len(guids) < b.batch {
+		// A short batch is the end of the user's pending rows (the cursor only
+		// moves forward), so the next borrow, a reopen of the database just to
+		// learn it is empty, is skipped.
+		return cursor, filled, batchLast
+	}
+	return cursor, filled, batchMore
+}
+
+func (b *PreviewBackfill) fill(w previewWriter, userID, guid string) bool {
 	data, err := b.ps.Get([]byte("/user/" + userID + "/mail/" + guid))
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -145,7 +180,7 @@ func (b *PreviewBackfill) fill(userID, guid string) bool {
 			return false
 		}
 		// The message is gone; an empty preview stops the row being pending.
-		return b.set(userID, guid, "", false)
+		return b.set(w, userID, guid, "", false)
 	}
 	var meta bongov1.MailMeta
 	if err := proto.Unmarshal(data, &meta); err != nil {
@@ -157,11 +192,17 @@ func (b *PreviewBackfill) fill(userID, guid string) bool {
 		b.unreadable++
 		return false
 	}
-	return b.set(userID, guid, preview, hasAtt)
+	return b.set(w, userID, guid, preview, hasAtt)
 }
 
-func (b *PreviewBackfill) set(userID, guid, preview string, hasAtt bool) bool {
-	if err := b.metadata.SetMailPreview(userID, guid, preview, hasAtt); err != nil {
+// previewWriter is what the backfill needs from a user's database: a borrowed
+// *store.UserIndex.
+type previewWriter interface {
+	SetMailPreview(guid, preview string, hasAttachments bool) error
+}
+
+func (b *PreviewBackfill) set(w previewWriter, userID, guid, preview string, hasAtt bool) bool {
+	if err := w.SetMailPreview(guid, preview, hasAtt); err != nil {
 		b.logger.Warn("preview-backfill: storing preview failed", "user", userID, "guid", guid, "error", err)
 		return false
 	}

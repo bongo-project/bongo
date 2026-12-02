@@ -64,6 +64,10 @@ storage {
   # descriptors, so raise the server's open-file limit with it.
   max_open_user_dbs = 2048
 
+  # Open per-user search indexes held at once (default 128). Raise it with the
+  # account count the stage uses, and the open-file limit with it.
+  max_open_search_indexes = 512
+
   # Unset means "off", and then the blob garbage collector never runs: the
   # bongo_blobs, bongo_blob_bytes and bongo_blob_gc_* metrics stay at zero for
   # the whole test. Production runs "on", so the test does too. A pass runs

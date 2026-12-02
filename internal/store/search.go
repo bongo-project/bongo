@@ -53,9 +53,17 @@ type SearchManager struct {
 	usersDir string
 
 	mu      sync.Mutex
+	cond    *sync.Cond // tied to mu; signalled when a pin is released or an entry leaves
 	cache   map[string]*list.Element
 	lruList *list.List
 	maxOpen int
+
+	// openNow and openPeak count indexes actually opened and not yet closed,
+	// per manager.
+	openNow  int
+	openPeak int
+	// openedTotal counts every open since the manager was built.
+	openedTotal int
 
 	gal bleve.Index
 }
@@ -64,10 +72,32 @@ type searchEntry struct {
 	userID   string
 	index    bleve.Index
 	lastUsed time.Time
+	// refs, cold and removed work as in lruEntry: a pinned index is never
+	// evicted, and a cold one (opened by Borrow) closes on its last release.
+	refs    int
+	cold    bool
+	removed bool
+}
+
+// DefaultMaxOpenSearchIndexes is the number of per-user search indexes held
+// open when storage.max_open_search_indexes is not set.
+const DefaultMaxOpenSearchIndexes = 128
+
+// SearchManagerOption configures a SearchManager.
+type SearchManagerOption func(*SearchManager)
+
+// WithMaxOpenIndexes sets the maximum number of open per-user search indexes.
+// A value below 1 is ignored: a zero limit would evict on every open.
+func WithMaxOpenIndexes(n int) SearchManagerOption {
+	return func(sm *SearchManager) {
+		if n > 0 {
+			sm.maxOpen = n
+		}
+	}
 }
 
 // NewSearchManager creates a SearchManager at the given data directory.
-func NewSearchManager(dataDir string) (*SearchManager, error) {
+func NewSearchManager(dataDir string, opts ...SearchManagerOption) (*SearchManager, error) {
 	searchDir := filepath.Join(dataDir, "search")
 	usersDir := filepath.Join(searchDir, "users")
 	galDir := filepath.Join(searchDir, "gal")
@@ -81,22 +111,28 @@ func NewSearchManager(dataDir string) (*SearchManager, error) {
 		return nil, fmt.Errorf("opening GAL index: %w", err)
 	}
 
-	return &SearchManager{
+	sm := &SearchManager{
 		dataDir:  searchDir,
 		usersDir: usersDir,
 		cache:    make(map[string]*list.Element),
 		lruList:  list.New(),
-		maxOpen:  128,
+		maxOpen:  DefaultMaxOpenSearchIndexes,
 		gal:      gal,
-	}, nil
+	}
+	sm.cond = sync.NewCond(&sm.mu)
+	for _, opt := range opts {
+		opt(sm)
+	}
+	return sm, nil
 }
 
 // IndexMail indexes a mail message for a user.
 func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	return idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore))
 }
@@ -122,10 +158,11 @@ func newMailDocument(subject, from string, to []string, body string, receivedAt 
 
 // Search performs a full-text search in a user's index.
 func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult, error) {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	if limit <= 0 {
 		limit = 20
@@ -171,10 +208,11 @@ func (sm *SearchManager) IndexMailPreservingBody(userID, guid string, subject, f
 
 // storedBody returns the body text currently indexed for guid, or "".
 func (sm *SearchManager) storedBody(userID, guid string) string {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return ""
 	}
+	defer release()
 	req := bleve.NewSearchRequestOptions(bleve.NewDocIDQuery([]string{guid}), 1, 0, false)
 	req.Fields = []string{"body"}
 	res, err := idx.Search(req)
@@ -303,10 +341,11 @@ type ContactSearchResult struct {
 
 // IndexContact indexes a contact for a user.
 func (sm *SearchManager) IndexContact(userID, guid, displayName, email, phone, company string) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	doc := ContactDocument{
 		DisplayName: displayName,
@@ -319,19 +358,21 @@ func (sm *SearchManager) IndexContact(userID, guid, displayName, email, phone, c
 
 // DeleteContactIndex removes a contact from the user's search index.
 func (sm *SearchManager) DeleteContactIndex(userID, guid string) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.Delete("contact:" + guid)
 }
 
 // SearchContacts searches for contacts in a user's index.
 func (sm *SearchManager) SearchContacts(userID, query string, limit int) ([]ContactSearchResult, error) {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	if limit <= 0 {
 		limit = 10
@@ -385,10 +426,11 @@ type EventSearchResult struct {
 
 // IndexEvent indexes a calendar event for a user.
 func (sm *SearchManager) IndexEvent(userID, guid, title, description, location string, startTime, endTime int64) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	doc := EventDocument{
 		Title:       title,
@@ -402,29 +444,32 @@ func (sm *SearchManager) IndexEvent(userID, guid, title, description, location s
 
 // DeleteEventIndex removes an event from the user's search index.
 func (sm *SearchManager) DeleteEventIndex(userID, guid string) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.Delete("event:" + guid)
 }
 
 // DeleteMailIndex removes a mail document from a user's search index. Mail is
 // indexed under the bare guid (see IndexMail), so deletion uses the guid directly.
 func (sm *SearchManager) DeleteMailIndex(userID, guid string) error {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.Delete(guid)
 }
 
 // SearchEvents searches for events in a user's index.
 func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventSearchResult, error) {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	if limit <= 0 {
 		limit = 20
@@ -459,29 +504,28 @@ func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventS
 // SearchWithRequest performs a search using a raw Bleve SearchRequest.
 // This allows callers to build complex queries (boolean, date range, etc.).
 func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
-	idx, err := sm.openUser(userID)
+	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.Search(req)
 }
 
-// Close closes all open indexes.
+// Close closes all open indexes. It does not wait for pinned entries:
+// shutdown stops every worker before it runs, and a leaked pin must not hang it.
 func (sm *SearchManager) Close() error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
 	var errs []error
 	for sm.lruList.Len() > 0 {
-		elem := sm.lruList.Back()
-		entry := elem.Value.(*searchEntry)
-		if err := entry.index.Close(); err != nil {
+		entry := sm.lruList.Back().Value.(*searchEntry)
+		if err := sm.removeLocked(entry); err != nil {
 			errs = append(errs, fmt.Errorf("closing search index %q: %w", entry.userID, err))
 		}
-		sm.lruList.Remove(elem)
-		observability.SearchIndexesOpen.Dec()
-		delete(sm.cache, entry.userID)
 	}
+	sm.cond.Broadcast()
 
 	if err := sm.gal.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("closing GAL index: %w", err))
@@ -493,87 +537,183 @@ func (sm *SearchManager) Close() error {
 	return nil
 }
 
-func (sm *SearchManager) openUser(userID string) (bleve.Index, error) {
+// acquire returns the user's index pinned until release is called, with the
+// same rules as MetadataManager.acquire: eviction skips pinned entries, a full
+// cache of pinned entries waits for a release, and one pin is never held while
+// acquiring another from the same manager. A background acquire (Borrow) does
+// not promote a cached entry, and closes an index it opened on the last release.
+func (sm *SearchManager) acquire(userID string, background bool) (bleve.Index, func(), error) {
 	if !IsValidUserID(userID) {
-		return nil, fmt.Errorf("invalid user id")
+		return nil, nil, fmt.Errorf("invalid user id")
 	}
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	if elem, ok := sm.cache[userID]; ok {
-		entry := elem.Value.(*searchEntry)
-		entry.lastUsed = time.Now()
-		sm.lruList.MoveToFront(elem)
-		return entry.index, nil
-	}
-
-	if sm.lruList.Len() >= sm.maxOpen {
-		if err := sm.evictOldestLocked(); err != nil {
-			return nil, fmt.Errorf("evicting oldest search index: %w", err)
+	for {
+		if elem, ok := sm.cache[userID]; ok {
+			entry := elem.Value.(*searchEntry)
+			if !background {
+				entry.lastUsed = time.Now()
+				entry.cold = false
+				sm.lruList.MoveToFront(elem)
+			}
+			entry.refs++
+			return entry.index, sm.releaser(entry), nil
+		}
+		if sm.lruList.Len() < sm.maxOpen {
+			break
+		}
+		if !sm.evictOldestUnpinnedLocked() {
+			sm.cond.Wait()
 		}
 	}
 
 	idxDir := filepath.Join(sm.usersDir, userID)
 	idx, err := openOrCreateIndex(idxDir, mailIndexMapping())
 	if err != nil {
-		return nil, fmt.Errorf("opening user search index %q: %w", userID, err)
+		return nil, nil, fmt.Errorf("opening user search index %q: %w", userID, err)
+	}
+	sm.openNow++
+	sm.openedTotal++
+	if sm.openNow > sm.openPeak {
+		sm.openPeak = sm.openNow
 	}
 
-	entry := &searchEntry{
-		userID:   userID,
-		index:    idx,
-		lastUsed: time.Now(),
+	entry := &searchEntry{userID: userID, index: idx, lastUsed: time.Now(), refs: 1, cold: background}
+	if background {
+		sm.cache[userID] = sm.lruList.PushBack(entry)
+	} else {
+		sm.cache[userID] = sm.lruList.PushFront(entry)
 	}
-	elem := sm.lruList.PushFront(entry)
-	sm.cache[userID] = elem
 	observability.SearchIndexesOpen.Inc()
+	return idx, sm.releaser(entry), nil
+}
 
-	return idx, nil
+func (sm *SearchManager) releaser(entry *searchEntry) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			sm.mu.Lock()
+			defer sm.mu.Unlock()
+			entry.refs--
+			if entry.refs == 0 && entry.cold && !entry.removed {
+				_ = sm.removeLocked(entry)
+			}
+			sm.cond.Broadcast()
+		})
+	}
+}
+
+// removeLocked drops entry from the cache and closes its index.
+func (sm *SearchManager) removeLocked(entry *searchEntry) error {
+	if entry.removed {
+		return nil
+	}
+	entry.removed = true
+	if elem, ok := sm.cache[entry.userID]; ok && elem.Value.(*searchEntry) == entry {
+		sm.lruList.Remove(elem)
+		delete(sm.cache, entry.userID)
+	}
+	observability.SearchIndexesOpen.Dec()
+	sm.openNow--
+	return entry.index.Close()
+}
+
+func (sm *SearchManager) evictOldestUnpinnedLocked() bool {
+	for elem := sm.lruList.Back(); elem != nil; elem = elem.Prev() {
+		entry := elem.Value.(*searchEntry)
+		if entry.refs > 0 {
+			continue
+		}
+		observability.SearchIndexEvictions.Inc()
+		_ = sm.removeLocked(entry)
+		return true
+	}
+	return false
+}
+
+// PeakOpen returns the most per-user indexes this manager has held open at once.
+func (sm *SearchManager) PeakOpen() int {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.openPeak
+}
+
+// OpenedTotal returns how many per-user indexes this manager has opened since
+// it was built.
+func (sm *SearchManager) OpenedTotal() int {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.openedTotal
+}
+
+// OpenCount returns the number of per-user indexes currently open.
+func (sm *SearchManager) OpenCount() int {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.lruList.Len()
+}
+
+// BorrowedMailIndex is a user's search index held for background indexing.
+// It is valid until the release function returned with it is called.
+type BorrowedMailIndex struct {
+	idx bleve.Index
+}
+
+// IndexMail indexes a mail message, with the same document as
+// SearchManager.IndexMail.
+func (b *BorrowedMailIndex) IndexMail(guid, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
+	return b.idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore))
+}
+
+// BorrowMail returns the user's index for background work (a rebuild) without
+// promoting it, and closes it again on release when it had to open it. See
+// MetadataManager.Borrow for the rules the caller keeps.
+func (sm *SearchManager) BorrowMail(userID string) (*BorrowedMailIndex, func(), error) {
+	idx, release, err := sm.acquire(userID, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &BorrowedMailIndex{idx: idx}, release, nil
 }
 
 // DeleteUser closes the user's search index and removes its directory.
 //
 // Bleve holds file handles and a directory lock, so the index must leave the
 // LRU cache before the directory is removed; otherwise a later flush recreates
-// segment files under a half-deleted directory. Idempotent: a user that was
-// never opened, or whose directory is already gone, is not an error.
+// segment files under a half-deleted directory. A caller still using the index
+// is waited for, and the manager lock is held while the directory goes so
+// nobody reopens it in between. Idempotent: a user that was never opened, or
+// whose directory is already gone, is not an error.
 func (sm *SearchManager) DeleteUser(userID string) error {
 	if !IsValidUserID(userID) {
 		return fmt.Errorf("invalid user id")
 	}
 
 	sm.mu.Lock()
-	if elem, ok := sm.cache[userID]; ok {
+	defer sm.mu.Unlock()
+	for {
+		elem, ok := sm.cache[userID]
+		if !ok {
+			break
+		}
 		entry := elem.Value.(*searchEntry)
-		sm.lruList.Remove(elem)
-		observability.SearchIndexesOpen.Dec()
-		delete(sm.cache, userID)
-		if err := entry.index.Close(); err != nil {
-			sm.mu.Unlock()
+		if entry.refs > 0 {
+			sm.cond.Wait()
+			continue
+		}
+		if err := sm.removeLocked(entry); err != nil {
 			return fmt.Errorf("closing search index %q: %w", userID, err)
 		}
+		break
 	}
-	sm.mu.Unlock()
 
 	idxDir := filepath.Join(sm.usersDir, userID)
 	if err := os.RemoveAll(idxDir); err != nil {
 		return fmt.Errorf("removing search index %q: %w", idxDir, err)
 	}
 	return nil
-}
-
-func (sm *SearchManager) evictOldestLocked() error {
-	elem := sm.lruList.Back()
-	if elem == nil {
-		return nil
-	}
-	entry := elem.Value.(*searchEntry)
-	sm.lruList.Remove(elem)
-	observability.SearchIndexesOpen.Dec()
-	observability.SearchIndexEvictions.Inc()
-	delete(sm.cache, entry.userID)
-	return entry.index.Close()
 }
 
 func openOrCreateIndex(dir string, m mapping.IndexMapping) (bleve.Index, error) {

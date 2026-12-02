@@ -280,15 +280,29 @@ type StorageConfig struct {
 	// mail, uploads and DAV writes (default 1024; 0 disables the check).
 	MinFreeMB int `hcl:"min_free_mb,optional" mapstructure:"min_free_mb"`
 	// MaxOpenUserDBs caps the per-user SQLite databases held open at once
-	// (default 256). Beyond it the least recently used is closed and reopened
-	// on next use. Each open database holds about three file descriptors.
+	// (default 256). Beyond it the least recently used database that is not
+	// in use is closed and reopened on next use. Each open database holds
+	// three file descriptors (db, -wal, -shm), and up to about seven while
+	// several requests use it at once (measured; docs/performance.md).
 	MaxOpenUserDBs int `hcl:"max_open_user_dbs,optional" mapstructure:"max_open_user_dbs"`
+	// MaxOpenSearchIndexes caps the per-user search indexes held open at once
+	// (default 128). Beyond it the least recently used is closed and reopened
+	// on next use. A search index held about two descriptors in the
+	// measurement (docs/performance.md), so size RLIMIT_NOFILE for both caches.
+	MaxOpenSearchIndexes int `hcl:"max_open_search_indexes,optional" mapstructure:"max_open_search_indexes"`
 }
 
 // maxOpenUserDBsLimit bounds storage.max_open_user_dbs. Every open user
-// database holds a db, -wal and -shm file, so a larger value risks exhausting
-// RLIMIT_NOFILE before the cache ever evicts.
+// database holds a db, -wal and -shm descriptor (three, up to about seven under
+// concurrent use), so a larger value risks exhausting RLIMIT_NOFILE before the
+// cache ever evicts.
 const maxOpenUserDBsLimit = 16384
+
+// maxOpenSearchIndexesLimit bounds storage.max_open_search_indexes. A search
+// index held about two descriptors in the measurement (docs/performance.md),
+// but the scorch segment files it keeps open grow with its size, so the bound
+// is a quarter of maxOpenUserDBsLimit rather than equal to it.
+const maxOpenSearchIndexesLimit = 4096
 
 // maxMinFreeMB bounds storage.min_free_mb at 1 TiB so the MiB-to-bytes
 // conversion cannot overflow.
@@ -1253,6 +1267,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("storage.max_open_user_dbs: must be between 1 and %d, got %d", maxOpenUserDBsLimit, c.Storage.MaxOpenUserDBs)
 	}
 
+	if c.Storage.MaxOpenSearchIndexes < 1 || c.Storage.MaxOpenSearchIndexes > maxOpenSearchIndexesLimit {
+		return fmt.Errorf("storage.max_open_search_indexes: must be between 1 and %d, got %d", maxOpenSearchIndexesLimit, c.Storage.MaxOpenSearchIndexes)
+	}
+
 	if c.Server.Role == "agent" {
 		if len(c.Server.Agents) == 0 {
 			return fmt.Errorf("server.agents: role \"agent\" requires a non-empty agents list")
@@ -1813,6 +1831,7 @@ func Defaults() *Config {
 			AttachmentDedupMinSize: "32KB",
 			MinFreeMB:              1024,
 			MaxOpenUserDBs:         256,
+			MaxOpenSearchIndexes:   128,
 		},
 		SMTP: SMTPConfig{
 			Enabled:                     true,
