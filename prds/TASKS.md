@@ -319,3 +319,32 @@ Imported 2026-11-26 from [prd-administration-v0.17.md](active/prd-administration
 | 54.4 | US-P6 part 2: Raft writes and fsyncs per delivered message | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | TODO | Size S. Needs: 54.1 |
 
 US-P2, US-P3 and US-P5 are v0.20 (PRD decision 4).
+
+## Phase 55: Web search fixes v0.19.0
+
+Source: [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md). Read `docs/design/search.md` first (no phrases since 53.2: `withoutPhrases`).
+
+| ID | Task | Source | Status | Notes |
+|----|------|--------|--------|-------|
+| 55.1 | US-002: every word must match | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size S. Rewrite on the parsed query tree next to `withoutPhrases` (top-level should clauses become must), one function for `Search` and the 55.6 re-run. Fixture A/B/C/D from the PRD on `mailIndexMapping()`; `-word` still excludes; stop words do not empty the result |
+| 55.2 | US-001: an unparseable search falls back to plain words | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size S. Needs: 55.1. Fallback around `withoutPhrases`; `SearchHandler.Search` stops dropping the error (`search.error`, WARN without query text); `q=:::` is the empty page |
+| 55.3 | US-003: results show the real folder and skip non-mail documents | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size S. `findMessageLocation` scans only DefaultMailboxes and returns INBOX/0 elsewhere; use a guid lookup (`ListGUIDMessages`), drop guids in no folder; exclude `contact:` and `event:` ids in the Bleve request. Must precede 55.5 |
+| 55.4 | US-007: IMAP SEARCH TEXT does not use query syntax | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size S. AND match queries per field instead of `NewQueryStringQuery` (`internal/imap/search.go:80`); integration test with a colon; record all-words (not substring) in `docs/design/search.md` |
+| 55.5 | US-004: select results on a page and act on them | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size M. Needs: 55.3. Rows and bulk bar as the participant view; `POST /search/bulk?q=` with `uid:mailbox` targets through `bulkAction`; CSRF router test |
+| 55.6 | US-005: select all results across pages | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size M. Needs: 55.1, 55.2, 55.5. `all=1` re-runs the query server-side (cap 200, "First 200 results" at the cap); not atomic, reports the count |
+| 55.7 | US-006: search help and hint | [prd-web-search-fixes.md](backlog/prd-web-search-fixes.md) | TODO | Size S. Needs: 55.1, 55.2. `docs/searching-mail.md` (quotes group words, not an exact phrase), `search.hint` in every locale, link from walkthrough |
+
+Not in scope (PRD section 5): `OR`, shared folders, raising the 200 cap, sorting, saved searches, `from`/`to` as text fields (open question 1).
+
+## Phase 56: Run a filter on existing mail v0.19.0
+
+Source: [prd-run-filter-on-existing-mail.md](backlog/prd-run-filter-on-existing-mail.md).
+
+| ID | Task | Source | Status | Notes |
+|----|------|--------|--------|-------|
+| 56.1 | US-002 and US-004: one bounded evaluation loop | [prd-run-filter-on-existing-mail.md](backlog/prd-run-filter-on-existing-mail.md) | TODO | Size M. Generalise `testRuleAgainstMail` to a folder and limits (5000 checked newest first, 1000 changed); raw bytes through `rules.ParseMessage`; unreadable blob counts as failed; one run per user per node (409), 10 an hour (429); five-minute write deadline; logs counts only |
+| 56.2 | US-003: action mapping for stored messages | [prd-run-filter-on-existing-mail.md](backlog/prd-run-filter-on-existing-mail.md) | TODO | Size M. Needs: 56.1. Move, copy (skip a message whose guid is already in the target; copy into the run folder refused), flag, mark read, tag (caps apply), delete to Trash (never expunge), forward never run (queue stays empty); move or delete applied last |
+| 56.3 | US-001: preview, then run a filter on a folder | [prd-run-filter-on-existing-mail.md](backlog/prd-run-filter-on-existing-mail.md) | TODO | Size M. Needs: 56.1, 56.2. Folder picker on `/settings/rules/{id}`; `POST /settings/rules/{id}/run` with `preview=1` writes nothing; DMARC fixture 16 of 63 moved; disabled rules runnable; `rulesGate` and CSRF router test |
+| 56.4 | US-005: Preview replaces Test | [prd-run-filter-on-existing-mail.md](backlog/prd-run-filter-on-existing-mail.md) | TODO | Size S. Needs: 56.3. Remove `TestRule` route and UI; rewrite its tests against Preview (not deleted); drop unused locale keys |
+
+Not in scope (PRD section 5): all filters at once, several or shared folders, run on save, undo, background jobs, permanent deletion, IMAP or Sieve.
