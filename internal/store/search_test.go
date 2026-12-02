@@ -60,6 +60,26 @@ func TestSearchIndexAndQuery(t *testing.T) {
 	}
 }
 
+func TestSearchSkipsContactAndEventDocuments(t *testing.T) {
+	sm := newTestSearchManager(t)
+	if err := sm.IndexMail("user1", "m1", "Quarterly budget", "a@example.com", nil, "", 1700000000, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.IndexContact("user1", "c1", "Budget Person", "budget@example.com", "", "Budget Ltd"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.IndexEvent("user1", "e1", "Budget review", "budget", "Room", 1700000000, 1700003600); err != nil {
+		t.Fatal(err)
+	}
+	results, err := sm.Search("user1", "budget", 10)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 1 || results[0].GUID != "m1" {
+		t.Fatalf("results = %+v, want only the mail guid m1", results)
+	}
+}
+
 func TestSearchEmptyResults(t *testing.T) {
 	sm := newTestSearchManager(t)
 
