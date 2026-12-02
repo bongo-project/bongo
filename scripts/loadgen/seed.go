@@ -38,6 +38,7 @@ type SeedOptions struct {
 	DedupShare        float64
 	DedupMin          int
 	PoolSize          int
+	BodyText          string
 	Concurrency       int
 	ControlAddr       string
 	SMTPAddr          string
@@ -60,6 +61,7 @@ func addPlanFlags(fs *flag.FlagSet, o *SeedOptions) {
 	fs.Float64Var(&o.DedupShare, "dedup-share", defaultDedupShare, "share of messages large enough for a pooled attachment that carry one (0 to 1)")
 	fs.IntVar(&o.DedupMin, "dedup-min-size", defaultDedupMin, "bytes; set to the server's storage.attachment_dedup_min_size")
 	fs.IntVar(&o.PoolSize, "attachment-pool", defaultPoolSize, "number of distinct shared attachments")
+	fs.StringVar(&o.BodyText, "body-text", bodyTextRandom, "text of message bodies: random (letters and spaces, nearly every word unique) or words (synthetic words with a Zipf spread, closer to the term statistics of real mail)")
 	fs.StringVar(&o.StateFile, "state-file", "", "resume state, mode 0600, holds the test-account passwords (default: under the user config directory)")
 }
 

@@ -89,12 +89,19 @@ func (h countingHandler) WithGroup(string) slog.Handler      { return h }
 type fsmApplier struct {
 	mu  sync.Mutex
 	fsm *cluster.FSM
+	// onApply, when set, sees each encoded command before it is applied. Only
+	// the storage measurement sets it; the hook must be safe for concurrent
+	// use, since every shard has its own applier.
+	onApply func(data []byte)
 }
 
 func (a *fsmApplier) ApplyCommand(cmd *bongov1.RaftCommand, _ time.Duration) error {
 	data, err := proto.Marshal(cmd)
 	if err != nil {
 		return fmt.Errorf("encoding command: %w", err)
+	}
+	if a.onApply != nil {
+		a.onApply(data)
 	}
 	a.mu.Lock()
 	res := a.fsm.Apply(&raft.Log{Index: 0, Data: data})
@@ -123,6 +130,51 @@ type loaderStores struct {
 	// perMessageIndex gives every shard the shared search manager, as the
 	// server has it. Only the equivalence test sets it.
 	perMessageIndex bool
+	// hooks is nil in a normal load. See loaderHooks.
+	hooks *loaderHooks
+	// flushErr is what quiesce's batcher flushes returned.
+	flushErr error
+}
+
+// loaderHooks let the storage measurement observe a load without changing it.
+// Every field is optional.
+type loaderHooks struct {
+	// onApply sees every encoded Raft command the loader applies.
+	onApply func(data []byte)
+	// onIndexMail sees the arguments of every mail document the FSM indexes,
+	// before they reach the batcher.
+	onIndexMail func(d indexedMail)
+	// onUser sees each account right after it is created, with its index in
+	// the plan, before any of its mail is applied.
+	onUser func(index int, userID string)
+	// afterIdle runs once the index workers have drained and the batchers are
+	// flushed, before any store closes: the state a running server is in.
+	afterIdle func() error
+}
+
+// indexedMail is one IndexMail call, as the FSM made it.
+type indexedMail struct {
+	UserID        string    `json:"user"`
+	GUID          string    `json:"guid"`
+	Subject       string    `json:"subject"`
+	From          string    `json:"from"`
+	To            []string  `json:"to"`
+	Body          string    `json:"body"`
+	ReceivedAt    int64     `json:"date"`
+	HasAttachment bool      `json:"has_attachment"`
+	Tags          []string  `json:"tags"`
+	SpamScore     []float64 `json:"spam_score,omitempty"`
+}
+
+// teeIndexer reports each mail document to a hook and forwards the call.
+type teeIndexer struct {
+	cluster.SearchIndexer
+	hook func(indexedMail)
+}
+
+func (t teeIndexer) IndexMail(userID, guid string, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
+	t.hook(indexedMail{userID, guid, subject, from, to, body, receivedAt, hasAttachment, tags, spamScore})
+	return t.SearchIndexer.IndexMail(userID, guid, subject, from, to, body, receivedAt, hasAttachment, tags, spamScore...)
 }
 
 // shard is one FSM with its own offline applier and background index worker.
@@ -142,15 +194,23 @@ var _ cluster.SearchIndexer = (*store.MailBatcher)(nil)
 func (ls *loaderStores) newShard() *shard {
 	f := cluster.NewFSM(ls.ps, ls.blobs, ls.meta, ls.logger)
 	var batcher *store.MailBatcher
+	var indexer cluster.SearchIndexer
 	if ls.perMessageIndex {
-		f.SetSearchManager(ls.search)
+		indexer = ls.search
 	} else {
 		// One batcher per shard: a shard loads one user at a time, so its
 		// pending batch is that user's.
 		batcher = ls.search.NewMailBatcher(0, 0)
-		f.SetSearchManager(batcher)
+		indexer = batcher
 	}
 	ap := &fsmApplier{fsm: f}
+	if ls.hooks != nil {
+		ap.onApply = ls.hooks.onApply
+		if ls.hooks.onIndexMail != nil {
+			indexer = teeIndexer{SearchIndexer: indexer, hook: ls.hooks.onIndexMail}
+		}
+	}
+	f.SetSearchManager(indexer)
 	ctx, cancel := context.WithCancel(context.Background())
 	f.StartIndexer(ctx)
 	sh := &shard{fsm: f, applier: ap, mailboxes: store.NewMailboxStore(ls.ps, ap), stopIdx: cancel, batcher: batcher}
@@ -168,6 +228,10 @@ func openLoaderStores(dir string, logger *slog.Logger) (*loaderStores, error) {
 }
 
 func openLoaderStoresIndexed(dir string, logger *slog.Logger, perMessageIndex bool) (*loaderStores, error) {
+	return openLoaderStoresHooked(dir, logger, perMessageIndex, nil)
+}
+
+func openLoaderStoresHooked(dir string, logger *slog.Logger, perMessageIndex bool, hooks *loaderHooks) (*loaderStores, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "pebble"), 0o750); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
@@ -175,7 +239,7 @@ func openLoaderStoresIndexed(dir string, logger *slog.Logger, perMessageIndex bo
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errDataDirInUse, err)
 	}
-	ls := &loaderStores{dir: dir, ps: ps, logger: logger, perMessageIndex: perMessageIndex}
+	ls := &loaderStores{dir: dir, ps: ps, logger: logger, perMessageIndex: perMessageIndex, hooks: hooks}
 	fail := func(err error) (*loaderStores, error) {
 		_ = ls.closeStores()
 		return nil, err
@@ -198,6 +262,13 @@ func openLoaderStoresIndexed(dir string, logger *slog.Logger, perMessageIndex bo
 // stores in the server's order: search, metadata, Pebble.
 func (ls *loaderStores) drain(timeout time.Duration) (time.Duration, error) {
 	start := time.Now()
+	idle := ls.quiesce(timeout)
+	return ls.closeAfter(start, idle, timeout)
+}
+
+// quiesce waits for the index workers, stops them and flushes the batchers,
+// leaving every store open. It reports whether the workers went idle in time.
+func (ls *loaderStores) quiesce(timeout time.Duration) bool {
 	idle := true
 	for _, sh := range ls.shards {
 		idle = sh.fsm.WaitIdle(timeout) && idle
@@ -214,7 +285,17 @@ func (ls *loaderStores) drain(timeout time.Duration) (time.Duration, error) {
 			flushErrs = append(flushErrs, sh.batcher.Flush())
 		}
 	}
-	closeErr := errors.Join(append(flushErrs, ls.closeStores())...)
+	ls.flushErr = errors.Join(flushErrs...)
+	return idle
+}
+
+// closeAfter runs the afterIdle hook, if any, then closes the stores.
+func (ls *loaderStores) closeAfter(start time.Time, idle bool, timeout time.Duration) (time.Duration, error) {
+	var hookErr error
+	if ls.hooks != nil && ls.hooks.afterIdle != nil {
+		hookErr = ls.hooks.afterIdle()
+	}
+	closeErr := errors.Join(ls.flushErr, hookErr, ls.closeStores())
 	if !idle {
 		return time.Since(start), errors.Join(fmt.Errorf("index worker still busy after %s", timeout), closeErr)
 	}
@@ -261,7 +342,7 @@ func bulkLoad(ctx context.Context, spec PlanSpec, o bulkOptions, statePath strin
 	var warns, slow atomic.Int64
 	samples := &warnSample{}
 	logger := slog.New(countingHandler{warns: &warns, slow: &slow, first: samples})
-	ls, err := openLoaderStoresIndexed(o.DataDir, logger, o.perMessageIndex)
+	ls, err := openLoaderStoresHooked(o.DataDir, logger, o.perMessageIndex, o.hooks)
 	if err != nil {
 		return nil, &refusal{err}
 	}
@@ -390,6 +471,9 @@ func (l *loader) loadUser(ctx context.Context, sh *shard, i int) error {
 	id, err := auth.CreateUser(sh.applier, l.ls.meta, up.Email, "", pw.Reveal(), false)
 	if err != nil {
 		return fmt.Errorf("create user: %w", err)
+	}
+	if h := l.ls.hooks; h != nil && h.onUser != nil {
+		h.onUser(i, id)
 	}
 	if err := sh.mailboxes.EnsureDefaultMailboxes(id); err != nil {
 		return fmt.Errorf("default mailboxes: %w", err)

@@ -363,6 +363,13 @@ sudo systemctl start bongo
 `bulk` requires `--state-file` (and `--bulk-data-dir`) as absolute paths and
 refuses a state file that already exists; `seed` accepts a relative one.
 
+`--body-text` (on `seed`, `bulk` and `storage`) sets the text of the bodies.
+`random` is the default and the original: letters and spaces, so nearly every
+word is unique. `words` draws synthetic words with a Zipf spread, which gives a
+search index and a compression ratio nearer to real mail; use it when disk
+size or compression is being measured. It is part of the plan, so a state file
+made with one is refused by the other.
+
 Copy `bulk.state` to the generator (mode 0600) and use it as the state file.
 On the first start the leader hosts `bongo.test` from `smtp.hostname`.
 
@@ -578,6 +585,18 @@ disk (`du` of the data directory), and the background job times
 backup time). Keep the sampler running across the idle period to see them.
 Report the largest size actually tested; a pool larger than the disk rented is
 not claimed.
+
+To see where the disk goes by component (blobs, Pebble, the per-user SQLite
+files, the Bleve indexes, the Raft log), per message and per account, run the
+`storage` command. It loads scratch directories with the bulk loader and needs
+no server. The method, the figures and the targets are in
+[`docs/storage.md`](storage.md).
+
+```sh
+./loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale full --storage-out storage-report.json \
+  --storage-summary storage-summary.txt
+```
 
 ### 7.7 Soak
 

@@ -98,6 +98,9 @@ type bulkOptions struct {
 	// perMessageIndex keeps the server's per-message Bleve writes. Tests use
 	// it to prove the batched index equals it; there is no flag.
 	perMessageIndex bool
+	// hooks observe a load without changing it; only the storage measurement
+	// sets them, and nil does nothing.
+	hooks *loaderHooks
 }
 
 func addBulkFlags(fs *flag.FlagSet, cfg *Config) {

@@ -551,3 +551,12 @@ Not planned:
 - (US-P4) Only the mail rebuild borrows; events, contacts and tasks rebuild
   through the foreground wrappers and can promote accounts through the LRU
   (startup only, within the caps).
+- (US-S1) Run the full-scale storage report (5,000 x 10, 50 x 2,000) on
+  Linux ext4 with at least 72 GiB free; the targets so far come from the
+  medium run on APFS.
+- (US-S1) The `TrailingLogs` comment in internal/config and the startup
+  warning in `applyRaftTuning` say the Raft log never truncates; hashicorp/raft
+  truncates it at the trailing count (10,240 by default). Correct both once
+  the US-S4 soak confirms.
+- (US-S1) govulncheck reports GO-2026-5543 in github.com/Azure/go-ntlmssp
+  v0.1.0 (not called); bump to v0.1.1.

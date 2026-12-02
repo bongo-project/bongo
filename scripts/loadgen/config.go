@@ -34,6 +34,8 @@ type Config struct {
 	Report reportConfig
 	// Bulk holds the bulk subcommand's options.
 	Bulk bulkOptions
+	// Storage holds the storage subcommand's options.
+	Storage storageOptions
 	// Source is the --source-addr list shared by every dialler.
 	Source sourceAddrs
 }

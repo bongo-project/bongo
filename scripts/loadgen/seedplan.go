@@ -124,6 +124,8 @@ type PlanSpec struct {
 	DedupShare float64
 	DedupMin   int
 	PoolSize   int
+	// BodyText is bodyTextRandom or bodyTextWords; empty means random.
+	BodyText string
 }
 
 func newPlanSpec(domain string, o SeedOptions) (PlanSpec, error) {
@@ -147,8 +149,13 @@ func newPlanSpec(domain string, o SeedOptions) (PlanSpec, error) {
 	if err != nil {
 		return PlanSpec{}, fmt.Errorf("--folder-mix: %w", err)
 	}
+	bodyText, err := parseBodyText(o.BodyText)
+	if err != nil {
+		return PlanSpec{}, err
+	}
 	return PlanSpec{
-		Seed: o.Seed, Users: o.Users, MPU: o.MessagesPerUser, Domain: domain,
+		BodyText: bodyText,
+		Seed:     o.Seed, Users: o.Users, MPU: o.MessagesPerUser, Domain: domain,
 		Sizes: sizes, Folders: folders, DedupShare: o.DedupShare,
 		DedupMin: o.DedupMin, PoolSize: o.PoolSize,
 	}, nil
@@ -326,7 +333,7 @@ func (p *AttachPool) build(mp MessagePlan, rcpt string) []byte {
 	fmt.Fprintf(&h, "Message-ID: %s\r\nX-Loadgen-Id: %s\r\nMIME-Version: 1.0\r\n", mp.ID, mp.ID)
 	if mp.Attach < 0 {
 		h.WriteString("Content-Type: text/plain; charset=us-ascii\r\n\r\n")
-		return []byte(h.String() + textBody(mp.BodySeed, max(mp.Size-h.Len(), 64)) + "\r\n")
+		return []byte(h.String() + s.textBody(mp.BodySeed, max(mp.Size-h.Len(), 64)) + "\r\n")
 	}
 	att := p.enc[mp.Attach]
 	boundary := fmt.Sprintf("=_lg_%x", mp.BodySeed)
@@ -340,7 +347,7 @@ func (p *AttachPool) build(mp MessagePlan, rcpt string) []byte {
 	out.Grow(h.Len() + len(textHead) + pad + len(attHead) + len(att) + len(tail))
 	out.WriteString(h.String())
 	out.WriteString(textHead)
-	out.WriteString(textBody(mp.BodySeed, pad))
+	out.WriteString(s.textBody(mp.BodySeed, pad))
 	out.WriteString(attHead)
 	out.Write(att)
 	out.WriteString(tail)

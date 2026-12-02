@@ -35,6 +35,13 @@ go-asn1-ber Authors) and `github.com/Azure/go-ntlmssp` v0.1.0 (MIT, Copyright
 (c) 2016 Microsoft). None of them ships an Apache-2.0 NOTICE file, so nothing
 is reproduced in part 2; each module's licence is in its source.
 
+The storage measurement in `scripts/loadgen` (`loadgen storage`, a test tool that ships in the
+load-test bundle and is not part of the server) uses `github.com/klauspost/compress` v1.20.2
+(BSD-3-Clause, Copyright (c) 2012 The Go Authors and (c) 2019 Klaus Post; parts under MIT and
+Apache-2.0 as stated in the module's README, none in the packages used) for its zstd estimate. It was
+already in `go.mod` as an indirect dependency at v1.19.1; the tool makes it direct, and it is raised to v1.20.2, which fixes GO-2026-6865 (a panic decoding two-block zstd frames). It ships no Apache-2.0
+NOTICE file, so nothing is reproduced in part 2; its licence is in its source.
+
 S/MIME signature checks in the web view (`internal/smime`) use
 `github.com/smallstep/pkcs7` v0.2.3 (MIT, Copyright (c) 2015 Andrew Smith), the
 maintained fork of `go.mozilla.org/pkcs7`. It ships no Apache-2.0 NOTICE file, so
