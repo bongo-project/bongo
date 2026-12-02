@@ -4,6 +4,8 @@ Guidance for AI coding assistants working in this repository. Claude Code reads
 `CLAUDE.md`, which is more detailed; this file carries the same essentials in the
 tool-neutral format other assistants look for. If the two ever disagree,
 `CLAUDE.md` is authoritative.
+Per-feature design notes, including the full Pebble key table, are in
+`docs/design/`; read a feature's note before changing its code.
 
 ## What this is
 
