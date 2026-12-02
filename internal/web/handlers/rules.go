@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,6 +34,7 @@ type RulesHandler struct {
 	blobs     *store.BlobStore
 	engine    *rules.Engine
 	forwarder *ForwardVerifier
+	ruleRun   *ruleRunGuard
 }
 
 // SetForwardVerifier injects the forwarding-target verifier. Without it a
@@ -89,6 +91,7 @@ func NewRulesHandler(rs *rules.RuleStore, mb *store.MailboxStore, pebble *store.
 		pebble:    pebble,
 		blobs:     blobs,
 		engine:    rules.NewEngine(),
+		ruleRun:   newRuleRunGuard(),
 	}
 }
 
@@ -315,7 +318,7 @@ func (h *RulesHandler) TestRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	results := h.testRuleAgainstMail(userID, rule)
+	results := h.testRuleAgainstMail(r.Context(), userID, rule)
 	templ.Handler(templates.RuleTestResults(ruleID, results.Matches, results.Total, results.Samples, ruleToInfo(rule).Actions)).ServeHTTP(w, r)
 }
 
@@ -325,52 +328,20 @@ type testResults struct {
 	Samples []templates.MailSample
 }
 
-func (h *RulesHandler) testRuleAgainstMail(userID string, rule *bongov1.FilterRule) testResults {
-	// Load recent messages from INBOX.
-	messages, _, _ := h.mailboxes.ListMessagesPaged(userID, "INBOX", 0, 100)
-
-	var results testResults
-
-	for _, msg := range messages {
-		// Load MailMeta from Pebble.
-		key := fmt.Sprintf("/user/%s/mail/%s", userID, msg.MailGuid)
-		data, err := h.pebble.Get([]byte(key))
-		if err != nil {
-			continue
-		}
-
-		var meta bongov1.MailMeta
-		if err := proto.Unmarshal(data, &meta); err != nil {
-			continue
-		}
-
-		// Evaluate the message as delivery does: parse the raw bytes with
-		// rules.ParseMessage, never the stored meta, so headers, MIME types,
-		// attachments and size cannot diverge. A message whose blob cannot be
-		// read is skipped and does not count towards the total.
-		if meta.RawMessage == nil || meta.RawMessage.Hash == "" {
-			continue
-		}
-		rawBytes, err := store.RawMessageBytes(h.blobs, &meta)
-		if err != nil {
-			continue
-		}
-
-		results.Total++
-		action := h.engine.Evaluate([]*bongov1.FilterRule{rule}, rules.ParseMessage(rawBytes))
-		if action != nil {
-			results.Matches++
-			if len(results.Samples) < 10 {
-				results.Samples = append(results.Samples, templates.MailSample{
-					Subject: meta.Subject,
-					From:    meta.From,
-					Date:    time.Unix(meta.ReceivedAt, 0).Format("2006-01-02"),
-				})
-			}
-		}
+func (h *RulesHandler) testRuleAgainstMail(ctx context.Context, userID string, rule *bongov1.FilterRule) testResults {
+	res, err := h.runRule(ctx, userID, rule, ruleRunOptions{
+		Folder: "INBOX", Preview: true, Limits: ruleRunLimits{MaxChecked: 100},
+	})
+	if err != nil {
+		return testResults{}
 	}
-
-	return results
+	out := testResults{Matches: res.Matched, Total: res.Checked - res.Failed}
+	for _, s := range res.Samples {
+		out.Samples = append(out.Samples, templates.MailSample{
+			Subject: s.Subject, From: s.From, Date: time.Unix(s.ReceivedAt, 0).Format("2006-01-02"),
+		})
+	}
+	return out
 }
 
 func (h *RulesHandler) parseRuleForm(r *http.Request) (*bongov1.FilterRule, string) {
