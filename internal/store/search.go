@@ -2,6 +2,7 @@ package store
 
 import (
 	"container/list"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/index/scorch"
 	"github.com/blevesearch/bleve/v2/mapping"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/bongo-project/bongo/internal/observability"
 )
@@ -106,7 +109,7 @@ func NewSearchManager(dataDir string, opts ...SearchManagerOption) (*SearchManag
 		return nil, fmt.Errorf("creating search dirs: %w", err)
 	}
 
-	gal, err := openOrCreateIndex(galDir, galIndexMapping())
+	gal, err := openOrCreateIndex(galDir, galIndexMapping(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("opening GAL index: %w", err)
 	}
@@ -162,11 +165,14 @@ func newMailDocument(subject, from string, to []string, body string, receivedAt 
 
 // Search performs a full-text search in a user's index.
 func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult, error) {
-	idx, release, err := sm.acquire(userID, false)
+	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 
 	if limit <= 0 {
 		limit = 20
@@ -335,11 +341,14 @@ func (sm *SearchManager) DeleteContactIndex(userID, guid string) error {
 
 // SearchContacts searches for contacts in a user's index.
 func (sm *SearchManager) SearchContacts(userID, query string, limit int) ([]ContactSearchResult, error) {
-	idx, release, err := sm.acquire(userID, false)
+	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 
 	if limit <= 0 {
 		limit = 10
@@ -435,11 +444,14 @@ func (sm *SearchManager) DeleteMailIndex(userID, guid string) error {
 
 // SearchEvents searches for events in a user's index.
 func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventSearchResult, error) {
-	idx, release, err := sm.acquire(userID, false)
+	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 
 	if limit <= 0 {
 		limit = 20
@@ -487,11 +499,14 @@ func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchReque
 		return nil, err
 	}
 	req.Query = q
-	idx, release, err := sm.acquire(userID, false)
+	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return &bleve.SearchResult{}, nil
+	}
 	return idx.Search(req)
 }
 
@@ -526,6 +541,17 @@ func (sm *SearchManager) Close() error {
 // acquiring another from the same manager. A background acquire (Borrow) does
 // not promote a cached entry, and closes an index it opened on the last release.
 func (sm *SearchManager) acquire(userID string, background bool) (bleve.Index, func(), error) {
+	return sm.acquireMode(userID, background, false)
+}
+
+// acquireRead is acquire for a read-only call. A user with no index yet (an
+// account that has no mail) gets a nil index and a no-op release, and the call
+// creates no directory: callers treat a nil index as empty.
+func (sm *SearchManager) acquireRead(userID string) (bleve.Index, func(), error) {
+	return sm.acquireMode(userID, false, true)
+}
+
+func (sm *SearchManager) acquireMode(userID string, background, readOnly bool) (bleve.Index, func(), error) {
 	if !IsValidUserID(userID) {
 		return nil, nil, fmt.Errorf("invalid user id")
 	}
@@ -544,6 +570,11 @@ func (sm *SearchManager) acquire(userID string, background bool) (bleve.Index, f
 			entry.refs++
 			return entry.index, sm.releaser(entry), nil
 		}
+		if readOnly {
+			if _, err := os.Stat(filepath.Join(sm.usersDir, userID)); errors.Is(err, os.ErrNotExist) {
+				return nil, func() {}, nil
+			}
+		}
 		if sm.lruList.Len() < sm.maxOpen {
 			break
 		}
@@ -553,7 +584,7 @@ func (sm *SearchManager) acquire(userID string, background bool) (bleve.Index, f
 	}
 
 	idxDir := filepath.Join(sm.usersDir, userID)
-	idx, err := openOrCreateIndex(idxDir, mailIndexMapping())
+	idx, err := OpenOrCreateUserIndex(idxDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening user search index %q: %w", userID, err)
 	}
@@ -699,13 +730,62 @@ func (sm *SearchManager) DeleteUser(userID string) error {
 	return nil
 }
 
-func openOrCreateIndex(dir string, m mapping.IndexMapping) (bleve.Index, error) {
-	idx, err := bleve.Open(dir)
+// IndexBoltPageSize is the page size of the root.bolt file of a Bleve index
+// created by this binary.
+const IndexBoltPageSize = 4096
+
+// init sets the page size bbolt uses for new Bleve index files. bbolt takes
+// os.Getpagesize() when it is zero, which is 16 KiB on Apple Silicon and
+// 64 KiB on some arm64 Linux kernels, and scorch passes a copy of
+// bolt.DefaultOptions to bbolt with no config key to override it: an empty
+// per-user index was 256 KiB for that one file. This mutates a process-wide
+// variable of a third-party package, the same kind of precedent as ldapauth
+// setting ber.MaxPacketLengthBytes. Bleve is the only bbolt user in the binary.
+// It runs in init, before any index is opened, and is never written again. An
+// existing file keeps the page size in its meta page.
+func init() {
+	bolt.DefaultOptions.PageSize = IndexBoltPageSize
+}
+
+// userIndexConfig is the scorch runtime configuration of a per-user mail index.
+// Thousands of small indexes share one process, so each gets one persister
+// worker. The segment merge plan stays at scorch's defaults on purpose: a
+// tighter plan (3 segments per tier) saved no reproducible disk and made the
+// term counts of a per-message and a batched load of one plan differ (counts
+// include deleted documents until they merge). It is passed to both New and
+// Open, so indexes created before it existed get it too. The measurements are
+// in docs/storage.md ("The fixed cost of an account that has mail").
+func userIndexConfig() map[string]interface{} {
+	return map[string]interface{}{
+		"scorchPersisterOptions": map[string]interface{}{
+			"NumPersisterWorkers": 1,
+		},
+	}
+}
+
+// OpenOrCreateUserIndex opens the per-user mail index in dir, creating it with
+// the mail mapping when it does not exist. It is the one place a per-user index
+// is opened, so the storage tool measures what the server builds.
+func OpenOrCreateUserIndex(dir string) (bleve.Index, error) {
+	return openOrCreateIndex(dir, mailIndexMapping(), userIndexConfig())
+}
+
+// CreateUserIndex creates a per-user index in dir under mapping m with the
+// per-user scorch settings. It exists for the storage tool's mapping comparison.
+func CreateUserIndex(dir string, m mapping.IndexMapping) (bleve.Index, error) {
+	return bleve.NewUsing(dir, m, bleve.Config.DefaultIndexType, scorch.Name, userIndexConfig())
+}
+
+// openOrCreateIndex opens the index in dir with the runtime config cfg (nil for
+// scorch's defaults), or creates it when it does not exist. An existing index
+// keeps the page size of its root.bolt, which bbolt reads from the file.
+func openOrCreateIndex(dir string, m mapping.IndexMapping, cfg map[string]interface{}) (bleve.Index, error) {
+	idx, err := bleve.OpenUsing(dir, cfg)
 	if err == nil {
 		return idx, nil
 	}
 	// Create new index.
-	idx, err = bleve.New(dir, m)
+	idx, err = bleve.NewUsing(dir, m, bleve.Config.DefaultIndexType, scorch.Name, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating bleve index at %s: %w", dir, err)
 	}

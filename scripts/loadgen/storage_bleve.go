@@ -230,7 +230,9 @@ func buildVariant(dir string, m mapping.IndexMapping, v bleveVariant, mode strin
 	root := filepath.Join(dir, mode+"-"+v.Name)
 	start := time.Now()
 	for i, u := range users {
-		idx, err := bleve.New(filepath.Join(root, fmt.Sprint(i)), m)
+		// Created with the server's per-user page size and scorch settings
+		// (store.CreateUserIndex), so the comparison is of what the server builds.
+		idx, err := store.CreateUserIndex(filepath.Join(root, fmt.Sprint(i)), m)
 		if err != nil {
 			return nil, fmt.Errorf("create index: %w", err)
 		}

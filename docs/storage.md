@@ -466,6 +466,208 @@ worker, not the load, is the slow part.
   system that compresses or inlines small files (some ZFS and Btrfs setups) they
   would be smaller.
 
+## The fixed cost of an account that has mail
+
+The fixed cost of an account (the story after the figures above) is what an
+account's SQLite file and Bleve index take before any mail is counted, and what
+its WAL does. Everything here is node-local: no Raft command, Pebble key or
+proto field changed, and an older binary opens the new files.
+
+**What changed.**
+
+- **Bleve page size.** An empty per-user index is one bbolt file, `root.bolt`.
+  bbolt sizes its pages from the operating system's page size, which is 16 KiB
+  on Apple Silicon (4 KiB on Linux amd64), and scorch gives it no key to
+  override that. The index now sets bbolt's package-level `DefaultOptions` to
+  4096-byte pages at start (`internal/store/search.go`, a process-wide setting
+  of a third-party variable, like `ldapauth` and `ber.MaxPacketLengthBytes`; Bleve is
+  the only bbolt user in the binary). That is where most of the 260 KiB went.
+  An index made before keeps the page size in its file and still opens (a test
+  rewrites one with 16 KiB pages and reopens it); only a rebuild or a new account
+  gets the small file. On Linux amd64 the file was already built from 4 KiB
+  pages, so this change is expected to save little there; **that figure is not
+  measured**, and a kernel with larger pages (some arm64 builds use 64 KiB) would
+  have given a larger file than the 260 KiB measured here.
+- **SQLite page size.** A new per-user database is created with 1024-byte pages
+  (SQLite's default is 4096). The schema is 23 tables and indexes, one page each,
+  so it was 92 KiB before any row and is 27 KiB now. `page_size` in the DSN does
+  nothing: the driver applies `_pragma` entries in lexicographic order, so
+  `journal_mode(WAL)`, which writes the header and fixes the page size, runs
+  first. `openSQLiteDB` makes a missing file with a short connection that sets
+  `page_size` and then WAL, and the tests read the size back with
+  `PRAGMA page_size`. An existing database keeps its page size. This also reaches
+  `system.db` when it is first created.
+- **The WAL.** `journal_size_limit` is 1 MiB and `wal_autocheckpoint` is 200 pages
+  (default 1000). `journal_size_limit` alone does not bound an open database: it
+  only truncates after a checkpoint has reset the log, which is why the checkpoint
+  interval is lowered as well. `UserIndex.Close` runs `PRAGMA
+  wal_checkpoint(TRUNCATE)` before closing, so eviction from the open-database
+  cache (`storage.max_open_user_dbs`), `CloseUser` and `Close` all leave no WAL; a
+  failed checkpoint is logged as `index: user database wal checkpoint on close
+  failed` with the user id and error, and the database is closed anyway. SQLite
+  itself deletes the WAL when the last connection closes, so the explicit
+  checkpoint is the guarantee (the test holds a second connection open so that
+  only the checkpoint can empty the log), not the main saving. The limit holds
+  only while no reader holds an old snapshot: a long read transaction pins the log
+  whatever the settings, and no test holds one. All of these are constants, not
+  configuration.
+- **Reads create nothing.** Reading an account that has no mail used to create
+  its SQLite file and Bleve index (a web list of the inbox or a search of a new
+  account called `acquire`, which opens or creates). The read paths
+  (`QueryByType`, `QueryByTag`, `QueryByDateRange`, `MailPreviews`,
+  `PendingPreviews`, the header-view reads `PendingHeaders`, `QueryToMe`,
+  `QueryByParticipants`, `QueryByListID`, `QueryBySenders` and `ListGroups` (so
+  the summary page and `/mail/view/*` create nothing), `Search`, `SearchContacts`, `SearchEvents`,
+  `SearchWithRequest`) now answer empty when the file or directory is not there
+  and create nothing (`acquireRead`); pinning and `Borrow` are unchanged, because
+  an absent file is decided before anything is opened or pinned. The header and
+  preview backfill passes walk every account in the users table, empty ones
+  included; they use `BorrowRead`, which answers a nil index (nothing pending)
+  for an account with no file, so a pass creates none. An earlier version of this
+  change used `Borrow` there, and every empty account then gained a 27 KiB SQLite
+  file at the first pass (at start and every 30 minutes);
+  `TestBackfillsCreateNoDatabaseForEmptyAccount` runs both passes over an empty
+  account and pins that. Writes still
+  create. A test pins that an account with no mail owns no file under
+  `metadata/users/` and `search/users/` after every read, and gets them on its
+  first message.
+- **Bleve settings.** Per-user indexes are created and opened with
+  `bleve.NewUsing` and `bleve.OpenUsing` and a config (`userIndexConfig`):
+  `NumPersisterWorkers` 1, which is also scorch's default, so thousands of indexes
+  do not each start several workers; opening existing indexes with it gives them
+  the runtime settings too. The GAL index keeps the defaults but gets the page
+  size. A test pins the literal map and the page size of a new index (read with
+  bbolt, which is true on any OS). `loadgen storage` builds its comparison indexes
+  through `store.CreateUserIndex`, so the comparison is of what the server builds.
+
+**What was measured and not kept.** The merge policy and the persister's nap time
+were tried on one account at a time, as the server writes
+(`go test` probes, `go1.27.4`, the machine below, APFS, shared with other jobs;
+10 accounts, bodies of about 2 KiB, allocated bytes after close, three repeats
+at 10 messages and two at 100):
+
+| Per account | 10 messages | 100 messages |
+|---|---|---|
+| 4 KiB pages, defaults | 484, 516 and 546 KiB, 12.0 to 16.2 files | 14.5 and 13.6 MiB, 84 to 93 files |
+| `MaxSegmentsPerTier` and `SegmentsPerMergeTask` 3 | 452, 536 and 458 KiB, 10.4 to 14.4 files | 9.1 and 12.2 MiB, 55 to 82 files |
+| both 2 | 554, 484 and 407 KiB, 8.8 to 15.4 files | 10.8 and 9.0 MiB, 75 to 96 files |
+
+A tighter plan saves between nothing and about a quarter at 100 messages, with
+the spread inside one setting as large as the difference between settings, because
+the merger runs on its own goroutine and the size depends on where it was when the
+index closed. Documents per second did not differ beyond that spread. It also made
+`TestBulkLoadBatchedIndexMatchesPerMessage` fail: that test compares term counts
+of a per-message and a batched load of one plan, and those counts include deleted
+documents until they merge, so a different merge plan moves them. The merge plan
+therefore stays at scorch's defaults, and a zero `PersisterNapTimeMSec` was larger
+(527 KiB at 10 messages, one run), so it stays at the default too. A tuned plan
+would need a deterministic measurement (waiting for the merger to go idle before
+closing) that this tool does not have; that is recorded as a candidate, not
+claimed.
+
+**Page size against a large account.** SQLite files of 5,000 messages in one
+account: 1,724 KiB with 4096-byte pages and 1,718 KiB with 1024-byte pages;
+1,000 messages 424 and 363 KiB; 10 messages 92 and 29 KiB. At 20,000 messages
+6,672 and 6,807 KiB (+2%). Insert rate of 5,000 messages in three repeats
+(messages per second): 4096 pages with the default checkpoint 6,267, 6,288 and
+6,133; 1024 pages with the default checkpoint 7,483, 7,794 and 7,672; 1024 pages
+with 200-page checkpoints 7,013, 7,114 and 4,990. The lower checkpoint interval
+costs roughly 10% of the insert rate in the repeats that agree, and the smaller
+page does not cost anything measurable. An earlier single run at 1,000 and 20,000
+messages swung from 750 to 7,700 messages per second between identical settings,
+so only the repeated figures are used.
+
+**Eviction under the manager lock.** `UserIndex.Close` runs with the manager mutex
+held, as opening does. `BenchmarkUserDatabaseEviction` (two users alternating
+with `max_open_user_dbs` 1) gave 17 to 41 ms an operation without the checkpoint
+and 43 to 104 ms with it on the machine while a storage run was loading it; the
+runs were too noisy to say more than that the eviction is fsync-bound either way.
+SQLite's own close already checkpoints and deletes the WAL, so the explicit
+`TRUNCATE` adds little to what close did before. Closing outside the lock was not
+done: it would touch the pin and refcount invariants that `Borrow` depends on, and
+the measured cost does not justify it. Re-measure on Linux.
+
+**Before and after, quick scale.** Commands, run from the tree before and after the
+change:
+
+```sh
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-out storage-quick.json --storage-summary storage-quick.txt
+```
+
+Machine: Apple M3 Max, 16 CPUs, 64 GiB, macOS (Darwin 27.2.0), APFS with 4096-byte
+blocks, go1.27.4; the machine's page size is 16 KiB (bbolt's default there). Other
+jobs ran on it. Linux ext4 figures are still to come. Sizes are allocated bytes
+and repeated exactly between the two runs of each side; rates are not.
+
+| Quick scale (100 empty, 100 x 1, 200 x 10, 5 x 200) | Before | After |
+|---|---|---|
+| One per-user Bleve index, no document | 260.0 KiB in 2 files | 68.0 KiB in 2 files |
+| One per-user Bleve index, one one-line message | 264.0 KiB in 3 files | 72.0 KiB in 3 files |
+| One per-user SQLite file at its first message | 128.0 KiB | 28.0 KiB |
+| Fixed cost of an account with mail (the two above) | 392 KiB (128 + 264) | 100 KiB (28 + 72) |
+| Account with no mail, as left (compacted) | 2.3 KiB (1.3 KiB) | 1.8 KiB (0.8 KiB), no per-user file |
+| First message (single shape), as left | 1.18 MiB, 5.1 files, 7.9 inodes | 911.5 KiB, 5.1 files, 7.9 inodes |
+| Disk to raw mail, single (100 x 1) | 11.32x | 8.57x |
+| Disk to raw mail, small (200 x 10) | 7.93x | 7.52x |
+| Disk to raw mail, large (5 x 200) | 6.29x (second run 7.82x) | 6.30x |
+| Per-user WAL, stores open, small shape | 180.6 and 181.9 MiB (200 databases) | 44.6 MiB (about 228 KiB each) |
+| Per-user WAL, stores open, large shape | 20.7 MiB (5 databases) | 1.3 MiB |
+| Per-user SQLite, clean close, small shape | 25.0 MiB | 7.0 MiB |
+
+Where the figures come from: before is
+`storage-quick.txt` of the tree at `f571545f` (two runs, 117.57 and 117.82 MiB for
+the single shape, 1.06 GiB for the small one); after is the same command on this
+change (two runs, 89.01 and 89.07 MiB, 1.01 GiB). The large shape's Bleve size as
+left varies with where the merger was when the indexes closed (the second before
+run was 601.5 MiB), so its ratio is not a result of this change; the settled
+figures in "Bleve mapping comparison" are the ones to compare for index size.
+
+Load rate (informational, see above). Messages per second while loading: small
+shape 31.5 and 40.2 before, 42.8 and 32.4 after; single shape 9.1 and 8.1 before,
+7.1 and 7.8 after. **The index worker drained the small shape more slowly in both
+runs after the change** (95.6 and 77.6 s against 45.8 and 49.2 s) and the single
+shape too (20.1 and 29.6 s against 11.8 and 16.6 s). A store-level probe of the
+same writes (30 accounts of 10 messages, one at a time, three alternating runs of
+old and new settings) gave 2.0, 3.3 and 6.5 s of SQLite and 10.8, 15.6 and 23.8 s
+of Bleve for the new settings against 2.9, 12.6 and 4.5 s and 11.7, 35.6 and
+22.5 s for the old: a spread of 10 times inside one setting on this machine while
+other jobs ran, so it neither shows nor excludes a slowdown, and **a cause for the
+slower drain was not found**. It needs a quiet machine and Linux before it is
+called noise.
+
+**Medium scale, after** (1,000 empty, 1,000 x 1, 1,000 x 10, 10 x 1,000;
+`storage-medium.txt` command above, compared with the figures in "Figures"):
+
+| Medium | Before (recorded above) | After |
+|---|---|---|
+| Account with no mail, as left (compacted) | 1.44 KiB (0.74 KiB) | 1.5 KiB (864 B) |
+| First message: SQLite | 128 KiB | 28.0 KiB |
+| First message: Bleve index (message of 79.5 KiB) | 836 KiB | 644.2 KiB |
+| First message, total | 1.02 MiB | 752.2 KiB, 5.0 files, 7.3 inodes |
+| Small shape, disk per message | 567.9 KiB (7.89x) | 539.8 KiB (7.50x) |
+| Small shape, per-user SQLite open (main + WAL) | 329 MiB for 1,000 databases (227 MiB of it WAL) | 94.6 MiB (52.5 MiB WAL) |
+| Large shape, disk per message | 477.6 KiB (6.31x) | 514.4 KiB (6.80x) |
+| Small shape, index drain | 265 s | 85.6 s |
+
+The large shape is larger by 7.7%: 1,000 messages in one account leave the index
+as-left to the merger, and two runs of the old code at quick scale differed by
+more than that (495.5 and 616.0 KiB a message). The drain figures are from
+different days and loads and are not comparable.
+
+**Against the targets.** The account with no mail is 0.86 KiB with no per-user
+file (measured in a window before any backfill pass had run; the code now creates no file in a pass either, pinned by `TestBackfillsCreateNoDatabaseForEmptyAccount`, but the report was not re-run after the fix) (target 4 KiB, pinned by `TestEmptyAccountCreatesNoPerUserFiles`). The fixed
+cost of an account that has mail is 100 KiB at quick scale (28 + 72) and 96 KiB at
+medium (28 + 68): at the target of 100 KiB with no margin, on arm64 APFS, and **not
+measured on Linux**. Smaller bbolt pages were not tried (4 KiB is the page of a
+typical filesystem block), and 28 KiB of SQLite schema is the cost of keeping all
+23 tables for every account; dropping or creating tables lazily was not done. The WAL of an
+open per-user database is bounded at about 200 KiB (200 pages of 1 KiB; 800 KiB for
+a database made before with 4 KiB pages, below the 1 MiB limit) and is gone after
+close (`TestWALEmptyAfterClose`, `TestWALBoundedWhileOpen`).
+
+Tests: `internal/store/fixedcost_test.go`.
+
 ## The search index stores no text (US-S2)
 
 The per-user Bleve index used to store and term-vector every text field, so a
