@@ -102,6 +102,8 @@ Three binaries: `bongo` (the server), `bongo-import` (mail import from mbox/mail
 
 Backup = export Pebble keys + copy referenced blobs. Restore = write blobs, replay keys, rebuild indexes.
 
+The per-user Bleve index (`internal/store/search.go`) stores no body or subject text: only the contact display name and email and the event title are stored (the fields `SearchContacts` and `SearchEvents` return), no field keeps term vectors or doc values, and display reads Pebble. A quoted phrase in web search, IMAP SEARCH TEXT, contact or event search is served as all of its words in any order (`withoutPhrases` rewrites every query string before it runs; a negated phrase therefore excludes more), and anything that sorts, facets or highlights needs the mapping changed and `store.MailIndexMappingVersion` bumped. A tag change re-indexes from the blob (`store.MailIndexContent`), since there is no stored body to carry over. The mapping version is the file `{data_dir}/search/users-mapping-version` (a file and not a Pebble key, so it never travels in a snapshot): a fresh install writes it, and `checkDerivedIndexes` resets the per-user indexes and rebuilds when it is absent or older (search is unavailable while that start-up rebuild runs, as with any rebuild; `rebuildDerivedIndexes` marks it current only at its successful end, so a crash rebuilds again). This is a per-node derived index with no Raft command, Pebble key or proto change, so mixed versions cannot diverge: a node on an older binary keeps its old index and its stored body, and a node that has not rebuilt yet simply answers from the index it has.
+
 ### Server Startup (internal/agent/agent.go)
 
 The `Agent` struct is the central orchestrator. Config is loaded and validated in
@@ -111,7 +113,7 @@ The `Agent` struct is the central orchestrator. Config is loaded and validated i
    per-user Bleve), then Raft for `server` and `dev` (dev: in-memory transport and snapshots,
    Pebble-backed log in a temp dir). The `agent` role returns before storage. Before raft
    starts, `NewRaftNode` skips raft's snapshot restore unless Pebble is behind the newest
-   snapshot, and rebuilds SQLite and Bleve from Pebble unless the last run left the
+   snapshot, and rebuilds SQLite and Bleve (mail, contacts and events) from Pebble, after resetting per-user Bleve indexes built with an older mapping, unless the last run left the
    clean-shutdown marker `{data_dir}/derived-indexes.clean` at the current applied index
    (`internal/cluster/startup.go`). The start removes the marker; `Shutdown` writes it after
    the index worker drains and the index stores close.

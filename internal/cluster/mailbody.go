@@ -2,21 +2,12 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
-	"github.com/bongo-project/bongo/internal/mimesafe"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
-
-// maxIndexedBodyBytes caps how much body text is handed to Bleve for a single
-// message.
-//
-// This is a guard against pathological input, not an indexing strategy: at 1MB
-// of extracted text a message is already far past anything a human wrote, and
-// the alternative is letting one mail dictate the size of a user's index and
-// the memory used to build it. Ordinary mail is nowhere near the cap.
-const maxIndexedBodyBytes = 1 << 20
 
 // mailContent reads and MIME-parses a stored message once and returns what the
 // derived indexes need from it: the body text for full-text indexing, and the
@@ -46,28 +37,19 @@ func mailContentAt(blobs *store.BlobStore, meta *bongov1.MailMeta, logger *slog.
 	if blobs == nil {
 		return "", "", false, false
 	}
-	if meta.GetRawMessage().GetHash() == "" {
+	c, err := store.MailIndexContent(blobs, meta)
+	switch {
+	case err == nil:
+		return c.Body, c.Preview, c.HasAttachments, true
+	case errors.Is(err, store.ErrMailNoRawMessage):
 		return "", "", false, true
-	}
-
-	raw, err := store.RawMessageBytes(blobs, meta)
-	if err != nil {
+	case errors.Is(err, store.ErrMailBlobUnreadable):
 		logger.Log(context.Background(), unreadable, "index: could not read message body for indexing",
 			"guid", meta.GetGuid(), "error", err)
 		return "", "", false, false
-	}
-
-	env, _, err := mimesafe.ReadEnvelope(raw)
-	if err != nil {
+	default:
 		logger.Warn("index: could not parse message for body indexing",
 			"guid", meta.GetGuid(), "error", err)
 		return "", "", false, true
 	}
-
-	body = env.Text
-	if len(body) > maxIndexedBodyBytes {
-		body = body[:maxIndexedBodyBytes]
-	}
-	preview, hasAttachments = store.MailPreview(env)
-	return body, preview, hasAttachments, true
 }

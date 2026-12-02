@@ -1,0 +1,70 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/bongo-project/bongo/internal/mimesafe"
+	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
+)
+
+// MaxIndexedBodyBytes caps how much body text is handed to Bleve for a single
+// message.
+//
+// This is a guard against pathological input, not an indexing strategy: at 1MB
+// of extracted text a message is already far past anything a human wrote, and
+// the alternative is letting one mail dictate the size of a user's index and
+// the memory used to build it. Ordinary mail is nowhere near the cap.
+const MaxIndexedBodyBytes = 1 << 20
+
+// Reasons MailIndexContent has nothing to return. Callers tell them apart with
+// errors.Is: the first and last will never change for the message, the second
+// may (the blob may not have synced to this node yet).
+var (
+	ErrMailNoRawMessage   = errors.New("message has no raw-message hash")
+	ErrMailBlobUnreadable = errors.New("message blob unreadable")
+	ErrMailUnparseable    = errors.New("message cannot be parsed")
+)
+
+// MailContent is what the derived indexes need from one stored message.
+type MailContent struct {
+	// Body is the extracted text, truncated to MaxIndexedBodyBytes.
+	Body string
+	// Preview and HasAttachments are the list-view values (see MailPreview).
+	Preview        string
+	HasAttachments bool
+}
+
+// MailIndexContent reads and MIME-parses a stored message once and returns the
+// body text for full-text indexing plus the list-view preview and attachment
+// flag.
+//
+// Body text is not carried in MailMeta; it lives only in the blob, and the
+// search index no longer stores it, so every re-index of a message needs this
+// read. Never call it from FSM.Apply: raft serialises Apply, so a blob read
+// there stalls every writer.
+//
+// The error wraps ErrMailNoRawMessage, ErrMailBlobUnreadable (also for a nil
+// blob store) or ErrMailUnparseable; the underlying cause is wrapped as well.
+func MailIndexContent(bs *BlobStore, meta *bongov1.MailMeta) (MailContent, error) {
+	if bs == nil {
+		return MailContent{}, fmt.Errorf("%w: no blob store", ErrMailBlobUnreadable)
+	}
+	if meta.GetRawMessage().GetHash() == "" {
+		return MailContent{}, ErrMailNoRawMessage
+	}
+	raw, err := RawMessageBytes(bs, meta)
+	if err != nil {
+		return MailContent{}, fmt.Errorf("%w: %w", ErrMailBlobUnreadable, err)
+	}
+	env, _, err := mimesafe.ReadEnvelope(raw)
+	if err != nil {
+		return MailContent{}, fmt.Errorf("%w: %w", ErrMailUnparseable, err)
+	}
+	body := env.Text
+	if len(body) > MaxIndexedBodyBytes {
+		body = body[:MaxIndexedBodyBytes]
+	}
+	preview, hasAttachments := MailPreview(env)
+	return MailContent{Body: body, Preview: preview, HasAttachments: hasAttachments}, nil
+}
