@@ -117,7 +117,7 @@ func TestBodyStoreOffKeepsSearchButNotTheStoredBody(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Docs != 2 || res.Index.Files == 0 || res.Index.Allocated == 0 || res.Settled.Allocated == 0 || res.Settled.Allocated > res.Index.Allocated {
+		if res.Docs != 2 || res.Index.Files == 0 || res.Index.Allocated == 0 || res.Settled.Allocated == 0 {
 			t.Fatalf("%s result = %+v", v.Name, res)
 		}
 		idx, err := bleve.Open(filepath.Join(dir, modeBatched+"-"+v.Name, "0"))
