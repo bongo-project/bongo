@@ -545,4 +545,9 @@ Not planned:
 
 ### 8.2 Candidates for later
 
-- (none yet)
+- (US-P4) Backfill passes reopen every account's database once per batch
+  (20,000 opens per pass at 10,000 accounts); skip accounts with nothing
+  pending.
+- (US-P4) Only the mail rebuild borrows; events, contacts and tasks rebuild
+  through the foreground wrappers and can promote accounts through the LRU
+  (startup only, within the caps).

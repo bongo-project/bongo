@@ -26,9 +26,31 @@ const (
 // to carry Cc and List-Id: true for the live indexer, false for a rebuild,
 // which leaves the row for the backfill to repair from the blob.
 func indexMailHeaders(metadata *store.MetadataManager, userID, guid string, meta *bongov1.MailMeta, mine map[string]bool, complete bool) error {
+	return fillMailHeaders(managerUser{m: metadata, userID: userID}, guid, meta, mine, complete)
+}
+
+// headerWriter is what fillMailHeaders needs from a user's database. A
+// borrowed *store.UserIndex satisfies it directly, so background walkers write
+// through the pin they already hold.
+type headerWriter interface {
+	SetMailHeaders(guid string, v store.MailHeaderValues) error
+}
+
+// managerUser writes through the manager's foreground path (a pin per call).
+type managerUser struct {
+	m      *store.MetadataManager
+	userID string
+}
+
+func (u managerUser) SetMailHeaders(guid string, v store.MailHeaderValues) error {
+	return u.m.SetMailHeaders(u.userID, guid, v)
+}
+
+// fillMailHeaders is indexMailHeaders over a headerWriter.
+func fillMailHeaders(w headerWriter, guid string, meta *bongov1.MailMeta, mine map[string]bool, complete bool) error {
 	v := store.MailHeaderFields(meta, mine)
 	v.Complete = complete
-	return metadata.SetMailHeaders(userID, guid, v)
+	return w.SetMailHeaders(guid, v)
 }
 
 // HeaderBackfill fills the header-derived view columns for mail indexed before
@@ -75,6 +97,10 @@ func NewHeaderBackfill(ps *store.PebbleStore, blobs *store.BlobStore, metadata *
 		batch: headerBackfillBatch, pause: headerBackfillPause, interval: headerBackfillInterval,
 	}
 }
+
+// SetPause sets the pause between batches. Measurement harnesses use it to
+// run a pass without the production pacing; the server never calls it.
+func (b *HeaderBackfill) SetPause(d time.Duration) { b.pause = d }
 
 // Run does one pass immediately, then repeats every b.interval until ctx is
 // cancelled. The repeat picks up mail indexed by a node that lagged behind.
@@ -126,25 +152,20 @@ func (b *HeaderBackfill) backfillUser(ctx context.Context, userID string) (int, 
 		if ctx.Err() != nil {
 			return filled, false
 		}
-		guids, err := b.metadata.PendingHeaders(userID, cursor, b.batch)
-		if err != nil {
-			b.logger.Warn("header-backfill: listing pending failed", "user", userID, "error", err)
+		next, n, state := b.runBatch(ctx, userID, cursor, mine)
+		cursor = next
+		filled += n
+		switch state {
+		case batchCancelled:
+			return filled, false
+		case batchDone:
 			return filled, true
-		}
-		if len(guids) == 0 {
-			return filled, true
-		}
-		for _, guid := range guids {
-			if ctx.Err() != nil {
-				return filled, false
-			}
-			cursor = guid
-			if b.fill(userID, guid, mine) {
-				filled++
-			}
 		}
 		if b.afterBatch != nil {
 			b.afterBatch()
+		}
+		if state == batchLast {
+			return filled, ctx.Err() == nil
 		}
 		select {
 		case <-ctx.Done():
@@ -154,7 +175,53 @@ func (b *HeaderBackfill) backfillUser(ctx context.Context, userID string) (int, 
 	}
 }
 
-func (b *HeaderBackfill) fill(userID, guid string, mine map[string]bool) bool {
+type batchState int
+
+const (
+	batchMore      batchState = iota // rows were handled; ask again
+	batchDone                        // nothing pending, or the user cannot be read: move on
+	batchLast                        // rows were handled and no more are pending
+	batchCancelled                   // ctx was cancelled
+)
+
+// runBatch handles one batch of the user's pending rows. It borrows the
+// user's database for the batch only and releases it before returning, so the
+// pause between batches (and the walk over other users) holds no database open.
+func (b *HeaderBackfill) runBatch(ctx context.Context, userID, cursor string, mine map[string]bool) (string, int, batchState) {
+	idx, release, err := b.metadata.Borrow(userID)
+	if err != nil {
+		b.logger.Warn("header-backfill: opening user index failed", "user", userID, "error", err)
+		return cursor, 0, batchDone
+	}
+	defer release()
+	guids, err := idx.PendingHeaders(cursor, b.batch)
+	if err != nil {
+		b.logger.Warn("header-backfill: listing pending failed", "user", userID, "error", err)
+		return cursor, 0, batchDone
+	}
+	if len(guids) == 0 {
+		return cursor, 0, batchDone
+	}
+	filled := 0
+	for _, guid := range guids {
+		if ctx.Err() != nil {
+			return cursor, filled, batchCancelled
+		}
+		cursor = guid
+		if b.fill(idx, userID, guid, mine) {
+			filled++
+		}
+	}
+	if len(guids) < b.batch {
+		// A short batch is the end of the user's pending rows (the cursor only
+		// moves forward), so the next borrow, a reopen of the database just to
+		// learn it is empty, is skipped.
+		return cursor, filled, batchLast
+	}
+	return cursor, filled, batchMore
+}
+
+func (b *HeaderBackfill) fill(w headerWriter, userID, guid string, mine map[string]bool) bool {
 	var meta bongov1.MailMeta
 	data, err := b.ps.Get([]byte("/user/" + userID + "/mail/" + guid))
 	switch {
@@ -180,7 +247,7 @@ func (b *HeaderBackfill) fill(userID, guid string, mine map[string]bool) bool {
 			meta.Cc = cc
 		}
 	}
-	if err := indexMailHeaders(b.metadata, userID, guid, &meta, mine, true); err != nil {
+	if err := fillMailHeaders(w, guid, &meta, mine, true); err != nil {
 		b.logger.Warn("header-backfill: storing headers failed", "user", userID, "guid", guid, "error", err)
 		return false
 	}

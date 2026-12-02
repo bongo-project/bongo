@@ -144,10 +144,11 @@ var shapeQueries = []string{
 
 func shapeOf(t *testing.T, sm *SearchManager, user string, terms bool) indexShape {
 	t.Helper()
-	idx, err := sm.openUser(user)
+	idx, release, err := sm.acquire(user, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	sh := indexShape{Terms: map[string]map[string]uint64{}, Hits: map[string][]string{}}
 	if sh.Count, err = idx.DocCount(); err != nil {
 		t.Fatal(err)
@@ -349,10 +350,11 @@ func TestMailBatcherConcurrentCallers(t *testing.T) {
 	if err := b.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	idx, err := sm.openUser("u1")
+	idx, release, err := sm.acquire("u1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if n, _ := idx.DocCount(); n != 4*23 {
 		t.Errorf("DocCount = %d, want %d", n, 4*23)
 	}

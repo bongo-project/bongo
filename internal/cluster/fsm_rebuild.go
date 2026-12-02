@@ -135,12 +135,77 @@ func ReconcileUserEnabled(ps *store.PebbleStore, metadata *store.MetadataManager
 	return changed, err
 }
 
+// mailBorrower is implemented by a search index that can lend one user's index
+// to a background walk (store.SearchManager). rebuildMail uses it when
+// available so a rebuild never holds more than one per-user index open and
+// does not flush the live cache; other indexers are called per message.
+type mailBorrower interface {
+	BorrowMail(userID string) (*store.BorrowedMailIndex, func(), error)
+}
+
+// rebuildMailScope holds the per-user databases a rebuild has borrowed. The
+// scan visits a user's mail keys together, so it switches on a change of user,
+// releasing the previous user first: at most one SQLite database and one
+// search index are pinned at any time, and every return path calls close.
+type rebuildMailScope struct {
+	metadata *store.MetadataManager
+	borrower mailBorrower
+	logger   *slog.Logger
+
+	userID     string
+	sqlite     *store.UserIndex
+	releaseSQL func()
+	bleve      *store.BorrowedMailIndex
+	releaseIdx func()
+}
+
+func (sc *rebuildMailScope) close() {
+	if sc.releaseSQL != nil {
+		sc.releaseSQL()
+	}
+	if sc.releaseIdx != nil {
+		sc.releaseIdx()
+	}
+	sc.sqlite, sc.releaseSQL, sc.bleve, sc.releaseIdx = nil, nil, nil, nil
+}
+
+// use makes userID the current user, borrowing its databases.
+func (sc *rebuildMailScope) use(userID string) {
+	if sc.userID == userID {
+		return
+	}
+	sc.close()
+	sc.userID = userID
+	if sc.metadata != nil {
+		idx, release, err := sc.metadata.Borrow(userID)
+		if err != nil {
+			sc.logger.Warn("fsm rebuild: failed to open user sqlite index", "user", userID, "error", err)
+		} else {
+			sc.sqlite, sc.releaseSQL = idx, release
+		}
+	}
+	if sc.borrower != nil {
+		idx, release, err := sc.borrower.BorrowMail(userID)
+		if err != nil {
+			sc.logger.Warn("fsm rebuild: failed to open user search index", "user", userID, "error", err)
+		} else {
+			sc.bleve, sc.releaseIdx = idx, release
+		}
+	}
+}
+
 func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.MetadataManager, search SearchIndexer, logger *slog.Logger) (int, error) {
 	iter, err := ps.PrefixScan([]byte("/user/"))
 	if err != nil {
 		return 0, err
 	}
 	defer iter.Close()
+
+	scope := &rebuildMailScope{metadata: metadata, logger: logger}
+	if b, ok := search.(mailBorrower); ok && search != nil {
+		scope.borrower = b
+	}
+	defer scope.close()
 
 	count := 0
 	// The user's addresses, looked up once per user rather than per message.
@@ -167,9 +232,11 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 			continue
 		}
 
+		scope.use(userID)
+
 		// Index into per-user SQLite.
-		if metadata != nil {
-			if err := metadata.IndexMail(userID, guid, meta.Subject, meta.From, meta.ReceivedAt, meta.GetRawMessage().GetSize()); err != nil {
+		if scope.sqlite != nil {
+			if err := scope.sqlite.IndexMail(guid, meta.Subject, meta.From, meta.ReceivedAt, meta.GetRawMessage().GetSize()); err != nil {
 				logger.Warn("fsm rebuild: failed to index mail in sqlite", "user", userID, "guid", guid, "error", err)
 			} else {
 				mine, ok := addrs[userID]
@@ -189,7 +256,7 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 					}
 					addrs[userID] = mine
 				}
-				if err := indexMailHeaders(metadata, userID, guid, &meta, mine, false); err != nil {
+				if err := fillMailHeaders(scope.sqlite, guid, &meta, mine, false); err != nil {
 					logger.Warn("fsm rebuild: failed to index mail headers", "user", userID, "guid", guid, "error", err)
 				}
 			}
@@ -206,8 +273,8 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 				ok      bool
 			)
 			body, preview, hasAtt, ok = mailContent(blobs, &meta, logger)
-			if ok && metadata != nil {
-				if err := metadata.SetMailPreview(userID, guid, preview, hasAtt); err != nil {
+			if ok && scope.sqlite != nil {
+				if err := scope.sqlite.SetMailPreview(guid, preview, hasAtt); err != nil {
 					logger.Warn("fsm rebuild: failed to store mail preview", "user", userID, "guid", guid, "error", err)
 				}
 			}
@@ -216,7 +283,16 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 		// Index into Bleve.
 		if search != nil {
 			hasAttachment := len(meta.Attachments) > 0
-			if err := search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags); err != nil {
+			var err error
+			switch {
+			case scope.bleve != nil:
+				err = scope.bleve.IndexMail(guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags)
+			case scope.borrower == nil:
+				err = search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags)
+			default:
+				err = fmt.Errorf("search index unavailable")
+			}
+			if err != nil {
 				logger.Warn("fsm rebuild: failed to index mail in bleve", "user", userID, "guid", guid, "error", err)
 			}
 		}

@@ -110,11 +110,12 @@ func (b *MailBatcher) flushLocked() error {
 	}
 	// Error text names the operation only: documents hold message bodies and
 	// addresses.
-	idx, err := b.sm.openUser(b.user)
+	idx, release, err := b.sm.acquire(b.user, false)
 	if err != nil {
 		b.err = fmt.Errorf("mail batch: %w", err)
 		return b.err
 	}
+	defer release()
 	batch := idx.NewBatch()
 	for _, p := range b.pending {
 		if err := batch.Index(p.guid, p.doc); err != nil {

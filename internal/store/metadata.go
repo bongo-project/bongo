@@ -39,6 +39,9 @@ type StoreObject struct {
 type UserIndex struct {
 	db     *sql.DB
 	userID string
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func openSQLiteDB(path string) (*sql.DB, error) {
@@ -471,8 +474,11 @@ func (u *UserIndex) QueryByDateRange(docType int, start, end time.Time) ([]Store
 }
 
 // Close closes the user's SQLite database.
+// Close closes the database. It is idempotent: later calls return the first
+// result.
 func (u *UserIndex) Close() error {
-	return u.db.Close()
+	u.closeOnce.Do(func() { u.closeErr = u.db.Close() })
+	return u.closeErr
 }
 
 func (u *UserIndex) scanStoreObjects(rows *sql.Rows) ([]StoreObject, error) {
@@ -610,10 +616,20 @@ type lruEntry struct {
 	userID   string
 	index    *UserIndex
 	lastUsed time.Time
+	// refs counts the callers using index right now. An entry with refs > 0 is
+	// never evicted, so a caller cannot find its database closed under it.
+	refs int
+	// cold marks an entry opened by Borrow (background work) and not used by a
+	// foreground call since. The last release closes a cold entry, so a walk
+	// over every account leaves nothing behind.
+	cold    bool
+	removed bool
 }
 
 // MetadataManager manages per-user SQLite databases and the system index.
-// It maintains an LRU cache of open user database connections.
+// It maintains an LRU cache of open user database connections, never more than
+// maxOpen at once. Every use of a database is pinned by reference count (see
+// acquire), so eviction closes only databases nobody is using.
 type MetadataManager struct {
 	dataDir  string
 	usersDir string
@@ -621,10 +637,19 @@ type MetadataManager struct {
 	System *SystemIndex
 
 	mu       sync.Mutex
+	cond     *sync.Cond // tied to mu; signalled when a pin is released or an entry leaves
 	cache    map[string]*list.Element
 	lruList  *list.List
 	maxOpen  int
 	idleTime time.Duration
+
+	// openNow and openPeak count databases actually opened and not yet closed,
+	// per manager (the observability gauges are process-wide and shared by
+	// parallel tests).
+	openNow  int
+	openPeak int
+	// openedTotal counts every open since the manager was built.
+	openedTotal int
 }
 
 // MetadataManagerOption configures a MetadataManager.
@@ -669,6 +694,7 @@ func NewMetadataManager(dataDir string, opts ...MetadataManagerOption) (*Metadat
 		maxOpen:  256,
 		idleTime: 5 * time.Minute,
 	}
+	mgr.cond = sync.NewCond(&mgr.mu)
 
 	for _, opt := range opts {
 		opt(mgr)
@@ -677,64 +703,159 @@ func NewMetadataManager(dataDir string, opts ...MetadataManagerOption) (*Metadat
 	return mgr, nil
 }
 
-// OpenUser opens or returns a cached UserIndex for the given user ID.
-func (m *MetadataManager) OpenUser(userID string) (*UserIndex, error) {
+// acquire returns the user's database pinned until release is called. Release
+// exactly once, as soon as the call is done.
+//
+// Never hold one pin while acquiring another from the same manager: with the
+// cache full of pinned entries the second acquire waits for a release that the
+// first holder is blocked on.
+//
+// A foreground acquire promotes the entry. A background one (Borrow) does not,
+// and an entry it had to open is closed by its last release, so background
+// walks cannot flush the hot set.
+func (m *MetadataManager) acquire(userID string, background bool) (*UserIndex, func(), error) {
 	if !IsValidUserID(userID) {
-		return nil, fmt.Errorf("invalid user id")
+		return nil, nil, fmt.Errorf("invalid user id")
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Check cache.
-	if elem, ok := m.cache[userID]; ok {
-		entry := elem.Value.(*lruEntry)
-		entry.lastUsed = time.Now()
-		m.lruList.MoveToFront(elem)
-		return entry.index, nil
-	}
-
-	// Evict if at capacity.
-	if m.lruList.Len() >= m.maxOpen {
-		if err := m.evictOldestLocked(); err != nil {
-			return nil, fmt.Errorf("evicting oldest: %w", err)
+	for {
+		if elem, ok := m.cache[userID]; ok {
+			entry := elem.Value.(*lruEntry)
+			if !background {
+				entry.lastUsed = time.Now()
+				entry.cold = false
+				m.lruList.MoveToFront(elem)
+			}
+			entry.refs++
+			return entry.index, m.releaser(entry), nil
+		}
+		if m.lruList.Len() < m.maxOpen {
+			break
+		}
+		if !m.evictOldestUnpinnedLocked() {
+			// Every entry is in use: wait for a release. Pins are short, so
+			// this makes progress whenever maxOpen >= 1.
+			m.cond.Wait()
 		}
 	}
 
-	// Open new user database.
 	dbPath := filepath.Join(m.usersDir, userID+".db")
 	idx, err := newUserIndex(dbPath, userID)
 	if err != nil {
-		return nil, fmt.Errorf("opening user index %q: %w", userID, err)
+		return nil, nil, fmt.Errorf("opening user index %q: %w", userID, err)
+	}
+	m.openNow++
+	m.openedTotal++
+	if m.openNow > m.openPeak {
+		m.openPeak = m.openNow
 	}
 
-	entry := &lruEntry{
-		userID:   userID,
-		index:    idx,
-		lastUsed: time.Now(),
+	entry := &lruEntry{userID: userID, index: idx, lastUsed: time.Now(), refs: 1, cold: background}
+	if background {
+		m.cache[userID] = m.lruList.PushBack(entry)
+	} else {
+		m.cache[userID] = m.lruList.PushFront(entry)
 	}
-	elem := m.lruList.PushFront(entry)
-	m.cache[userID] = elem
 	observability.UserDBsOpen.Inc()
-
-	return idx, nil
+	return idx, m.releaser(entry), nil
 }
 
-// CloseUser closes a specific user's database and removes it from the cache.
+func (m *MetadataManager) releaser(entry *lruEntry) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			entry.refs--
+			if entry.refs == 0 && entry.cold && !entry.removed {
+				// Closed because the walk is over, not because of pressure:
+				// not an eviction.
+				_ = m.removeLocked(entry)
+			}
+			m.cond.Broadcast()
+		})
+	}
+}
+
+// Borrow returns the user's database for background work (backfills, rebuilds,
+// sweeps) and a release function. It never promotes a cached entry, and a
+// database it opens is closed again by the last release unless a foreground
+// call used it meanwhile. Borrow per batch and release before sleeping: a pin
+// held across a pause makes foreground callers wait when the cap is small.
+func (m *MetadataManager) Borrow(userID string) (*UserIndex, func(), error) {
+	return m.acquire(userID, true)
+}
+
+// removeLocked drops entry from the cache and closes its database.
+func (m *MetadataManager) removeLocked(entry *lruEntry) error {
+	if entry.removed {
+		return nil
+	}
+	entry.removed = true
+	if elem, ok := m.cache[entry.userID]; ok && elem.Value.(*lruEntry) == entry {
+		m.lruList.Remove(elem)
+		delete(m.cache, entry.userID)
+	}
+	observability.UserDBsOpen.Dec()
+	m.openNow--
+	return entry.index.Close()
+}
+
+// evictOldestUnpinnedLocked evicts the least recently used entry nobody is
+// using. It reports false when every entry is pinned.
+func (m *MetadataManager) evictOldestUnpinnedLocked() bool {
+	for elem := m.lruList.Back(); elem != nil; elem = elem.Prev() {
+		entry := elem.Value.(*lruEntry)
+		if entry.refs > 0 {
+			continue
+		}
+		// Counted whether or not Close succeeds: the entry is already gone.
+		observability.UserDBEvictions.Inc()
+		_ = m.removeLocked(entry)
+		return true
+	}
+	return false
+}
+
+// PeakOpen returns the most user databases this manager has held open at once.
+func (m *MetadataManager) PeakOpen() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.openPeak
+}
+
+// OpenedTotal returns how many user databases this manager has opened since it
+// was built. A pass that must not touch per-user databases leaves it unchanged.
+func (m *MetadataManager) OpenedTotal() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.openedTotal
+}
+
+// closeIdleLocked waits until nobody uses userID's database, then closes it.
+func (m *MetadataManager) closeIdleLocked(userID string) error {
+	for {
+		elem, ok := m.cache[userID]
+		if !ok {
+			return nil
+		}
+		entry := elem.Value.(*lruEntry)
+		if entry.refs == 0 {
+			return m.removeLocked(entry)
+		}
+		m.cond.Wait()
+	}
+}
+
+// CloseUser closes a specific user's database and removes it from the cache,
+// waiting for any caller still using it.
 func (m *MetadataManager) CloseUser(userID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	elem, ok := m.cache[userID]
-	if !ok {
-		return nil
-	}
-
-	entry := elem.Value.(*lruEntry)
-	m.lruList.Remove(elem)
-	delete(m.cache, userID)
-	observability.UserDBsOpen.Dec()
-	return entry.index.Close()
+	return m.closeIdleLocked(userID)
 }
 
 // DeleteUser closes the user's database and removes its files from disk.
@@ -742,16 +863,20 @@ func (m *MetadataManager) CloseUser(userID string) error {
 // Closing first is load-bearing: the index is held open in the LRU cache and
 // SQLite keeps -wal and -shm sidecars beside the main file. Unlinking an open
 // database leaves the handle writing to a deleted inode, so a later flush can
-// recreate the sidecars and leave a partial database behind.
+// recreate the sidecars and leave a partial database behind. A caller still
+// using the database is waited for, and the manager lock is held while the
+// files go so nobody reopens the database in between.
 //
-// Safe to call for a user that was never opened (CloseUser is a no-op then) and
+// Safe to call for a user that was never opened (nothing to close then) and
 // for one whose files are already gone: a missing file is not an error, so the
 // call is idempotent and can be retried by a GC pass.
 func (m *MetadataManager) DeleteUser(userID string) error {
 	if !IsValidUserID(userID) {
 		return fmt.Errorf("invalid user id")
 	}
-	if err := m.CloseUser(userID); err != nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.closeIdleLocked(userID); err != nil {
 		return fmt.Errorf("closing user index %q: %w", userID, err)
 	}
 
@@ -766,92 +891,102 @@ func (m *MetadataManager) DeleteUser(userID string) error {
 
 // IndexObject opens the user's database and indexes the object.
 func (m *MetadataManager) IndexObject(userID string, obj StoreObject) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	obj.UserID = userID
 	return idx.IndexObject(obj)
 }
 
 // IndexMail opens the user's database and indexes a mail message.
 func (m *MetadataManager) IndexMail(userID, guid, subject, sender string, receivedAt, size int64) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.IndexMail(guid, subject, sender, receivedAt, size)
 }
 
 // SetMailPreview opens the user's database and records a mail's preview.
 func (m *MetadataManager) SetMailPreview(userID, guid, preview string, hasAttachments bool) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.SetMailPreview(guid, preview, hasAttachments)
 }
 
 // MailPreviews opens the user's database and reads previews for guids.
 func (m *MetadataManager) MailPreviews(userID string, guids []string) (map[string]MailPreviewRow, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.MailPreviews(guids)
 }
 
 // PendingPreviews opens the user's database and lists mail awaiting a preview.
 func (m *MetadataManager) PendingPreviews(userID, afterGUID string, limit int) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.PendingPreviews(afterGUID, limit)
 }
 
 // IndexMailTags opens the user's database and replaces all tags for a mail message.
 func (m *MetadataManager) IndexMailTags(userID, mailGUID string, tags []string) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.IndexMailTags(mailGUID, tags)
 }
 
 // DeleteMail opens the user's database and removes a mail's derived-index rows.
 func (m *MetadataManager) DeleteMail(userID, mailGUID string) error {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.DeleteMail(mailGUID)
 }
 
 // QueryByTag opens the user's database and returns all mail GUIDs with the given tag.
 func (m *MetadataManager) QueryByTag(userID, tag string) ([]string, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryByTag(tag)
 }
 
 // QueryByType opens the user's database and queries by document type.
 func (m *MetadataManager) QueryByType(userID string, docType int) ([]StoreObject, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryByType(docType)
 }
 
 // QueryByDateRange opens the user's database and queries by date range.
 func (m *MetadataManager) QueryByDateRange(userID string, docType int, start, end time.Time) ([]StoreObject, error) {
-	idx, err := m.OpenUser(userID)
+	idx, release, err := m.acquire(userID, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	return idx.QueryByDateRange(docType, start, end)
 }
 
@@ -862,7 +997,9 @@ func (m *MetadataManager) OpenCount() int {
 	return m.lruList.Len()
 }
 
-// Close closes all open user databases and the system database.
+// Close closes all open user databases and the system database. It does not
+// wait for pinned entries: shutdown stops every worker before it runs, and a
+// leaked pin must not hang it.
 func (m *MetadataManager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -870,15 +1007,12 @@ func (m *MetadataManager) Close() error {
 	var errs []error
 
 	for m.lruList.Len() > 0 {
-		elem := m.lruList.Back()
-		entry := elem.Value.(*lruEntry)
-		if err := entry.index.Close(); err != nil {
+		entry := m.lruList.Back().Value.(*lruEntry)
+		if err := m.removeLocked(entry); err != nil {
 			errs = append(errs, fmt.Errorf("closing user %q: %w", entry.userID, err))
 		}
-		m.lruList.Remove(elem)
-		delete(m.cache, entry.userID)
-		observability.UserDBsOpen.Dec()
 	}
+	m.cond.Broadcast()
 
 	if err := m.System.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("closing system index: %w", err))
@@ -888,18 +1022,4 @@ func (m *MetadataManager) Close() error {
 		return fmt.Errorf("metadata manager close errors: %v", errs)
 	}
 	return nil
-}
-
-func (m *MetadataManager) evictOldestLocked() error {
-	elem := m.lruList.Back()
-	if elem == nil {
-		return nil
-	}
-	entry := elem.Value.(*lruEntry)
-	m.lruList.Remove(elem)
-	delete(m.cache, entry.userID)
-	// Counted whether or not Close succeeds: the entry is already gone.
-	observability.UserDBsOpen.Dec()
-	observability.UserDBEvictions.Inc()
-	return entry.index.Close()
 }
