@@ -466,6 +466,237 @@ worker, not the load, is the slow part.
   system that compresses or inlines small files (some ZFS and Btrfs setups) they
   would be smaller.
 
+## The search index stores no text (US-S2)
+
+The per-user Bleve index used to store and term-vector every text field, so a
+message's body and subject lived three times: in the blob, in the index's
+stored fields and in its term vectors. The index answers "which documents
+match" and returns ids; display reads Pebble. It now keeps neither. The
+mapping is `mailIndexMapping` in `internal/store/search.go`.
+
+### The mapping
+
+| Field group | Stored | Term vectors | Doc values | Indexed |
+|---|---|---|---|---|
+| mail: `subject`, `body`, `from`, `to`, `tags`, `date`, `has_attachment`, `spam_score` | no | no | no | yes, as before |
+| contact: `display_name`, `email` | yes (`SearchContacts` returns them) | no | no | yes |
+| contact: `phone`, `company` | no | no | no | yes |
+| event: `title` | yes (`SearchEvents` returns it) | no | no | yes |
+| event: `description`, `location`, `start_time`, `end_time` | no | no | no | yes |
+| GAL index (`email`, `display_name`) | yes, unchanged | unchanged | unchanged | unchanged |
+
+`Index` and `IncludeInAll` are untouched, so what is matched, and what the
+`_all` field holds, is as before. The mapping carries a comment that a sort,
+facet or highlighter needs `Store` and doc values back and a new
+`store.MailIndexMappingVersion`.
+
+**What was checked, and the result.** A field needs term vectors only where a
+query matches phrases or positions.
+
+| Path | Query | Needs term vectors |
+|---|---|---|
+| Web search (`SearchManager.Search`) | a query string | only for a quoted phrase (`"a b"`, `subject:"a b"`) |
+| IMAP SEARCH TEXT (`buildBleveQuery`, `SearchWithRequest`) | a query string | only for a quoted phrase |
+| IMAP SEARCH SUBJECT, FROM, TO, BODY, other headers | `MatchQuery` | no |
+| Participants (`/search?participant=`) | SQLite, never Bleve | no |
+| Contact and event search | a query string | only for a quoted phrase |
+| GAL search | `PrefixQuery` | no |
+| Highlighting, sorting, facets | none anywhere (a search of `internal/`, `cmd/` and `scripts/` for sort, facet and highlight use found none) | no |
+
+So the only user of term vectors was a quoted phrase typed by a user. No
+existing test used one. Keeping term vectors on `body` and `subject` for it
+would keep most of the index (term vectors alone were 79% of it, see "Bleve
+mapping comparison"), so phrases are served another way:
+
+- **A phrase is an all-words match** (`withoutPhrases`, `internal/store/search_mapping.go`).
+  Every user-text query (web search, contact search, event search, and any
+  query string inside the IMAP request) is parsed, and each phrase becomes a
+  match of all its words, in the same field with the same analyzer. A phrase
+  therefore finds everything it found before, and may find more.
+- **Behaviour change, recorded here on purpose.** A quoted phrase now matches
+  its words in any order and anywhere in the field. A negated phrase
+  (`-"a b"`) now excludes every message holding both words anywhere, which is
+  more than it excluded. A parse error is returned as before, wrapped.
+- Not measured: what keeping term vectors on `body` and `subject` only would
+  cost. The earlier comparison already bounds it, and no path above needs them.
+
+**The contact, event and GAL mappings.** Contact and event documents share the
+user's index; only the three fields the display paths read stay stored
+(`display_name`, `email`, `title`), the rest are indexed only. The GAL mapping
+is left as it is: both its fields are read by `SearchGAL`, its query is a
+prefix query that needs no positions, and the whole index is 264 to 736 KiB
+for a node, so a change would force a reset of the one global index for a
+negligible saving.
+
+### A tag change reads the blob
+
+`IndexMailPreservingBody` carried the stored body over a tag-only re-index.
+With nothing stored it cannot work, and it is gone. The two tag paths
+(`UpdateMessageTags` and `BulkTagAction`) now call
+`store.MailIndexContent(blobs, meta)`: one blob read and one MIME parse, the
+same body extraction delivery indexing uses (the function moved out of
+`internal/cluster`, which still wraps it with its log levels unchanged). If the
+blob cannot be read, or there is no blob store, the handler skips its own Bleve
+write and logs a warning with the user and message guid; it never indexes an
+empty body over a good document. The FSM's index worker re-indexes the same
+`MailMeta` write from the same blob, so the handler's write is a second write
+of the same document and a tag change now costs two blob reads and parses (the
+handler's and the worker's). Dropping the handler's re-index is a candidate for
+PRD section 8.2.
+
+The cost of the handler's part, measured with `BenchmarkMailIndexContent` (warm
+file cache, plain text bodies, so the figure is the read, parse and text
+extraction):
+
+```sh
+go test -run '^$' -bench BenchmarkMailIndexContent -benchtime 2s -count 3 ./internal/store/
+```
+
+| Message text | Per message (3 runs) | Bulk tag of 100 | Bulk tag of 1,000 |
+|---|---|---|---|
+| 2 KiB | 147 to 154 microseconds | 15 ms | 0.15 s |
+| 20 KiB | 369 to 405 microseconds | 37 to 41 ms | 0.37 to 0.41 s |
+| 100 KiB | 0.90 to 0.98 ms | 90 to 98 ms | 0.90 to 0.98 s |
+| 1 MiB | 6.2 to 6.5 ms | 0.62 to 0.65 s | 6.2 to 6.5 s |
+
+The bulk endpoint has no cap on `message_ids`, so a bulk tag of N messages does
+N reads and parses inside one request. That is noted, not changed: a cap would
+be a new config key and is outside this story.
+
+### Existing indexes are rebuilt once
+
+An index keeps the mapping it was created with, so a rebuild alone would change
+nothing. The mapping version is the file `{data_dir}/search/users-mapping-version`
+(current: 2; absent means 1). It is a file, not a Pebble key, so it never
+travels in a snapshot to a node whose indexes it says nothing about.
+
+- A fresh install (no file, no index directory) writes the current version, so
+  the bulk loader's data directories are current and are not wiped.
+- On the first start of this version, `checkDerivedIndexes` finds the version
+  stale, logs `fsm: rebuilding derived indexes: search mapping changed` with the
+  old and new versions, discards every per-user index (it waits for pinned ones,
+  closes the open ones and replaces the directory; nothing is served from the old
+  indexes, so their disk goes at once) and rebuilds from Pebble and the blobs.
+  This happens even when the clean-shutdown marker matches.
+- The rebuild also re-indexes contacts and events into Bleve. Only the stores
+  write those documents, so a wipe without it would empty compose autocomplete
+  and calendar search.
+- It logs `fsm rebuild: progress` (users, mails, contacts, events, elapsed)
+  every 10 seconds or 10,000 messages.
+- The version is marked current only at the successful end of the rebuild, so a
+  crash part way rebuilds again at the next start. On a start that restores a
+  snapshot the reset happens at once and the restore's own rebuild recreates the
+  indexes and marks the version.
+- The reset is in `checkDerivedIndexes` and never in `NewSearchManager`: an edge
+  node opens the same manager and has nothing that would rebuild.
+
+**Search is unavailable while that start-up rebuild runs, and that is
+deliberate.** `checkDerivedIndexes` is synchronous and runs before any listener
+opens, so no index answers anything during any rebuild. Serving from the old
+index until the new one is complete would need both on disk at once and a swap,
+and there are no users yet to protect (PRD section 6): the old index is
+discarded instead.
+
+Rebuild rate, `BenchmarkRebuildDerivedIndexes` (10 accounts of 100 messages of
+20 KiB of words, so 1,000 messages a pass; reset, then the whole rebuild,
+including SQLite and one Bleve document at a time):
+
+```sh
+go test -run '^$' -bench BenchmarkRebuildDerivedIndexes -benchtime 3x -count 2 ./internal/cluster/
+```
+
+The two runs gave 25.8 and 11.5 messages/s (38.8 s and 86.7 s a pass). The
+machine was shared with other jobs and the two runs differ by a factor of 2, so
+the range is what to read: for the medium shape's 10,000 messages that is about
+6.5 to 15 minutes of start-up. The rebuild indexes one document at a time; the
+bulk loader's batches were 7 times faster per document in the earlier
+comparison, and batching the rebuild is the way to shorten this. It is not
+done here.
+
+### Figures
+
+Machine and version as in "Machine and version" above: Apple M3 Max, macOS,
+APFS, go1.27.4 darwin/arm64, a build of the main tree with this change
+("after") against a build of the main tree without it ("before"). **Linux ext4
+figures are still to come.** "Before" for the medium run is the run recorded
+above; "before" for the quick run is a fresh run of the unchanged tree, made
+for this story. The "after" figures are:
+
+```sh
+make storage-report SCALE=quick OUT=storage-quick-after.json
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-small-users 1000 --storage-small-messages 10 \
+  --storage-large-users 10 --storage-large-messages 1000 --storage-empty-users 1000 \
+  --storage-single-users 1000 --storage-workers 4 \
+  --storage-out storage-medium-after.json --storage-summary storage-medium-after.txt
+```
+
+The quick run took 3 minutes 24 seconds (4 minutes 57 seconds before); the
+medium run took 30 minutes.
+
+**Disk, medium run, compacted:**
+
+| | Before | After |
+|---|---|---|
+| Small shape (1,000 x 10): disk to raw mail | 7.89x | 2.85x |
+| Small shape: disk per message | 567.9 KiB | 205.4 KiB |
+| Small shape: Bleve per message (marginal) | 484.4 KiB | 121.9 KiB |
+| Small shape: `bleve_user` class | 4.62 GiB | 1.16 GiB |
+| Large shape (10 x 1,000): disk to raw mail | 6.31x | 1.37x |
+| Large shape: disk per message | 477.6 KiB | 103.5 KiB |
+| Large shape: Bleve per message (marginal) | 402.5 KiB | 28.5 KiB |
+| Large shape: `bleve_user` class | 3.84 GiB | 277.88 MiB |
+| Single shape (1,000 x 1): disk to raw mail | 12.83x | 7.70x |
+| Single shape: disk per message | 1044.8 KiB | 627.1 KiB |
+
+The small and single shapes keep the 264 KiB a per-user index costs with no
+document in it, which is why they fall less than the large shape (the fixed cost
+of an account is a separate story).
+
+**Disk, quick run (before: a fresh run of the unchanged tree):**
+
+| | Before | After |
+|---|---|---|
+| Small shape (200 x 10): disk to raw mail | 7.92x | 2.88x |
+| Large shape (5 x 200): disk to raw mail | 6.28x | 1.58x |
+| Single shape (100 x 1): disk to raw mail | 11.30x | 6.40x |
+| `bleve_user` class, small / large / single | 924.28 / 407.05 / 94.45 MiB | 234.20 / 45.45 / 43.29 MiB |
+
+**The index against the current mapping (the target is at most 0.12x),
+settled sizes of the same documents:**
+
+| | Before | After | Ratio |
+|---|---|---|---|
+| Medium, batched (2,000 documents) | 782.09 MiB | 55.70 MiB | 0.071x |
+| Medium, one document at a time (300) | 101.08 MiB | 10.84 MiB | 0.107x |
+| Quick, batched (400) | 157.18 MiB | 14.31 MiB | 0.091x |
+| Quick, one document at a time (200) | 58.02 MiB | 7.05 MiB | 0.122x |
+
+The target is met at the medium scale. On the quick scale's 200 documents the
+one-at-a-time ratio is 0.122x, 0.002 over: the sample is smaller and the fixed
+260 KiB of an index weighs more in it.
+
+**What the report shows now, and what it does not.** The storage tool takes the
+"current" mapping from a loaded index, so after this change "current" is the new
+mapping and the switches of the mapping comparison (body store off, term
+vectors off) are already off: its four variant rows are one mapping and read
+1.00x. Their documents/s differ by up to 4.5 times between identical mappings
+(58 against 263 documents/s batched in the medium run) because the machine was
+shared with other jobs while it ran, so **the variant rows' speeds are not to be
+quoted**. The comparison's cross-check (loaded indexes against the tool's
+rebuild) read 8.2% (medium) and 22.3% (quick), outside its 5% bound: the loader
+closes an index with unmerged segments, and a smaller index settles by a larger
+share. The settled column above is the comparable one.
+
+**Indexing speed.** The only like-for-like figures are the two quick runs, made
+on the same shared machine, current mapping, settled: batched 137 documents/s
+before and 347 after (2.5 times); one document at a time 11 before and 35 after
+(3.2 times). The medium run before recorded 173 and 25; its after figures (58
+and 14, with the noise above) are not comparable.
+
+All of this is on APFS; ext4 will differ in block rounding and in how Scorch's
+merges settle.
+
 ## Proposed targets
 
 The targets below come from the medium run on APFS; the full scale has not

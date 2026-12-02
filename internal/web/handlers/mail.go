@@ -2035,28 +2035,48 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Update Bleve search index.
-	if h.search != nil {
-		// Tag-only update: carry the indexed body forward. Passing "" here
-		// would not merely skip the body, it would delete it -- Bleve's Index
-		// replaces the document -- so tagging a message used to make it
-		// unfindable by its own text.
-		if err := h.search.IndexMailPreservingBody(
-			userID, mailGUID,
-			meta.Subject, meta.From, meta.To,
-			meta.ReceivedAt,
-			len(meta.Attachments) > 0,
-			meta.Tags,
-			float64(meta.SpamScore),
-		); err != nil {
-			h.logger.Warn("web: re-indexing mail in bleve after tag update", "error", err)
-		}
-	}
+	h.reindexTaggedMail(userID, mailGUID, meta)
 
 	h.logger.Info("web: message tags updated", "action", req.Action, "mailbox", mailbox, "uid", uid, "user", userID, "tags", req.Tags)
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(messageTagListResponse{Tags: meta.Tags}); err != nil {
 		h.logger.Warn("web: encoding tag response", "error", err)
+	}
+}
+
+// reindexTaggedMail re-indexes a message whose tags changed. Bleve's Index
+// replaces a document and the index stores no body text, so the body is read
+// from the blob (one read, one MIME parse) and indexed again with the new
+// tags; a bulk tag change therefore costs one blob read and parse per message
+// in the request. The FSM's index worker re-indexes the same MailMeta write
+// from the same blob, so this is a second write of the same document.
+//
+// A blob that cannot be read skips the write and logs: indexing an empty body
+// would blank a good document, and the worker re-indexes from the MailMeta
+// write that already landed.
+func (h *MailHandler) reindexTaggedMail(userID, guid string, meta *bongov1.MailMeta) {
+	if h.search == nil {
+		return
+	}
+	content, err := store.MailIndexContent(h.blobs, meta)
+	if err != nil && !errors.Is(err, store.ErrMailNoRawMessage) && !errors.Is(err, store.ErrMailUnparseable) {
+		h.logger.Warn("web: skipping bleve re-index after tag update, message body unreadable",
+			"user", userID, "guid", guid, "error", err)
+		return
+	}
+	// No raw message, or one that will never parse, has no body to carry:
+	// index it by subject and correspondents as delivery does.
+	if err := h.search.IndexMail(
+		userID, guid,
+		meta.Subject, meta.From, meta.To,
+		content.Body,
+		meta.ReceivedAt,
+		len(meta.Attachments) > 0,
+		meta.Tags,
+		float64(meta.SpamScore),
+	); err != nil {
+		h.logger.Warn("web: re-indexing mail in bleve after tag update", "user", userID, "guid", guid, "error", err)
 	}
 }
 
@@ -2203,21 +2223,7 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Update Bleve search index.
-		if h.search != nil {
-			// Same as the single-message path: preserve the indexed body, or
-			// bulk tagging silently strips every touched message out of body
-			// search.
-			if err := h.search.IndexMailPreservingBody(
-				userID, mailGUID,
-				meta.Subject, meta.From, meta.To,
-				meta.ReceivedAt,
-				len(meta.Attachments) > 0,
-				meta.Tags,
-				float64(meta.SpamScore),
-			); err != nil {
-				h.logger.Warn("web: bulk tag re-indexing mail in bleve", "error", err)
-			}
-		}
+		h.reindexTaggedMail(userID, mailGUID, meta)
 
 		updated++
 	}

@@ -123,6 +123,10 @@ func NewSearchManager(dataDir string, opts ...SearchManagerOption) (*SearchManag
 	for _, opt := range opts {
 		opt(sm)
 	}
+	if err := sm.initMappingVersion(); err != nil {
+		_ = gal.Close()
+		return nil, err
+	}
 	return sm, nil
 }
 
@@ -168,7 +172,11 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 		limit = 20
 	}
 
-	searchReq := bleve.NewSearchRequestOptions(bleve.NewQueryStringQuery(query), limit, 0, false)
+	q, err := withoutPhrases(bleve.NewQueryStringQuery(query))
+	if err != nil {
+		return nil, fmt.Errorf("bleve search: %w", err)
+	}
+	searchReq := bleve.NewSearchRequestOptions(q, limit, 0, false)
 	result, err := idx.Search(searchReq)
 	if err != nil {
 		return nil, fmt.Errorf("bleve search: %w", err)
@@ -182,47 +190,6 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 		})
 	}
 	return results, nil
-}
-
-// IndexMailPreservingBody re-indexes a message, carrying over whatever body
-// text is already in the index rather than blanking it.
-//
-// Bleve's Index replaces a document; it does not merge. So a caller updating
-// only the tags, and passing "" for the body because the body has not changed,
-// silently deletes the indexed body -- after which the message is no longer
-// findable by anything in its text. Tagging a message destroyed its own
-// searchability.
-//
-// The body is read back from the index rather than re-extracted from the raw
-// message on purpose: this carries forward exactly what was there, adds no
-// blob read or MIME parse to the tagging path, and cannot start indexing
-// bodies that were never indexed in the first place.
-//
-// If the body cannot be read -- unknown guid, index error -- it falls back to
-// empty, which is the behaviour before this existed. Updating the tags matters
-// more than preserving the body, so a read failure must not fail the caller.
-func (sm *SearchManager) IndexMailPreservingBody(userID, guid string, subject, from string, to []string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
-	return sm.IndexMail(userID, guid, subject, from, to, sm.storedBody(userID, guid),
-		receivedAt, hasAttachment, tags, spamScore...)
-}
-
-// storedBody returns the body text currently indexed for guid, or "".
-func (sm *SearchManager) storedBody(userID, guid string) string {
-	idx, release, err := sm.acquire(userID, false)
-	if err != nil {
-		return ""
-	}
-	defer release()
-	req := bleve.NewSearchRequestOptions(bleve.NewDocIDQuery([]string{guid}), 1, 0, false)
-	req.Fields = []string{"body"}
-	res, err := idx.Search(req)
-	if err != nil || len(res.Hits) == 0 {
-		return ""
-	}
-	if v, ok := res.Hits[0].Fields["body"].(string); ok {
-		return v
-	}
-	return ""
 }
 
 // IndexProfile indexes a user profile in the Global Address List.
@@ -378,7 +345,10 @@ func (sm *SearchManager) SearchContacts(userID, query string, limit int) ([]Cont
 		limit = 10
 	}
 
-	q := bleve.NewQueryStringQuery(query)
+	q, err := withoutPhrases(bleve.NewQueryStringQuery(query))
+	if err != nil {
+		return nil, fmt.Errorf("bleve contact search: %w", err)
+	}
 	searchReq := bleve.NewSearchRequestOptions(q, limit, 0, false)
 	searchReq.Fields = []string{"display_name", "email"}
 
@@ -475,7 +445,10 @@ func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventS
 		limit = 20
 	}
 
-	q := bleve.NewQueryStringQuery(query)
+	q, err := withoutPhrases(bleve.NewQueryStringQuery(query))
+	if err != nil {
+		return nil, fmt.Errorf("bleve event search: %w", err)
+	}
 	searchReq := bleve.NewSearchRequestOptions(q, limit, 0, false)
 	searchReq.Fields = []string{"title"}
 
@@ -503,7 +476,17 @@ func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventS
 
 // SearchWithRequest performs a search using a raw Bleve SearchRequest.
 // This allows callers to build complex queries (boolean, date range, etc.).
+// Phrase queries in req.Query are rewritten in place to all-words matches
+// (withoutPhrases), so the caller's request is changed; build a fresh request
+// per call.
 func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
+	// The index keeps no term vectors, so phrases in any query string inside
+	// the request are served as all-words matches (see withoutPhrases).
+	q, err := withoutPhrases(req.Query)
+	if err != nil {
+		return nil, err
+	}
+	req.Query = q
 	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return nil, err
@@ -729,55 +712,51 @@ func openOrCreateIndex(dir string, m mapping.IndexMapping) (bleve.Index, error) 
 	return idx, nil
 }
 
+// mailIndexMapping is the per-user mapping for mail, contact and event
+// documents. The index answers "which documents match" and returns ids;
+// display reads Pebble. So nothing is stored except the contact display name
+// and email and the event title, which SearchContacts and SearchEvents return,
+// and no field keeps term vectors, because every phrase query is rewritten to
+// an all-words match (withoutPhrases). Doc values are off because nothing
+// sorts, facets or highlights: a SortBy, facet or highlighter needs them (and
+// Store) back, and a new MailIndexMappingVersion. Index and IncludeInAll keep
+// their defaults so `_all` holds what it always did.
 func mailIndexMapping() mapping.IndexMapping {
 	m := bleve.NewIndexMapping()
 
 	mailMapping := bleve.NewDocumentMapping()
 
-	textField := bleve.NewTextFieldMapping()
-	keywordField := bleve.NewKeywordFieldMapping()
-	dateField := bleve.NewNumericFieldMapping()
-	boolField := bleve.NewBooleanFieldMapping()
-
-	mailMapping.AddFieldMappingsAt("subject", textField)
-	mailMapping.AddFieldMappingsAt("from", keywordField)
-	mailMapping.AddFieldMappingsAt("to", keywordField)
-	mailMapping.AddFieldMappingsAt("body", textField)
-	mailMapping.AddFieldMappingsAt("date", dateField)
-	mailMapping.AddFieldMappingsAt("has_attachment", boolField)
-
-	spamScoreField := bleve.NewNumericFieldMapping()
-	mailMapping.AddFieldMappingsAt("spam_score", spamScoreField)
-
-	tagsField := bleve.NewKeywordFieldMapping()
-	mailMapping.AddFieldMappingsAt("tags", tagsField)
+	mailMapping.AddFieldMappingsAt("subject", unstored(bleve.NewTextFieldMapping()))
+	mailMapping.AddFieldMappingsAt("from", unstored(bleve.NewKeywordFieldMapping()))
+	mailMapping.AddFieldMappingsAt("to", unstored(bleve.NewKeywordFieldMapping()))
+	mailMapping.AddFieldMappingsAt("body", unstored(bleve.NewTextFieldMapping()))
+	mailMapping.AddFieldMappingsAt("date", unstored(bleve.NewNumericFieldMapping()))
+	mailMapping.AddFieldMappingsAt("has_attachment", unstored(bleve.NewBooleanFieldMapping()))
+	mailMapping.AddFieldMappingsAt("spam_score", unstored(bleve.NewNumericFieldMapping()))
+	mailMapping.AddFieldMappingsAt("tags", unstored(bleve.NewKeywordFieldMapping()))
 
 	// Contact fields (shared index, contact docs use "contact:" prefix for ID).
-	contactNameField := bleve.NewTextFieldMapping()
+	// Name and email are returned by SearchContacts, so they stay stored.
+	contactNameField := unstored(bleve.NewTextFieldMapping())
 	contactNameField.Store = true
-	contactEmailField := bleve.NewTextFieldMapping()
+	contactEmailField := unstored(bleve.NewTextFieldMapping())
 	contactEmailField.Store = true
-	contactPhoneField := bleve.NewTextFieldMapping()
-	contactCompanyField := bleve.NewTextFieldMapping()
 
 	mailMapping.AddFieldMappingsAt("display_name", contactNameField)
 	mailMapping.AddFieldMappingsAt("email", contactEmailField)
-	mailMapping.AddFieldMappingsAt("phone", contactPhoneField)
-	mailMapping.AddFieldMappingsAt("company", contactCompanyField)
+	mailMapping.AddFieldMappingsAt("phone", unstored(bleve.NewTextFieldMapping()))
+	mailMapping.AddFieldMappingsAt("company", unstored(bleve.NewTextFieldMapping()))
 
 	// Event fields (shared index, event docs use "event:" prefix for ID).
-	eventTitleField := bleve.NewTextFieldMapping()
+	// The title is returned by SearchEvents, so it stays stored.
+	eventTitleField := unstored(bleve.NewTextFieldMapping())
 	eventTitleField.Store = true
-	eventDescField := bleve.NewTextFieldMapping()
-	eventLocationField := bleve.NewTextFieldMapping()
-	eventStartField := bleve.NewNumericFieldMapping()
-	eventEndField := bleve.NewNumericFieldMapping()
 
 	mailMapping.AddFieldMappingsAt("title", eventTitleField)
-	mailMapping.AddFieldMappingsAt("description", eventDescField)
-	mailMapping.AddFieldMappingsAt("location", eventLocationField)
-	mailMapping.AddFieldMappingsAt("start_time", eventStartField)
-	mailMapping.AddFieldMappingsAt("end_time", eventEndField)
+	mailMapping.AddFieldMappingsAt("description", unstored(bleve.NewTextFieldMapping()))
+	mailMapping.AddFieldMappingsAt("location", unstored(bleve.NewTextFieldMapping()))
+	mailMapping.AddFieldMappingsAt("start_time", unstored(bleve.NewNumericFieldMapping()))
+	mailMapping.AddFieldMappingsAt("end_time", unstored(bleve.NewNumericFieldMapping()))
 
 	m.DefaultMapping = mailMapping
 	return m
