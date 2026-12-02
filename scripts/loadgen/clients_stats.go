@@ -29,6 +29,11 @@ const (
 	opDAVPropfind  = "dav_propfind"
 	opDAVReport    = "dav_report"
 	opDAVPut       = "dav_put"
+	// opDAVLogin is the first authenticated request of each DAV client's
+	// connection: Basic auth costs one password check per request, so this
+	// is the DAV counterpart of an IMAP login. The same request is also
+	// counted under its own operation.
+	opDAVLogin = "dav_login"
 
 	// POP3 keeps its own names, so its timings never merge into IMAP's.
 	opPOP3Connect = "pop3_connect"
@@ -47,7 +52,7 @@ func isConnectOp(op string) bool { return op == opConnect || op == opPOP3Connect
 
 var clientOps = []string{
 	opConnect, opLogin, opList, opSelect, opFetchHeaders, opFetchBody, opStore,
-	opIdleStart, opIdleHold, opDAVPropfind, opDAVReport, opDAVPut,
+	opIdleStart, opIdleHold, opDAVPropfind, opDAVReport, opDAVPut, opDAVLogin,
 	opPOP3Connect, opPOP3Login, opPOP3Stat, opPOP3List, opPOP3Retr, opPOP3Dele, opPOP3Quit,
 }
 

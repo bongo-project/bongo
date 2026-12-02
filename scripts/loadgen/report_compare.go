@@ -12,6 +12,12 @@ import (
 	"text/tabwriter"
 )
 
+// The values of --report-compare-gate.
+const (
+	gateAgree      = "agree"
+	gateRegression = "regression"
+)
+
 // exitCompareDiffers: report-compare found a metric outside the threshold or
 // on one side only.
 const exitCompareDiffers = 5
@@ -26,6 +32,7 @@ func addCompareFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.StringVar(&o.Baseline, "report-compare-baseline", "", "report-compare: the baseline report JSON (required)")
 	fs.StringVar(&o.Candidate, "report-compare-candidate", "", "report-compare: the candidate report JSON (required)")
 	fs.Float64Var(&o.Threshold, "report-compare-threshold", 10, "report-compare: percent difference within which two values agree")
+	fs.StringVar(&o.Gate, "report-compare-gate", gateAgree, "report-compare: what sets exit 5. agree: any figure outside the threshold, better or worse. regression: only a figure worse by more than the threshold, a missing figure or a rise in an error rate")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), compareHelp)
 		fs.PrintDefaults()
@@ -56,8 +63,17 @@ Warns on stderr when the machine type, disk type, file system or seed differ,
 since a difference then may be the hardware. It reads files and sends nothing,
 but needs --target-allow and --test-domain like every subcommand.
 
-Exit 0 all agree, 1 failed, 2 refused, 5 a measured result or an error rate
-differs, or a measured result is missing.
+Each figure outside the threshold is also marked worse or better, by the
+direction in which that figure improves (lower latency, memory, disk and
+fsyncs per message are better; higher throughput is better). A figure with no
+known direction counts as worse. --report-compare-gate chooses what sets exit
+5: "agree" (the default, two runs of one setup agree) any figure outside the
+threshold; "regression" (a build against a baseline) only a worse figure, a
+missing figure or a rise in an error rate. Reports written by "bench" compare
+the same way.
+
+Exit 0 all agree (gate regression: nothing regressed), 1 failed, 2 refused, 5 a
+measured result or an error rate differs, or a measured result is missing.
 
 `
 
@@ -97,6 +113,9 @@ type metricRow struct {
 	DiffPct    *float64
 	Agree      bool
 	Verdict    string
+	// Change is "worse" or "better" for a figure outside the threshold, by
+	// the direction its name improves in; empty otherwise.
+	Change string
 }
 
 // compareMetrics lines up two flattened reports. threshold is a percent.
@@ -156,6 +175,13 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "loadgen: refused: --report-compare-threshold must be a non-negative number")
 		return exitRefuse
 	}
+	if o.Gate == "" {
+		o.Gate = gateAgree
+	}
+	if o.Gate != gateAgree && o.Gate != gateRegression {
+		fmt.Fprintln(stderr, "loadgen: refused: --report-compare-gate must be agree or regression")
+		return exitRefuse
+	}
 	var raws [2][]byte
 	var metas [2]reportMeta
 	for i, c := range []struct{ flagName, path string }{
@@ -198,12 +224,13 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 
 	cmp := compareReports(base, cand, o.Threshold)
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "metric\tbaseline\tcandidate\tdiff %\tverdict")
+	fmt.Fprintln(tw, "metric\tbaseline\tcandidate\tdiff %\tverdict\tchange")
 	for _, r := range cmp.Measured {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, fmtVal(r.Base), fmtVal(r.Cand), fmtPct(r.DiffPct), r.Verdict)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, fmtVal(r.Base), fmtVal(r.Cand), fmtPct(r.DiffPct), r.Verdict, orDash(r.Change))
 	}
 	_ = tw.Flush()
-	fmt.Fprintf(stdout, "%d measured results, %d outside the %.4g%% threshold or missing\n", len(cmp.Measured), cmp.BadMeasured, o.Threshold)
+	fmt.Fprintf(stdout, "%d measured results, %d outside the %.4g%% threshold or missing (%d worse, %d better)\n",
+		len(cmp.Measured), cmp.BadMeasured, o.Threshold, cmp.Worse, cmp.Better)
 	if len(cmp.Errors) > 0 {
 		fmt.Fprintln(stdout, "\nerrors (rate = errors / attempts; differs when the rate moves by more than the threshold in percentage points)")
 		tw = tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
@@ -215,10 +242,24 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%d error counts, %d with a differing rate\n", len(cmp.Errors), cmp.BadErrors)
 	}
 	fmt.Fprintf(stdout, "%d bookkeeping figures not compared\n", cmp.Bookkeeping)
+	if o.Gate == gateRegression {
+		if cmp.Regressions > 0 {
+			fmt.Fprintf(stdout, "%d regressions (worse, missing or a higher error rate)\n", cmp.Regressions)
+			return exitCompareDiffers
+		}
+		return exitOK
+	}
 	if cmp.BadMeasured+cmp.BadErrors > 0 {
 		return exitCompareDiffers
 	}
 	return exitOK
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 func fmtVal(v *float64) string {

@@ -183,3 +183,178 @@ Reading these:
   who raises `storage.max_open_user_dbs` for many active accounts can budget the
   descriptors of both caches together and raise the search cap when its eviction
   counter climbs.
+
+## Baseline benchmark
+
+`loadgen bench` is the fixed short benchmark that any change can be checked
+against. It runs a bongo binary as a child process (it never links server
+code, so the same command measures v0.17.0 and a new build), on a seeded store,
+and writes a JSON report with a Markdown summary beside it.
+
+```sh
+make bench [BONGO=bin/bongo] [OUT=bench-report.json] [RUNS=2] [LABEL=dev]
+make bench-compare A=baseline.json B=candidate.json
+```
+
+`make bench` builds `bin/bongo` first when `BONGO` is not given. The same thing
+without make:
+
+```sh
+go run ./scripts/loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+  --bench-bongo-bin ./bongo --bench-dir /var/tmp/bongo-bench \
+  --bench-label v0.19.0 --bench-runs 2 --bench-out bench-report.json
+```
+
+`--bench-dir` must be empty or absent and outside any git repository; it holds
+the seeded mail, a generated self-signed certificate and a 0600 session secret
+(the secret reaches the server through its environment, never its arguments)
+and is removed afterwards unless `--bench-keep` is given or the run failed.
+
+### What a run does
+
+1. Writes a single-node server-role config on loopback with only keys that
+   v0.17.0 and later builds both accept (a test pins the key list), on ports
+   picked once. A single node stores its own Raft address, so every run restarts
+   on the same ports.
+2. Seeds once with the existing seed code (default 20 accounts x 25 messages in
+   the default size mix, 500 messages over SMTP), appends one 4 KiB and one 1
+   MiB message to a dedicated account for the fetch pass, waits for the server
+   to deliver and index everything, stops it cleanly and keeps the bytes.
+3. For each run, from a fresh copy of those bytes: clean start timed from exec
+   to `/metrics` and the IMAP greeting both answering, an idle wait, then SMTP
+   offered at 100 messages a second for 10 s (above what any build here
+   delivers, so the run measures the server) with IMAP clients, DAV clients, the
+   delivery probe and a 2 s `/metrics` sampler beside it. The clients and the
+   probe start 3 s earlier and end with the SMTP load. Then a wait until the
+   server has delivered and indexed what it accepted, the fetch pass, a clean
+   stop and a walk of the data directory, and a second start with the
+   `derived-indexes.clean` marker removed (the rebuild start) for idle readings.
+
+### What each figure means
+
+| Figure | How it is computed |
+|---|---|
+| Delivered messages a second, index keeping up | Messages the SMTP generator got accepted, over the time from the first send until the pipeline spool (every file under `spool/` except `quarantine/` and `error/`), `bongo_queue_depth` and `bongo_search_index_backlog` were all empty on four looks 250 ms apart. The backlog gauge alone is not enough: when the indexer queue is full the server indexes inline and the gauge stays low. |
+| Drain | The part of that window after the last message was accepted. |
+| Search lag, delivery delay | The delivery probe: one message every 2 s to its own account, timed until visible over IMAP and until found by SEARCH. Under this burst the lag is the index backlog. |
+| IMAP login and command latency, DAV latency | The `clients` summary (p50, p95, p99). Its histogram buckets are powers of two, so a quantile can read up to 2x high and moves in steps of 2x. DAV uses Basic auth with a password check on every request, so its login is the first authenticated request of each DAV client (`dav_login`); the other DAV operations are its commands. |
+| Fetch small, large | 200 repeats of `UID FETCH BODY.PEEK[]` of the 4 KiB and the 1 MiB message on one connection after 10 discarded warm-ups; exact p50 and p99 from the raw samples. |
+| Startup, clean and rebuild | Time from exec to ready (above). The rebuild start re-indexes all mail before it listens, so it grows with the store. |
+| Resident memory, open files | During the load from the sampler (avg and max), and idle after each start, from `process_resident_memory_bytes` and `process_open_fds`. If the server did not expose them the benchmark reads the process from the operating system and the report names the source. |
+| Raft writes, FSM applies, WAL fsyncs per message | Growth of `bongo_raft_apply_seconds_count`, `bongo_raft_fsm_apply_seconds_count` and `bongo_pebble_wal_fsync_seconds_count` between a scrape before the SMTP load and one after the drain (one process lifetime), over accepted messages. The window also holds the probe's and the clients' writes. A counter that went backwards, or no accepted message, gives "not measured" with the reason, never a number. |
+| Disk | A walk of the benchmark's own data directory after the clean stop (the US-S1 classifier): allocated and apparent bytes, files, bytes per message, the ratio to the raw seeded bytes, and each component. It includes the fixed cost of an empty node; docs/storage.md separates that out and has the shape study. The benchmark does not call `loadgen storage`, which measures the tree it was built from, not the binary under test. |
+
+The report's `figures` are the median of the runs (the mean when there are two);
+`runs` holds each run.
+
+### Agreement between runs
+
+After the runs, every figure that report-compare gates is compared between each
+pair of runs with the report-compare rule (within `--bench-threshold` percent,
+10 by default; 0 against 0 agrees, 0 against anything else does not, a figure
+one run lacks does not). The report lists every figure that disagrees under
+`agreement.disagree`, sets `runs_agree`, and the summary says "runs do not
+agree on: ...". The command then exits 5. There is no noise floor and nothing is
+tuned to make runs agree. Other work on the machine, and the 2x steps of the
+clients' latency buckets, make runs disagree; run the benchmark when the
+machine is quiet, and read an agreeing run as evidence, not a disagreeing one as
+a verdict.
+
+### Checking a change against a baseline
+
+`report-compare` reads two reports (a load-test report or a benchmark report)
+and `--report-compare-gate regression` fails (exit 5) only on a figure worse by
+more than the threshold, a figure one report lacks, or a higher error rate.
+Each figure carries a direction (lower is better for latency, memory, open
+files, disk and per-message counts; higher for throughput); a figure with no
+direction counts as worse. The default gate, `agree`, is unchanged: any
+difference outside the threshold, better or worse, exits 5.
+
+### v0.17.0 against main
+
+Both builds were measured with the same loadgen, the same plan (20 accounts x
+25 messages, seed 1, 500 messages) and the same load, two runs each, one after
+the other on one machine.
+
+| | v0.17.0 | main |
+|---|---|---|
+| Commit | 517e6b56 | f571545f3968 |
+| Machine | Apple M3 Max, 16 CPUs, macOS 27.2.1 | same |
+| File system | APFS | APFS |
+| Built with | Go 1.27.4 (`go build ./cmd/bongo` in a detached worktree of the tag) | same |
+
+**Read this before the numbers.** The machine was shared with other heavy work
+for the whole measurement: the load average was about 5 before the main runs
+started and about 90 while the v0.17.0 runs finished. The runs of both builds disagree with
+each other (28 gated figures for main, 38 for v0.17.0), so every latency and
+throughput figure below is a rough indication, not a baseline to hold a change
+to. The Raft write, FSM apply, fsync per message and disk figures agree between runs
+of both builds; startup and idle memory and open files do not always. Linux ext4 figures are still to come, and
+the benchmark must be rerun on a quiet machine, and on the Linux machine the
+US-P2 target is set on, before a target is derived from it.
+
+Figures are the mean of two runs. The command for each was
+`loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test --bench-bongo-bin BIN --bench-dir DIR --bench-label VERSION`
+with the defaults; report files were kept outside the repository.
+
+| Figure | v0.17.0 | main |
+|---|---|---|
+| Delivered messages a second, index keeping up (999 accepted) | 5.18 | 6.30 |
+| Drain after the last message (s) | 183.9 | 149.5 |
+| Search lag p50 / p99 (ms) | 61,499 / 170,915 | 58,983 / 136,767 |
+| IMAP login p50 / p99 (ms) | 131 / 228 | 109 / 109 |
+| IMAP FETCH headers p50 / p99 (ms) | 24.6 / 105.8 | 16.4 / 43.1 |
+| DAV login p50 / p99 (ms) | 64.8 / 86.6 | 63.7 / 64.4 |
+| DAV PROPFIND p50 / p99 (ms) | 65.5 / 275.3 | 65.5 / 157.5 |
+| Fetch 4 KiB p50 / p99 (ms) | 0.303 / 11.74 | 0.344 / 5.51 |
+| Fetch 1 MiB p50 / p99 (ms) | 2.02 / 50.6 | 1.65 / 17.6 |
+| Startup, clean (ms) | 1,904 | 1,854 |
+| Startup, rebuild (ms) | 195,338 | 211,416 |
+| Resident memory during load, avg / max (MB) | 526 / 704 | 523 / 707 |
+| Resident memory, idle after clean start (MB) | 70.2 | 68.0 |
+| Resident memory, idle after rebuild start (MB) | 1,488 | 2,047 |
+| Open files, idle after clean start | 111 | 32 |
+| Open files, idle after rebuild start | 131 | 35 |
+| Raft writes, FSM applies per message | 1.009, 1.009 | 1.009, 1.009 |
+| WAL fsyncs per message | 3.02 | 3.02 |
+| Disk, allocated bytes per message (whole node) | 1,069,297 | 1,035,635 |
+| Disk, allocated over raw seeded bytes | 15.1 | 14.6 |
+| Disk files | 3,119 | 3,117 |
+
+Disk by component (allocated, main): Bleve per-user indexes 416 MiB, blobs 75
+MiB, per-user SQLite 3.1 MiB, Pebble 1.5 MiB, Bleve GAL 0.26 MiB. The search
+index, not the mail, is most of the disk (docs/storage.md has the shape study).
+The idle memory after the rebuild start (1.5 to 2 GB for 500 messages that
+include 1 MiB ones) and the rebuild start itself (over three minutes) are the
+figures to watch in the storage and indexing stories; the memory difference
+between the two builds is inside the noise of these runs.
+
+report-compare of the two reports (`--report-compare-gate regression`,
+baseline v0.17.0, candidate main; exit 5 because of the 10 figures marked worse):
+
+```
+101 measured results, 43 outside the 10% threshold or missing (10 worse, 33 better)
+10 regressions (worse, missing or a higher error rate)
+```
+
+The 15 error counts of the two reports are compared by rate (errors over
+attempts, from the attempt counts of the same report); both builds had no
+errors except one unsent message in each, so no error rate differs.
+
+Follow-up (to be scheduled in the 1.0 criteria PRD, not a task row): rerun this
+baseline on a quiet machine, and on Linux ext4, until the two runs of each build
+agree; until then this table is not a reference to hold a change to.
+
+Among the headline figures it marks better: delivered a second (+21.7%), the
+IMAP login and DAV login p99, fetch p99 for both sizes, and idle open files
+(111 and 131 against 32 and 35, the effect of the bounded caches above). It
+marks worse: idle memory after the rebuild start (+37.5%), fetch small p50
+(+13.5%, 0.30 against 0.34 ms), the IMAP whole-message fetch percentiles of the
+clients, server CPU and the WAL fsync percentiles (the last three move with the
+load on the machine). With the runs disagreeing as described, none of
+these differences should be read as a measured change between the builds.
+
+Limits of this baseline: two runs per build; one machine; the rebuild-start and
+the load figures vary run to run on a loaded machine; the plan is small so that
+a run takes about ten minutes (the rebuild start dominates); POP3 is not
+exercised; Linux ext4 figures are still to come.

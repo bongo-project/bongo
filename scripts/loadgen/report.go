@@ -80,7 +80,7 @@ Exit 0 ok, 1 failed, 2 refused.
 // reportedClientOps are the client operations the report carries. Connects
 // and the cheap POP3 steps are left out: the summary file has them all.
 var reportedClientOps = []string{
-	opLogin, opFetchHeaders, opFetchBody, opDAVPropfind, opDAVReport, opDAVPut,
+	opLogin, opFetchHeaders, opFetchBody, opDAVPropfind, opDAVReport, opDAVPut, opDAVLogin,
 	opPOP3Login, opPOP3Retr, opPOP3Quit,
 }
 

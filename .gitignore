@@ -67,4 +67,6 @@ tmp/
 # Deslop duplicate-analysis cache
 .deslop/
 storage-report.json
+bench-report.json
+bench-report.md
 /loadgen

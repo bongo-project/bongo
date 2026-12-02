@@ -36,6 +36,8 @@ type Config struct {
 	Bulk bulkOptions
 	// Storage holds the storage subcommand's options.
 	Storage storageOptions
+	// Bench holds the bench subcommand's options.
+	Bench benchOptions
 	// Source is the --source-addr list shared by every dialler.
 	Source sourceAddrs
 }

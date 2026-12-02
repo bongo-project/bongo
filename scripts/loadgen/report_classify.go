@@ -22,6 +22,24 @@ const (
 	kindBookkeeping
 )
 
+// metricDir says which way a measured result moves when it gets better.
+type metricDir int
+
+const (
+	// dirNone is a result with no known direction: any move beyond the
+	// threshold is treated as worse, so a new figure fails safe.
+	dirNone metricDir = iota
+	// dirLower is better when smaller: latency, memory, files, bytes.
+	dirLower
+	// dirHigher is better when larger: throughput.
+	dirHigher
+)
+
+// benchPrefix is the key prefix of the figures of a baseline benchmark
+// report. Its figures follow the same table as a load report's, so the
+// prefix is dropped before a key is classified.
+const benchPrefix = "figures."
+
 // metricClasses classifies every numeric key a report can hold. A "*" matches
 // exactly one path segment. The completeness test flattens a fully populated
 // report and fails on a key no entry matches, so a new field must be placed
@@ -29,71 +47,104 @@ const (
 var metricClasses = []struct {
 	pattern string
 	kind    metricKind
+	dir     metricDir
 }{
-	{"throughput.accepted_per_second", kindMeasured},
-	{"throughput.accepted_messages", kindBookkeeping},
-	{"throughput.elapsed_seconds", kindBookkeeping},
-	{"throughput.sink_messages", kindBookkeeping},
+	{"throughput.accepted_per_second", kindMeasured, dirHigher},
+	{"throughput.accepted_messages", kindBookkeeping, dirNone},
+	{"throughput.elapsed_seconds", kindBookkeeping, dirNone},
+	{"throughput.sink_messages", kindBookkeeping, dirNone},
 
-	{"smtp_latency.p50_ms", kindMeasured},
-	{"smtp_latency.p95_ms", kindMeasured},
-	{"smtp_latency.p99_ms", kindMeasured},
-	{"smtp_latency.max_ms", kindShown},
-	{"smtp_latency.count", kindBookkeeping},
+	{"smtp_latency.p50_ms", kindMeasured, dirLower},
+	{"smtp_latency.p95_ms", kindMeasured, dirLower},
+	{"smtp_latency.p99_ms", kindMeasured, dirLower},
+	{"smtp_latency.max_ms", kindShown, dirNone},
+	{"smtp_latency.count", kindBookkeeping, dirNone},
 
-	{"errors.*", kindError},
+	{"errors.*", kindError, dirNone},
 
-	{"delivery_delay.p50_ms", kindMeasured},
-	{"delivery_delay.p95_ms", kindMeasured},
-	{"delivery_delay.p99_ms", kindMeasured},
-	{"delivery_delay.max_ms", kindShown},
-	{"delivery_delay.lost", kindError},
-	{"delivery_delay.count", kindBookkeeping},
-	{"delivery_delay.sent", kindBookkeeping},
-	{"delivery_delay.seen", kindBookkeeping},
-	{"delivery_delay.seen_by_noop", kindBookkeeping},
-	{"delivery_delay.visible_before_accept", kindBookkeeping},
-	{"delivery_delay.unresolved", kindBookkeeping},
+	{"delivery_delay.p50_ms", kindMeasured, dirLower},
+	{"delivery_delay.p95_ms", kindMeasured, dirLower},
+	{"delivery_delay.p99_ms", kindMeasured, dirLower},
+	{"delivery_delay.max_ms", kindShown, dirNone},
+	{"delivery_delay.lost", kindError, dirNone},
+	{"delivery_delay.count", kindBookkeeping, dirNone},
+	{"delivery_delay.sent", kindBookkeeping, dirNone},
+	{"delivery_delay.seen", kindBookkeeping, dirNone},
+	{"delivery_delay.seen_by_noop", kindBookkeeping, dirNone},
+	{"delivery_delay.visible_before_accept", kindBookkeeping, dirNone},
+	{"delivery_delay.unresolved", kindBookkeeping, dirNone},
 
-	{"search_lag.p50_ms", kindMeasured},
-	{"search_lag.p95_ms", kindMeasured},
-	{"search_lag.p99_ms", kindMeasured},
-	{"search_lag.max_ms", kindShown},
-	{"search_lag.not_found", kindError},
-	{"search_lag.count", kindBookkeeping},
-	{"search_lag.found", kindBookkeeping},
-	{"search_lag.resolution_ms", kindBookkeeping},
+	{"search_lag.p50_ms", kindMeasured, dirLower},
+	{"search_lag.p95_ms", kindMeasured, dirLower},
+	{"search_lag.p99_ms", kindMeasured, dirLower},
+	{"search_lag.max_ms", kindShown, dirNone},
+	{"search_lag.not_found", kindError, dirNone},
+	{"search_lag.count", kindBookkeeping, dirNone},
+	{"search_lag.found", kindBookkeeping, dirNone},
+	{"search_lag.resolution_ms", kindBookkeeping, dirNone},
 
-	{"clients.ops.*.p50_ms", kindMeasured},
-	{"clients.ops.*.p95_ms", kindMeasured},
-	{"clients.ops.*.p99_ms", kindMeasured},
-	{"clients.ops.*.max_ms", kindShown},
-	{"clients.ops.*.errors", kindError},
-	{"clients.ops.*.count", kindBookkeeping},
+	{"clients.ops.*.p50_ms", kindMeasured, dirLower},
+	{"clients.ops.*.p95_ms", kindMeasured, dirLower},
+	{"clients.ops.*.p99_ms", kindMeasured, dirLower},
+	{"clients.ops.*.max_ms", kindShown, dirNone},
+	{"clients.ops.*.errors", kindError, dirNone},
+	{"clients.ops.*.count", kindBookkeeping, dirNone},
 
-	{"server.cpu_cores_avg", kindMeasured},
-	{"server.cpu_cores_max", kindMeasured},
-	{"server.resident_memory_bytes.avg", kindMeasured},
-	{"server.resident_memory_bytes.max", kindMeasured},
-	{"server.open_fds.avg", kindMeasured},
-	{"server.open_fds.max", kindMeasured},
-	{"server.blob_bytes_growth", kindMeasured},
-	{"server.blobs_growth", kindMeasured},
-	{"server.wal_fsync_p50_upper_ms", kindMeasured},
-	{"server.wal_fsync_p95_upper_ms", kindMeasured},
-	{"server.wal_fsync_p99_upper_ms", kindMeasured},
-	{"server.wal_fsync_interval_p99_max_upper_ms", kindMeasured},
-	{"server.wal_fsync_p50_over_ms", kindMeasured},
-	{"server.wal_fsync_p95_over_ms", kindMeasured},
-	{"server.wal_fsync_p99_over_ms", kindMeasured},
-	{"server.wal_fsync_interval_p99_max_over_ms", kindMeasured},
-	{"server.samples", kindBookkeeping},
-	{"server.failed_scrapes", kindBookkeeping},
-	{"server.max_gap_seconds", kindBookkeeping},
-	{"server.restarts_seen", kindBookkeeping},
-	{"server.wal_fsync_count", kindBookkeeping},
-	{"server.samples_file.*", kindBookkeeping},
-	{"server.raw_scrapes_file.*", kindBookkeeping},
+	{"server.cpu_cores_avg", kindMeasured, dirLower},
+	{"server.cpu_cores_max", kindMeasured, dirLower},
+	{"server.resident_memory_bytes.avg", kindMeasured, dirLower},
+	{"server.resident_memory_bytes.max", kindMeasured, dirLower},
+	{"server.open_fds.avg", kindMeasured, dirLower},
+	{"server.open_fds.max", kindMeasured, dirLower},
+	{"server.blob_bytes_growth", kindMeasured, dirLower},
+	{"server.blobs_growth", kindMeasured, dirLower},
+	{"server.wal_fsync_p50_upper_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_p95_upper_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_p99_upper_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_interval_p99_max_upper_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_p50_over_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_p95_over_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_p99_over_ms", kindMeasured, dirLower},
+	{"server.wal_fsync_interval_p99_max_over_ms", kindMeasured, dirLower},
+	{"server.samples", kindBookkeeping, dirNone},
+	{"server.failed_scrapes", kindBookkeeping, dirNone},
+	{"server.max_gap_seconds", kindBookkeeping, dirNone},
+	{"server.restarts_seen", kindBookkeeping, dirNone},
+	{"server.wal_fsync_count", kindBookkeeping, dirNone},
+	{"server.samples_file.*", kindBookkeeping, dirNone},
+	{"server.raw_scrapes_file.*", kindBookkeeping, dirNone},
+
+	// The baseline benchmark (loadgen bench). Its figures sit under
+	// "figures." and the load sections above sit there too.
+	{"delivery.delivered_per_second", kindMeasured, dirHigher},
+	{"delivery.drain_seconds", kindMeasured, dirLower},
+	{"delivery.accepted_messages", kindBookkeeping, dirNone},
+	{"delivery.window_seconds", kindBookkeeping, dirNone},
+	{"fetch.*.p50_ms", kindMeasured, dirLower},
+	{"fetch.*.p99_ms", kindMeasured, dirLower},
+	{"fetch.*.max_ms", kindShown, dirNone},
+	{"fetch.*.count", kindBookkeeping, dirNone},
+	{"startup.clean_ms", kindMeasured, dirLower},
+	{"startup.rebuild_ms", kindMeasured, dirLower},
+	{"idle.resident_memory_bytes", kindMeasured, dirLower},
+	{"idle.open_fds", kindMeasured, dirLower},
+	{"idle.clean_resident_memory_bytes", kindMeasured, dirLower},
+	{"idle.clean_open_fds", kindMeasured, dirLower},
+	{"raft.writes_per_message", kindMeasured, dirLower},
+	{"raft.fsm_applies_per_message", kindMeasured, dirLower},
+	{"raft.fsyncs_per_message", kindMeasured, dirLower},
+	{"disk.total_allocated_bytes", kindMeasured, dirLower},
+	{"disk.total_apparent_bytes", kindMeasured, dirLower},
+	{"disk.allocated_bytes_per_message", kindMeasured, dirLower},
+	{"disk.apparent_bytes_per_message", kindMeasured, dirLower},
+	{"disk.ratio_to_raw", kindMeasured, dirLower},
+	{"disk.files", kindMeasured, dirLower},
+	{"disk.inodes", kindMeasured, dirLower},
+	{"disk.components.*.allocated_bytes", kindMeasured, dirLower},
+	{"disk.components.*.files", kindMeasured, dirLower},
+	{"disk.messages", kindBookkeeping, dirNone},
+	{"disk.raw_seeded_bytes", kindBookkeeping, dirNone},
+	{"agreement.*", kindBookkeeping, dirNone},
 }
 
 func patternMatches(pattern, key string) bool {
@@ -111,12 +162,30 @@ func patternMatches(pattern, key string) bool {
 
 // classifyMetric returns the kind of key and whether the table names it.
 func classifyMetric(key string) (metricKind, bool) {
+	c, ok := classEntry(key)
+	return c.kind, ok
+}
+
+// directionOf returns which way a measured key improves. A key the table does
+// not name has none.
+func directionOf(key string) metricDir {
+	c, _ := classEntry(key)
+	return c.dir
+}
+
+type classResult struct {
+	kind metricKind
+	dir  metricDir
+}
+
+func classEntry(key string) (classResult, bool) {
+	key = strings.TrimPrefix(key, benchPrefix)
 	for _, c := range metricClasses {
 		if patternMatches(c.pattern, key) {
-			return c.kind, true
+			return classResult{c.kind, c.dir}, true
 		}
 	}
-	return kindMeasured, false
+	return classResult{kind: kindMeasured}, false
 }
 
 // errorRow is one error count of both reports with its rate.
@@ -134,27 +203,37 @@ type reportComparison struct {
 	Bookkeeping int
 	BadMeasured int
 	BadErrors   int
+	// Worse and Better count measured results outside the threshold by
+	// direction. Regressions is what --report-compare-gate regression fails
+	// on: worse results, missing results and error rates that rose.
+	Worse, Better, Regressions int
 }
 
 // attemptsFor returns the number of attempts an error count is a share of,
 // from the flattened report holding it. The unsent count is not an attempt.
 func attemptsFor(key string, flat map[string]float64) float64 {
+	// A bench document holds the same keys under benchPrefix.
+	prefix := ""
+	if strings.HasPrefix(key, benchPrefix) {
+		prefix = benchPrefix
+		key = strings.TrimPrefix(key, benchPrefix)
+	}
 	switch {
 	case strings.HasPrefix(key, "errors."):
-		n := flat["throughput.accepted_messages"]
+		n := flat[prefix+"throughput.accepted_messages"]
 		for k, v := range flat {
-			if strings.HasPrefix(k, "errors.") && k != "errors.unsent" {
+			if strings.HasPrefix(k, prefix+"errors.") && k != prefix+"errors.unsent" {
 				n += v
 			}
 		}
 		return n
 	case key == "delivery_delay.lost":
-		return flat["delivery_delay.sent"]
+		return flat[prefix+"delivery_delay.sent"]
 	case key == "search_lag.not_found":
-		return flat["search_lag.found"] + flat["search_lag.not_found"]
+		return flat[prefix+"search_lag.found"] + flat[prefix+"search_lag.not_found"]
 	case strings.HasPrefix(key, "clients.ops."):
-		prefix := strings.TrimSuffix(key, ".errors")
-		return flat[prefix+".count"] + flat[key]
+		base := strings.TrimSuffix(key, ".errors")
+		return flat[prefix+base+".count"] + flat[prefix+key]
 	}
 	return 0
 }
@@ -203,6 +282,16 @@ func compareReports(base, cand map[string]float64, threshold float64) reportComp
 			r.Agree, r.Verdict = true, "not gated"
 		} else if !r.Agree {
 			out.BadMeasured++
+			r.Change = changeOf(r)
+			switch {
+			case r.Verdict == "missing" || r.Change == "worse":
+				out.Regressions++
+				if r.Change == "worse" {
+					out.Worse++
+				}
+			case r.Change == "better":
+				out.Better++
+			}
 		}
 		out.Measured = append(out.Measured, r)
 	}
@@ -232,10 +321,36 @@ func compareReports(base, cand map[string]float64, threshold float64) reportComp
 		}
 		if !row.Agree {
 			out.BadErrors++
+			// A rate that fell is an improvement; one that rose, or a
+			// count only one report has, is a regression.
+			if row.Verdict == "missing" || cr > br {
+				out.Regressions++
+			}
 		}
 		out.Errors = append(out.Errors, row)
 	}
 	return out
+}
+
+// changeOf says whether a measured result outside the threshold got worse or
+// better, by the direction its key improves in. A key with no direction is
+// worse: a figure added later fails safe. A missing result has no change.
+func changeOf(r metricRow) string {
+	if r.Base == nil || r.Cand == nil {
+		return ""
+	}
+	delta := *r.Cand - *r.Base
+	switch directionOf(r.Name) {
+	case dirLower:
+		if delta < 0 {
+			return "better"
+		}
+	case dirHigher:
+		if delta > 0 {
+			return "better"
+		}
+	}
+	return "worse"
 }
 
 func fmtRate(v *float64) string {
