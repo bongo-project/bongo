@@ -384,7 +384,7 @@ func TestBatchedIndexMetaMatchesServerCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := func(dir string) string {
-		raw, err := os.ReadFile(filepath.Join(dir, "search", "users", "u1", "index_meta.json"))
+		raw, err := os.ReadFile(filepath.Join(dir, "search", "users", UserBucket("u1"), "u1", "index_meta.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +394,7 @@ func TestBatchedIndexMetaMatchesServerCreated(t *testing.T) {
 		t.Errorf("index_meta.json differs:\nserver  %s\nbatched %s", ra, rb)
 	}
 	// Opening with plain bleve.Open, as the server does, must work.
-	idx, err := bleve.Open(filepath.Join(dirB, "search", "users", "u1"))
+	idx, err := bleve.Open(filepath.Join(dirB, "search", "users", UserBucket("u1"), "u1"))
 	if err != nil {
 		t.Fatal(err)
 	}

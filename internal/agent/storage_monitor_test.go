@@ -58,6 +58,7 @@ func TestNewAgentStorageMonitor(t *testing.T) {
 			cfg.Server.Role = "dev"
 			cfg.SMTP.Enabled = false
 			cfg.Storage.MinFreeMB = tt.minFree
+			cfg.Storage.MinFreeInodes = 0 // the inode guard has its own monitor test
 			cfg.Cluster.Raft.DataDir = "/nonexistent/raft-must-not-be-sampled"
 			a, err := NewAgent(cfg, testLogger())
 			if err != nil {

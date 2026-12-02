@@ -30,7 +30,7 @@ func realMapping(t *testing.T) (mappingJSON []byte, userID string) {
 	if err := sm.Close(); err != nil {
 		t.Fatal(err)
 	}
-	b, err := readMapping(filepath.Join(dir, "search", "users", userID))
+	b, err := readMapping(searchIndexDir(dir, userID))
 	if err != nil {
 		t.Fatal(err)
 	}

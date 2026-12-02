@@ -207,6 +207,7 @@ TLS as well as raft transport.
 | `storage.max_open_user_dbs` | `NewAgent` -> `store.NewMetadataManager(WithMaxOpen)`; read once, `maxOpen` is a plain int under the manager lock | ctor | RESTART |
 | `storage.max_open_search_indexes` | `NewAgent` -> `store.NewSearchManager(WithMaxOpenIndexes)`; read once, `maxOpen` is a plain int under the manager lock | ctor | RESTART |
 | `storage.min_free_mb` | `NewAgent` -> `diskspace.New` (sampled every 10 s); gates SMTP MAIL, IMAP APPEND, web compose/import, CalDAV/CardDAV PUT | ctor | RESTART |
+| `storage.min_free_inodes` | `NewAgent` -> `diskspace.Monitor.SetMinFreeInodes` (same sampler as `min_free_mb`; free inodes from statfs `Ffree`, skipped where the filesystem reports none); gates the same write paths | ctor | RESTART |
 | `storage.blob_gc` | `agent.go:1559` (log), `agent.go:1605` (`blobGCPass`) | tick: reads `a.Config.Storage.BlobGCMode()` every 15 min (`orphanGCInterval`, `agent.go:1530`) | RESTART in increment 1 (see 4.3) |
 
 `smtp`

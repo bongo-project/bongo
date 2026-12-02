@@ -223,7 +223,7 @@ the named composite command: never Put them directly.
 /queue/bounced/{id}                  → bounced outbound message
 
 # Blob store (content-addressable, separate from Pebble)
-/data/blobs/{first-2-hex}/{sha256-hash} → raw file content
+/data/blobs/{2 hex}/{2 hex}/{sha256-hash} → raw file content (a blob at the older one-level path /data/blobs/{2 hex}/{sha256-hash} is still read and moved by a background pass; docs/storage.md)
 ```
 
 Only MailMeta and the outbound queue reference blobs; events, contacts and tasks are

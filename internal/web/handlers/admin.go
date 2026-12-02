@@ -220,6 +220,15 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		Build:  version.Info(),
 	}
 	health.StorageLow = h.storage != nil && h.storage.Low()
+	if d, ok := h.storage.(interface {
+		LowBytes() bool
+		LowInodes() bool
+	}); ok && h.storage != nil {
+		// A monitor that reports the two resources apart lets the page name
+		// the one that ran short.
+		health.StorageLow = d.LowBytes()
+		health.StorageLowInodes = d.LowInodes()
+	}
 	health.ACME = h.acmeNotice(time.Now())
 
 	// Raft state.
@@ -243,7 +252,7 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 
 	// Blob stats.
 	if h.blobs != nil {
-		health.BlobCount, health.BlobSize = h.blobs.Stats()
+		health.BlobCount, health.BlobSize, health.BlobStatsKnown = h.blobs.Stats()
 		health.StorageKnown = true
 	}
 

@@ -546,6 +546,11 @@ Not planned:
    phrase is served as a match of all its words in any order (US-S2). The
    index falls to 0.07x to 0.11x of its v0.18 size; exact phrase order is not
    worth the 79% of the index that term vectors cost.
+6. (operator, 2026-12-02) Blobs use a fixed two-level fan-out
+   (`{2 hex}/{2 hex}/{hash}`). Below about 500,000 blobs this costs about one
+   extra inode and 4 KiB per blob on ext4, so the "at most 2 inodes a message"
+   target is missed for small stores by decision; an adaptive second level
+   was not built.
 
 ### 8.2 Candidates for later
 

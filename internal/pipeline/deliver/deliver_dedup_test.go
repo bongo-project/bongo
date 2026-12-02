@@ -139,10 +139,10 @@ func TestDeliverDedupSharedAttachment(t *testing.T) {
 	att := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5Cg", 60)
 
 	deliver(t, proc, multipartWithAttachment("first message", att), "hash1")
-	countAfterFirst, _ := bs.Stats()
+	countAfterFirst, _, _ := bs.Stats()
 
 	deliver(t, proc, multipartWithAttachment("a totally different second one", att), "hash2")
-	countAfterSecond, _ := bs.Stats()
+	countAfterSecond, _, _ := bs.Stats()
 
 	// The second delivery adds only its skeleton blob; the attachment is reused.
 	if grew := countAfterSecond - countAfterFirst; grew != 1 {

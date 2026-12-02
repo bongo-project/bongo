@@ -103,6 +103,25 @@ func perItem(a int64, n int64) *float64 {
 	return &v
 }
 
+// ext4DefaultInodeRatio is mke2fs's default bytes-per-inode: one inode for
+// every 16,384 bytes of capacity (inode_ratio in /etc/mke2fs.conf, which a
+// distribution can change: check the conf on the host that is sized). A
+// workload that allocates fewer bytes per inode than this runs out of inodes
+// before it runs out of space.
+const ext4DefaultInodeRatio = 16384
+
+// inodeVerdict reports the allocated bytes per inode of a set of files and
+// whether a default ext4 would run out of inodes before bytes under that mix.
+// Both are nil when either figure is zero.
+func inodeVerdict(allocated, inodes int64) (perInode *float64, inodesFirst *bool) {
+	if allocated <= 0 || inodes <= 0 {
+		return nil, nil
+	}
+	v := float64(allocated) / float64(inodes)
+	first := v < ext4DefaultInodeRatio
+	return &v, &first
+}
+
 // shapeFigures are the derived numbers of one loaded shape.
 type shapeFigures struct {
 	// DiskTotal is the closed walk less the baseline node, in allocated bytes.
@@ -118,6 +137,12 @@ type shapeFigures struct {
 	InodesPerMessage *float64 `json:"inodes_per_message"`
 	FilesPerAccount  *float64 `json:"files_per_account"`
 	InodesPerAccount *float64 `json:"inodes_per_account"`
+	// BytesPerInode is the whole node's allocated bytes over its inodes (files
+	// plus directories), less the baseline node. InodesRunOutFirst is true when
+	// that is below ext4's default inode ratio, so a default ext4 of this
+	// shape would be out of inodes with space left.
+	BytesPerInode     *float64 `json:"allocated_bytes_per_inode"`
+	InodesRunOutFirst *bool    `json:"inodes_run_out_before_bytes_on_default_ext4"`
 	// Marginal is the per-message cost with the fixed cost of the accounts
 	// taken out; MarginalByClass is the same per class.
 	Marginal        *unitCost            `json:"marginal_per_message"`
@@ -138,6 +163,7 @@ func deriveFigures(shape, baseline *walkResult, users int, messages, rawBytes in
 	f.InodesPerMessage = perItem(net.Inodes(), messages)
 	f.FilesPerAccount = perItem(net.Files, int64(users))
 	f.InodesPerAccount = perItem(net.Inodes(), int64(users))
+	f.BytesPerInode, f.InodesRunOutFirst = inodeVerdict(net.Allocated, net.Inodes())
 	f.Marginal = messageCost(shape.Total, baseline.Total, users, acct, messages)
 	f.MarginalByClass = map[string]*unitCost{}
 	for _, cls := range storageClasses {

@@ -23,7 +23,7 @@ func runBulkCheckCmd(t *testing.T, a, b string) (int, string) {
 // what a loader that skipped or lost an index write leaves behind.
 func dropIndexRow(t *testing.T, dir string) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "metadata", "users", "*.db"))
+	files, err := filepath.Glob(filepath.Join(dir, "metadata", "users", "*", "*.db"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no user index files in %s: %v", dir, err)
 	}

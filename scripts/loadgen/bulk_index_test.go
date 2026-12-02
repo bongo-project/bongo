@@ -57,7 +57,7 @@ func indexUsers(t *testing.T, dir string) map[string]string {
 		if err := proto.Unmarshal(val, &p); err != nil {
 			t.Fatal(err)
 		}
-		out[p.Email] = filepath.Join(dir, "search", "users", parts[2])
+		out[p.Email] = searchIndexDir(dir, parts[2])
 	}
 	return out
 }

@@ -260,7 +260,7 @@ func TestQueriesOrderAndGroups(t *testing.T) {
 // lacks, so creating them in the schema string would fail on every install.
 func TestOldDatabaseGainsHeaderColumnsAndIndexes(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "metadata", "users", "u1.db")
+	path := filepath.Join(dir, "metadata", "users", UserBucket("u1"), "u1.db")
 	m, err := NewMetadataManager(dir)
 	if err != nil {
 		t.Fatal(err)

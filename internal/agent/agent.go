@@ -102,6 +102,12 @@ type Agent struct {
 	// production.
 	blobSweepBeforeDelete func()
 
+	// blobGCWalkVisit, when set, is called for each blob the GC pass walks,
+	// from inside the walk. Tests use it to check that the pass holds no more
+	// hashes than the walk's own batches and the orphan candidates; it is nil
+	// in production.
+	blobGCWalkVisit func(store.BlobInfo)
+
 	// certs reloads the file-backed listener certificates (see certreload.go).
 	certs certReloader
 	// mailCert is the one holder IMAP and POP3 share (cluster.tls files).
@@ -313,6 +319,7 @@ type Agent struct {
 	pipelineCancel        context.CancelFunc
 	quarantinePurgeCancel context.CancelFunc
 	orphanGCCancel        context.CancelFunc
+	storageLayoutCancel   context.CancelFunc
 	usageCancel           context.CancelFunc
 	certsCancel           context.CancelFunc
 	// acme state: see acme.go. acmeTest is nil outside tests.
@@ -575,12 +582,16 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 	// (which also stores the Raft log), the blobs, the spool and the Raft
 	// snapshots; the snapshot directory is added in case it is a separate mount.
 	// cluster.raft.data_dir is a no-op key and is deliberately not sampled.
-	if minFree := cfg.Storage.MinFreeBytes(); minFree > 0 {
+	// The monitor guards inodes as well as bytes: either threshold above zero
+	// builds it, and a node that runs out of either refuses the same work.
+	minFree, minInodes := cfg.Storage.MinFreeBytes(), cfg.Storage.MinFreeInodeCount()
+	if minFree > 0 || minInodes > 0 {
 		dirs := []string{dataDir}
 		if cfg.Server.Role == "server" {
 			dirs = append(dirs, filepath.Join(dataDir, "raft-snapshots"))
 		}
 		a.Storage = diskspace.New(dirs, minFree, logger)
+		a.Storage.SetMinFreeInodes(minInodes)
 	}
 
 	// Open Pebble store.
@@ -1225,6 +1236,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	// apply, the queue worker, blob GC and reads never do.
 	if a.Storage != nil {
 		go a.Storage.Run(ctx)
+	}
+
+	// Move this node's blobs and per-user files to the current layout in the
+	// background. Reads follow both layouts meanwhile, so nothing waits.
+	if a.Blobs != nil || a.Metadata != nil || a.Search != nil {
+		layoutCtx, layoutCancel := context.WithCancel(ctx)
+		a.storageLayoutCancel = layoutCancel
+		a.goWorker("storage-layout", func() { a.runStorageLayout(layoutCtx) })
 	}
 
 	// Build the shared recipient resolver once and share it across compose,
@@ -3418,8 +3437,8 @@ func (a *Agent) logSweepCandidate(hash string, dryRun bool) {
 //
 // Split out for the same reason as deleteSweptBlobs: it makes the contract
 // testable without standing up a Raft leader.
-func (a *Agent) logBlobSweepPass(mtimes map[string]time.Time, referenced, current map[string]bool, deleted int, dryRun bool) {
-	a.logger.Debug("blob-gc: pass complete", "stored", len(mtimes), "referenced", len(referenced),
+func (a *Agent) logBlobSweepPass(stored int, referenced, current map[string]bool, deleted int, dryRun bool) {
+	a.logger.Debug("blob-gc: pass complete", "stored", stored, "referenced", len(referenced),
 		"candidates", len(current), "deleted", deleted, "dry_run", dryRun)
 }
 
@@ -3429,18 +3448,29 @@ func (a *Agent) logBlobSweepPass(mtimes map[string]time.Time, referenced, curren
 // also a candidate in the previous pass (prev) — a one-interval grace so a blob
 // written just before its referencing metadata is never reclaimed. current is
 // the candidate set to carry into the next pass.
+//
+// The GC itself does not build blobMTimes: it streams the store and applies
+// planBlobCandidate per blob. This map form stays for tests and tools.
 func planBlobSweep(referenced map[string]bool, blobMTimes map[string]time.Time, prev map[string]bool, cutoff time.Time) (current map[string]bool, toDelete []string) {
 	current = map[string]bool{}
 	for h, mt := range blobMTimes {
-		if referenced[h] || mt.After(cutoff) {
-			continue
-		}
-		current[h] = true
-		if prev[h] {
-			toDelete = append(toDelete, h)
-		}
+		toDelete = planBlobCandidate(h, mt, referenced, prev, cutoff, current, toDelete)
 	}
 	return current, toDelete
+}
+
+// planBlobCandidate is planBlobSweep for one blob. A hash seen twice in one
+// pass (a walk can meet a blob at its old and new path while it moves) is
+// listed for deletion once.
+func planBlobCandidate(h string, mt time.Time, referenced, prev map[string]bool, cutoff time.Time, current map[string]bool, toDelete []string) []string {
+	if referenced[h] || mt.After(cutoff) {
+		return toDelete
+	}
+	if prev[h] && !current[h] {
+		toDelete = append(toDelete, h)
+	}
+	current[h] = true
+	return toDelete
 }
 
 // reconfirmSweep re-checks each deletion candidate against a freshly collected
@@ -3589,32 +3619,36 @@ func (a *Agent) sweepOrphanedBlobs(prev map[string]bool, minAge time.Duration, d
 		// is not.
 		return map[string]bool{}
 	}
-	hashes, err := a.Blobs.List()
-	if err != nil {
+	// Stream the store one directory batch at a time and decide per blob:
+	// memory holds the reference set and the orphan candidates, never every
+	// stored hash. The same walk gives the gauges and re-seeds Stats.
+	cutoff := time.Now().Add(-minAge)
+	current := map[string]bool{}
+	var toDelete []string
+	var stored int
+	var totalBytes int64
+	if err := a.Blobs.Walk(context.Background(), func(b store.BlobInfo) error {
+		stored++
+		totalBytes += b.Size
+		toDelete = planBlobCandidate(b.Hash, b.ModTime, referenced, prev, cutoff, current, toDelete)
+		if a.blobGCWalkVisit != nil {
+			a.blobGCWalkVisit(b)
+		}
+		return nil
+	}); err != nil {
 		a.logger.Warn("blob-gc: listing blobs failed", "error", err)
 		// Same reasoning as the collectReferencedBlobs failure above.
 		return map[string]bool{}
 	}
-	// One stat per blob gives both the age the plan needs and the size the
-	// gauges report. A blob that vanished since the listing is skipped.
-	mtimes := make(map[string]time.Time, len(hashes))
-	var totalBytes int64
-	for _, h := range hashes {
-		if mt, size, err := a.Blobs.Stat(h); err == nil {
-			mtimes[h] = mt
-			totalBytes += size
-		}
-	}
-	// The gauges describe the store as listed, before this pass deletes
+	// The gauges describe the store as walked, before this pass deletes
 	// anything.
-	observability.BlobCount.Set(float64(len(mtimes)))
+	a.Blobs.SeedStats(stored, totalBytes)
+	observability.BlobCount.Set(float64(stored))
 	observability.BlobBytes.Set(float64(totalBytes))
 	observability.BlobGCReferenced.Set(float64(len(referenced)))
 	// Observed only from here: a pass that failed to mark or list did no
 	// sweep, and its short duration would skew the histogram.
 	defer func() { observability.BlobGCPassSeconds.Observe(time.Since(start).Seconds()) }()
-	cutoff := time.Now().Add(-minAge)
-	current, toDelete := planBlobSweep(referenced, mtimes, prev, cutoff)
 	candidates := len(toDelete)
 
 	if a.blobSweepBeforeDelete != nil {
@@ -3632,7 +3666,7 @@ func (a *Agent) sweepOrphanedBlobs(prev map[string]bool, minAge time.Duration, d
 	if candidates > 0 {
 		a.logger.Info("blob-gc: swept orphaned blobs", "candidates", candidates, "deleted", deleted, "dry_run", dryRun)
 	}
-	a.logBlobSweepPass(mtimes, referenced, current, deleted, dryRun)
+	a.logBlobSweepPass(stored, referenced, current, deleted, dryRun)
 	return current
 }
 
@@ -5571,6 +5605,9 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 	}
 	if a.blobSyncCancel != nil {
 		a.blobSyncCancel()
+	}
+	if a.storageLayoutCancel != nil {
+		a.storageLayoutCancel()
 	}
 	if a.orphanGCCancel != nil {
 		a.orphanGCCancel()

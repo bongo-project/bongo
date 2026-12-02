@@ -85,7 +85,7 @@ func TestHeaderBackfillFillsParticipantsForRevisionOneRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Written by v0.15: revision 1.
-	db, err := sql.Open("sqlite", filepath.Join(env.dir, "metadata", "users", "u1.db"))
+	db, err := sql.Open("sqlite", filepath.Join(env.dir, "metadata", "users", store.UserBucket("u1"), "u1.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

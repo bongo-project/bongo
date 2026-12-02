@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -571,7 +570,7 @@ func TestFindDanglingMailAfterBlobRemoval(t *testing.T) {
 	}
 
 	// The GC removes the blob out from under the metadata.
-	if err := os.Remove(filepath.Join(blobs.blobDir, hash[:2], hash)); err != nil {
+	if err := os.Remove(blobs.blobPath(hash)); err != nil {
 		t.Fatalf("removing blob: %v", err)
 	}
 

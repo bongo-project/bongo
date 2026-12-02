@@ -279,6 +279,10 @@ type StorageConfig struct {
 	// MinFreeMB is the free space, in MiB, below which the server refuses new
 	// mail, uploads and DAV writes (default 1024; 0 disables the check).
 	MinFreeMB int `hcl:"min_free_mb,optional" mapstructure:"min_free_mb"`
+	// MinFreeInodes is the free-inode count below which the server refuses the
+	// same new work as MinFreeMB does (default 100000; 0 disables the check).
+	// A filesystem that reports no inode total (btrfs, for one) is skipped.
+	MinFreeInodes int `hcl:"min_free_inodes,optional" mapstructure:"min_free_inodes"`
 	// MaxOpenUserDBs caps the per-user SQLite databases held open at once
 	// (default 256). Beyond it the least recently used database that is not
 	// in use is closed and reopened on next use. Each open database holds
@@ -307,6 +311,18 @@ const maxOpenSearchIndexesLimit = 4096
 // maxMinFreeMB bounds storage.min_free_mb at 1 TiB so the MiB-to-bytes
 // conversion cannot overflow.
 const maxMinFreeMB = 1 << 20
+
+// maxMinFreeInodes bounds storage.min_free_inodes at 2^32, well above any
+// filesystem's inode count, so a typo cannot disable all writes forever.
+const maxMinFreeInodes = 1 << 32
+
+// MinFreeInodeCount returns storage.min_free_inodes; 0 means disabled.
+func (s *StorageConfig) MinFreeInodeCount() uint64 {
+	if s.MinFreeInodes <= 0 {
+		return 0
+	}
+	return uint64(s.MinFreeInodes)
+}
 
 // MinFreeBytes returns storage.min_free_mb in bytes; 0 means disabled.
 func (s *StorageConfig) MinFreeBytes() uint64 {
@@ -1263,6 +1279,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("storage.min_free_mb: must be between 0 and %d, got %d", maxMinFreeMB, c.Storage.MinFreeMB)
 	}
 
+	if c.Storage.MinFreeInodes < 0 || int64(c.Storage.MinFreeInodes) > maxMinFreeInodes {
+		return fmt.Errorf("storage.min_free_inodes: must be between 0 and %d, got %d", int64(maxMinFreeInodes), c.Storage.MinFreeInodes)
+	}
+
 	if c.Storage.MaxOpenUserDBs < 1 || c.Storage.MaxOpenUserDBs > maxOpenUserDBsLimit {
 		return fmt.Errorf("storage.max_open_user_dbs: must be between 1 and %d, got %d", maxOpenUserDBsLimit, c.Storage.MaxOpenUserDBs)
 	}
@@ -1830,6 +1850,7 @@ func Defaults() *Config {
 			},
 			AttachmentDedupMinSize: "32KB",
 			MinFreeMB:              1024,
+			MinFreeInodes:          100000,
 			MaxOpenUserDBs:         256,
 			MaxOpenSearchIndexes:   128,
 		},

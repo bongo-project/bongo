@@ -26,7 +26,7 @@ func TestMetadataManagerDeleteUserRemovesFiles(t *testing.T) {
 		t.Fatalf("IndexMail: %v", err)
 	}
 
-	dbPath := filepath.Join(dir, "metadata", "users", userID+".db")
+	dbPath := filepath.Join(dir, "metadata", "users", UserBucket(userID), userID+".db")
 	if _, err := os.Stat(dbPath); err != nil {
 		// Layout differs between versions; locate it rather than guess.
 		matches, _ := filepath.Glob(filepath.Join(dir, "**", userID+".db"))

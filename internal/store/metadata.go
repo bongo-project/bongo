@@ -2,13 +2,16 @@ package store
 
 import (
 	"container/list"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -713,6 +716,10 @@ type MetadataManager struct {
 	openPeak int
 	// openedTotal counts every open since the manager was built.
 	openedTotal int
+
+	// legacyGone is set once a full MigrateUserFiles pass left no database at
+	// the legacy path, so a cache miss no longer stats it.
+	legacyGone atomic.Bool
 }
 
 // MetadataManagerOption configures a MetadataManager.
@@ -806,8 +813,14 @@ func (m *MetadataManager) acquireMode(userID string, background, readOnly bool) 
 			entry.refs++
 			return entry.index, m.releaser(entry), nil
 		}
+		// Not cached, so nothing holds the user's files open: the one safe
+		// moment to move a legacy database. Done before the existence check so
+		// a read-only call finds it.
+		if _, err := m.migrateUserLocked(userID); err != nil {
+			return nil, nil, fmt.Errorf("moving user index %q: %w", userID, err)
+		}
 		if readOnly {
-			if _, err := os.Stat(filepath.Join(m.usersDir, userID+".db")); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(m.dbPath(userID)); errors.Is(err, os.ErrNotExist) {
 				return nil, func() {}, nil
 			}
 		}
@@ -821,7 +834,10 @@ func (m *MetadataManager) acquireMode(userID string, background, readOnly bool) 
 		}
 	}
 
-	dbPath := filepath.Join(m.usersDir, userID+".db")
+	dbPath := m.dbPath(userID)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+		return nil, nil, fmt.Errorf("creating user index bucket for %q: %w", userID, err)
+	}
 	idx, err := newUserIndex(dbPath, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening user index %q: %w", userID, err)
@@ -966,13 +982,113 @@ func (m *MetadataManager) DeleteUser(userID string) error {
 		return fmt.Errorf("closing user index %q: %w", userID, err)
 	}
 
-	dbPath := filepath.Join(m.usersDir, userID+".db")
-	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("removing %q: %w", path, err)
+	// Both locations: a user not yet moved from the legacy layout, and one
+	// that was (or both, after an operator copy).
+	for _, dbPath := range []string{m.dbPath(userID), m.legacyDBPath(userID)} {
+		for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("removing %q: %w", path, err)
+			}
 		}
 	}
 	return nil
+}
+
+// dbPath is where a user's database lives: users/{bucket}/{id}.db.
+func (m *MetadataManager) dbPath(userID string) string {
+	return filepath.Join(m.usersDir, UserBucket(userID), userID+".db")
+}
+
+// legacyDBPath is where it lived before the bucketed layout: users/{id}.db.
+func (m *MetadataManager) legacyDBPath(userID string) string {
+	return filepath.Join(m.usersDir, userID+".db")
+}
+
+// migrateUserLocked moves a user's database from the legacy path into its
+// bucket and reports whether it did. The caller holds m.mu and has checked
+// that the user is not in the cache, so no connection has the files open and
+// the WAL and the database can move together.
+//
+// Order is the crash safety: the -wal goes first, the -shm is dropped (SQLite
+// rebuilds the wal-index when no connection is open), and the database goes
+// last. A legacy .db therefore always means "resume": a crash after any step
+// leaves the database where the next open will find it, with its WAL either
+// beside it or already moved ahead of it. The rename of the .db is the commit
+// point. When a bucketed database already exists too (an operator copy, or a
+// downgrade and upgrade), the bucketed one is used, nothing is deleted and the
+// result is layoutConflict.
+func (m *MetadataManager) migrateUserLocked(userID string) (layoutMove, error) {
+	if m.legacyGone.Load() {
+		return layoutNothing, nil
+	}
+	legacy := m.legacyDBPath(userID)
+	if fi, err := os.Lstat(legacy); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return layoutNothing, nil
+		}
+		return layoutNothing, err
+	} else if !fi.Mode().IsRegular() {
+		return layoutNothing, nil
+	}
+	current := m.dbPath(userID)
+	if _, err := os.Stat(current); err == nil {
+		warnLayoutConflict(layoutKindSQLite)
+		return layoutConflict, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(current), 0o750); err != nil {
+		return layoutNothing, err
+	}
+	if err := os.Rename(legacy+"-wal", current+"-wal"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return layoutNothing, err
+	}
+	if err := os.Remove(legacy + "-shm"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return layoutNothing, err
+	}
+	if err := os.Rename(legacy, current); err != nil {
+		return layoutNothing, err
+	}
+	return layoutMoved, nil
+}
+
+// MigrateUserFiles moves every per-user database still at the legacy path into
+// its bucket. It reads the directory in small batches and takes the manager
+// lock for one user at a time, never across a directory, and it leaves a user
+// that is open alone (an open user was moved when it was opened, so a legacy
+// copy beside it is a conflict, not work). It returns how many it moved and how
+// many users it found in both layouts. Conflicts are not work left: another
+// pass would find them again, and the bucketed copy is the one used. A pass
+// that ends with no error therefore leaves nothing to move and records that
+// cache misses need not look at the legacy path any more.
+func (m *MetadataManager) MigrateUserFiles(ctx context.Context) (moved, conflicts int, err error) {
+	err = forEachLegacyEntry(ctx, m.usersDir, func(e fs.DirEntry) error {
+		id, ok := legacySQLiteID(e.Name())
+		if !ok || e.IsDir() {
+			return nil
+		}
+		m.mu.Lock()
+		_, open := m.cache[id]
+		result := layoutConflict
+		var merr error
+		if open {
+			warnLayoutConflict(layoutKindSQLite)
+		} else {
+			result, merr = m.migrateUserLocked(id)
+		}
+		m.mu.Unlock()
+		switch {
+		case merr != nil:
+			return fmt.Errorf("moving user index: %w", merr)
+		case result == layoutMoved:
+			moved++
+		case result == layoutConflict:
+			conflicts++
+		}
+		return nil
+	})
+	if err == nil {
+		m.legacyGone.Store(true)
+	}
+	return moved, conflicts, err
 }
 
 // IndexObject opens the user's database and indexes the object.

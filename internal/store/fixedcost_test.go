@@ -120,10 +120,10 @@ func TestEmptyAccountCreatesNoPerUserFiles(t *testing.T) {
 	if err := sm.IndexMail(uid, "g1", "s", "a@b.test", nil, "body", 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if fileSize(t, filepath.Join(dir, "metadata", "users", uid+".db")) < 0 {
+	if fileSize(t, filepath.Join(dir, "metadata", "users", UserBucket(uid), uid+".db")) < 0 {
 		t.Error("first message created no SQLite file")
 	}
-	if fileSize(t, filepath.Join(dir, "search", "users", uid, "store", "root.bolt")) < 0 {
+	if fileSize(t, filepath.Join(dir, "search", "users", UserBucket(uid), uid, "store", "root.bolt")) < 0 {
 		t.Error("first message created no Bleve index")
 	}
 	if err := errJoin(mm.Close(), sm.Close()); err != nil {
@@ -182,7 +182,7 @@ func TestNewUserDatabasePageSize(t *testing.T) {
 
 // walSize reports the size of the database's -wal file, -1 when absent.
 func walSize(t *testing.T, dir, uid string) int64 {
-	return fileSize(t, filepath.Join(dir, "metadata", "users", uid+".db-wal"))
+	return fileSize(t, filepath.Join(dir, "metadata", "users", UserBucket(uid), uid+".db-wal"))
 }
 
 func writeMessages(t *testing.T, mm *MetadataManager, uid string, n int) {
@@ -238,7 +238,7 @@ func TestWALEmptyAfterClose(t *testing.T) {
 			// A second connection to the file stops SQLite deleting the WAL
 			// when the manager's last connection closes, so only the explicit
 			// TRUNCATE checkpoint can leave it empty.
-			held, err := sql.Open("sqlite", filepath.Join(dir, "metadata", "users", a+".db"))
+			held, err := sql.Open("sqlite", filepath.Join(dir, "metadata", "users", UserBucket(a), a+".db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +348,7 @@ func TestWALTruncatedAfterReaderReleases(t *testing.T) {
 	const uid = "9999999999999999999999999999999a"
 	writeMessages(t, mm, uid, 1)
 
-	reader, err := sql.Open("sqlite", filepath.Join(dir, "metadata", "users", uid+".db"))
+	reader, err := sql.Open("sqlite", filepath.Join(dir, "metadata", "users", UserBucket(uid), uid+".db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestNewUserIndexBoltPageSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, path := range map[string]string{
-		"user": filepath.Join(dir, "search", "users", uid, "store", "root.bolt"),
+		"user": filepath.Join(dir, "search", "users", UserBucket(uid), uid, "store", "root.bolt"),
 		"gal":  filepath.Join(dir, "search", "gal", "store", "root.bolt"),
 	} {
 		if got := boltPageSize(t, path); got != IndexBoltPageSize {
@@ -477,7 +477,7 @@ func TestOldBoltPageSizeIndexReopens(t *testing.T) {
 	}
 
 	// Rewrite root.bolt with 16 KiB pages, as Apple Silicon bbolt made it.
-	rootPath := filepath.Join(dir, "search", "users", uid, "store", "root.bolt")
+	rootPath := filepath.Join(dir, "search", "users", UserBucket(uid), uid, "store", "root.bolt")
 	srcPath := rootPath + ".old"
 	if err := os.Rename(rootPath, srcPath); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bongo-project/bongo/internal/store"
 )
 
 // The classes a data directory's files fall into. Every file and directory
@@ -200,33 +202,60 @@ func dirMeasure(dir string) (measure, error) {
 	return w.Total, nil
 }
 
+// searchIndexDir is the directory of a user's search index: in its hash bucket,
+// or directly under users/ for an install from before the buckets.
+func searchIndexDir(dataDir, userID string) string {
+	bucketed := filepath.Join(dataDir, "search", "users", store.UserBucket(userID), userID)
+	if _, err := os.Stat(bucketed); err == nil {
+		return bucketed
+	}
+	legacy := filepath.Join(dataDir, "search", "users", userID)
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return bucketed
+}
+
 // accountFootprint counts the files and inodes one account owns on disk, from
 // its own metadata and search entries (Pebble and the blob store are shared,
-// so they are not part of it).
+// so they are not part of it). A per-user file sits in its hash bucket
+// (users/{bucket}/...); an install from before the buckets keeps it directly
+// under users/, so both places are read. The bucket directory itself is shared
+// by many accounts and is not counted.
 func accountFootprint(dataDir, userID string) (measure, error) {
 	var total measure
-	entries, err := os.ReadDir(filepath.Join(dataDir, "metadata", "users"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return total, fmt.Errorf("read metadata users: %w", err)
-	}
-	for _, e := range entries {
-		if e.Name() != userID+".db" && !strings.HasPrefix(e.Name(), userID+".db-") {
-			continue
+	for _, dir := range []string{
+		filepath.Join(dataDir, "metadata", "users", store.UserBucket(userID)),
+		filepath.Join(dataDir, "metadata", "users"),
+	} {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return total, fmt.Errorf("read metadata users: %w", err)
 		}
-		info, err := e.Info()
+		for _, e := range entries {
+			if e.Name() != userID+".db" && !strings.HasPrefix(e.Name(), userID+".db-") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			alloc, known := fileAllocated(info)
+			if !known {
+				alloc = info.Size()
+			}
+			total.add(measure{Files: 1, Apparent: info.Size(), Allocated: alloc})
+		}
+	}
+	for _, dir := range []string{
+		filepath.Join(dataDir, "search", "users", store.UserBucket(userID), userID),
+		filepath.Join(dataDir, "search", "users", userID),
+	} {
+		idx, err := dirMeasure(dir)
 		if err != nil {
-			continue
+			return total, err
 		}
-		alloc, known := fileAllocated(info)
-		if !known {
-			alloc = info.Size()
-		}
-		total.add(measure{Files: 1, Apparent: info.Size(), Allocated: alloc})
+		total.add(idx)
 	}
-	idx, err := dirMeasure(filepath.Join(dataDir, "search", "users", userID))
-	if err != nil {
-		return total, err
-	}
-	total.add(idx)
 	return total, nil
 }

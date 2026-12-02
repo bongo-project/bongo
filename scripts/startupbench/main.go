@@ -399,7 +399,7 @@ func (b *bench) backfillPhase() error {
 // markAllPending clears the derived header and preview columns of every user
 // database, outside the server, one file at a time.
 func (b *bench) markAllPending() error {
-	files, err := filepath.Glob(filepath.Join(b.dir, "metadata", "users", "*.db"))
+	files, err := filepath.Glob(filepath.Join(b.dir, "metadata", "users", "*", "*.db"))
 	if err != nil {
 		return err
 	}

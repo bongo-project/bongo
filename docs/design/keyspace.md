@@ -70,8 +70,19 @@ for this note; read the note before changing the code it describes.
 /queue/bounced/{id}                  → bounced outbound message
 
 # Blob store (content-addressable, separate from Pebble)
-/data/blobs/{first-2-hex}/{sha256-hash} → raw file content
+/data/blobs/{2 hex}/{2 hex}/{sha256-hash} → raw file content (a blob at the older one-level path /data/blobs/{2 hex}/{sha256-hash} is still read and moved by a background pass; docs/storage.md)
+/data/metadata/users/{b}/{user_id}.db(-wal,-shm) → per-user SQLite; {b} = first byte of sha256(user_id), hex
+/data/search/users/{b}/{user_id}/    → per-user Bleve index
 ```
+
+File layout (per node, no Raft command): blobs use `{2 hex}/{2 hex}/{sha256}` and per-user files sit
+in `store.UserBucket` directories; the paths of earlier versions (`blobs/{2 hex}/{sha256}`,
+`users/{user_id}...`) are still read and are moved by the `storage-layout` worker, and lazily when a user is
+opened. Only `BlobStore`, `MetadataManager` and `SearchManager` build these paths; every other package goes
+through their methods, and a new one must too. The mover takes the same lock as the dedup touch and the GC's
+conditional delete, so a hash can briefly exist at both paths and `Delete` and `DeleteIfNotModifiedSince` handle
+both. `BlobStore.Stats` is a counter, approximate between walks, for display only. An older binary cannot read
+the new layout (docs/storage.md, "Downgrade").
 
 Send log: `step` is `local/{hex16(sha256(rcpt))}`, `external` or `sent`. The value is 8 bytes of
 big-endian unix seconds plus the 32-byte content fingerprint of the submission; `send_id` is the

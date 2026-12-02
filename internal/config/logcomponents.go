@@ -20,7 +20,7 @@ var LogComponents = []string{
 	"imaps", "index", "journal", "ldap", "ldap-directory", "login", "logout", "memberlist", "mimesafe", "orphan-gc",
 	"pebble", "peer", "pipeline", "pop3", "pop3s", "preview-backfill", "quarantine",
 	"queue", "raft", "relay", "reminders", "rules", "rules-migration", "scan",
-	"session", "settings", "sharedsub-cleanup", "shutdown", "smtp", "spamassassin", "spool", "startup", "tasks",
+	"session", "settings", "sharedsub-cleanup", "shutdown", "smtp", "spamassassin", "spool", "startup", "storage-layout", "tasks",
 	"tasks-migration", "tls", "update-check", "usage-recompute", "vacation", "web",
 }
 
