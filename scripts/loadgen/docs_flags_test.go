@@ -145,6 +145,23 @@ func TestLoadTestingDocFlags(t *testing.T) {
 	}
 }
 
+// TestStorageDocFlags holds docs/storage.md to the same rule: every loadgen
+// command in it uses flags the subcommand registers, and it gives at least one
+// complete storage command.
+func TestStorageDocFlags(t *testing.T) {
+	b, err := os.ReadFile("../../docs/storage.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, seen := checkDocFlags(string(b))
+	for _, p := range problems {
+		t.Error(p)
+	}
+	if seen["storage"] < 2 {
+		t.Errorf("docs/storage.md has %d storage commands, want the quick and the full run", seen["storage"])
+	}
+}
+
 // TestCheckDocFlagsRejects feeds the checker input it must refuse. Each case
 // is otherwise a valid command, so a pass would mean the check is blind.
 func TestCheckDocFlagsRejects(t *testing.T) {

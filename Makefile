@@ -1,4 +1,4 @@
-.PHONY: all build dist loadtest-bundle generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
+.PHONY: all build dist loadtest-bundle storage-report generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
 
 BINARY     := bongo
 IMPORT_BIN := bongo-import
@@ -31,6 +31,13 @@ dist:
 loadtest-bundle:
 	@test -n "$(VERSION)" || { echo "usage: make loadtest-bundle VERSION=vX.Y.Z [ARCH=amd64]"; exit 2; }
 	scripts/loadtest-bundle/build.sh $(VERSION) $(or $(ARCH),amd64)
+
+## storage-report measures where the disk goes (docs/storage.md): it loads scratch
+## data directories with the bulk loader and writes a JSON report and a summary.
+## Usage: make storage-report [SCALE=quick|full] [OUT=storage-report.json]
+## The full scale writes several gigabytes and takes a long time.
+storage-report:
+	go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test --storage-scale $(or $(SCALE),quick) --storage-out $(or $(OUT),storage-report.json)
 
 generate:
 	go run ./scripts/gen-geometry

@@ -1,0 +1,542 @@
+# Where the disk goes
+
+This page measures where a Bongo node's disk goes, per component, per message
+and per account, and sets the storage targets for the work that follows from
+it (smaller indexes, a smaller fixed cost per account, compact message bodies,
+a file layout that holds at scale). It is written from runs of
+`loadgen storage`; every figure below names the command that produced it.
+
+Nothing here changes the server. The tool is in `scripts/loadgen` and uses the
+bulk loader, so it needs no running node.
+
+## How it is measured
+
+`loadgen storage` loads fresh scratch data directories with the bulk loader
+([`docs/load-testing.md`](load-testing.md), section 6), one per shape, walks
+each directory and classifies every file.
+
+**Why the bulk loader and not a running dev node.** The `dev` role keeps its
+Raft log in a temporary directory and its snapshots in memory, so its layout is
+not the one a server has; and delivering a hundred thousand messages over SMTP
+takes too long to repeat. The bulk loader writes through the server's own apply
+code (the FSM, the delivery stage, the SQLite and Bleve indexers), into the
+`server` role's layout: `pebble/`, `blobs/`, `metadata/users/{id}.db` and
+`metadata/system.db`, `search/users/{id}/` and `search/gal/`. That is what this
+page means by a fresh node.
+
+**Shapes.** Five directories are loaded, each from the same plan (`--seed 1`,
+the default size mix of 2 KB to 1 MB, half of the messages large enough to
+carry one of eight pooled attachments):
+
+| Shape | What it holds | Why |
+|---|---|---|
+| `baseline` | No accounts | The cost of the node itself |
+| `empty` | Accounts with no mail | The fixed cost of an account: (empty - baseline) / accounts |
+| `single` | Accounts with exactly one message | What an account's first message adds to an empty one: (single - empty) / accounts |
+| `small` | Many accounts, few messages each (5,000 x 10 at full scale) | Per-account costs dominate |
+| `large` | Few accounts, many messages each (50 x 2,000 at full scale) | Per-message costs dominate |
+
+The marginal cost of a message in a shape is what is left after the baseline
+and every account's fixed cost, divided by the messages. One account alone
+would be lost in the noise (Pebble tables are shared), so the fixed cost is
+always measured over many and divided.
+
+**Classes.** Every path is classified by where it sits in the data directory:
+`blobs` (the fan-out directories count with the files), `pebble`, `sqlite_user`
+(the main file), `sqlite_user_wal` and `sqlite_user_shm`, `sqlite_system`,
+`bleve_user`, `bleve_gal`, `spool`, `raft_snapshots`, `markers` and `other`.
+Nothing is dropped, so the classes always sum to the total. For every file the
+walk records the apparent size and the allocated size (blocks times 512, what
+`du` counts), and files and directories (inodes are files plus directories).
+It does not follow symlinks, and a file with several hard links counts once,
+by device and inode (Raft snapshots are Pebble checkpoints, which link the
+tables).
+
+**Three walks of each shape.** `open` is taken after the index worker has
+drained and before the stores close, so the SQLite `-wal` and `-shm` files
+exist: it is the state a running server is in. `closed` is after the clean
+close, which checkpoints the WAL away; this is "as left". `compacted` is after
+Pebble was reopened, flushed and compacted over its whole range. Pebble as left
+is dominated by its write-ahead log and level 0 tables; the compacted figure is
+where it settles, and is the one the targets are set from.
+
+**Raft log and spool.** The loader applies every command at Raft index 0, so it
+writes no Raft log, and a walk would truthfully show none. A server writes one
+log entry per command, in the same Pebble database (key prefix `_raft/log/`).
+The tool therefore records the loader's commands to a side file and replays
+them as log entries 1 to n through the server's own `RaftStore` into a scratch
+Pebble directory, and measures that. The spool holds mail only while it is in
+flight (accepted but not yet delivered), so it is empty after a load and reads
+zero.
+
+**Compression estimate.** Every blob is read, compressed in memory with the
+standard library's `compress/flate` (default level) and with zstd
+(`github.com/klauspost/compress/zstd`, default level), decompressed and compared.
+Compressed sizes are also rounded up to whole blocks, because a 2 KB blob still
+takes 4 KB: that is the saving a disk would see. Speeds are per thread, from
+the time each call took. Nothing is written back.
+
+**Bleve comparison.** The documents the FSM handed to the indexer for the first
+accounts of the large shape are captured while the load runs, and the tool
+builds throwaway indexes from them under variants of the server's mapping:
+the current one, body `Store` off, term vectors off, and body and subject
+`Store` off with term vectors off (the likely end state of the index work). The
+mapping is read back from a loaded index, not copied, so the server's mapping
+is not touched. Each variant is built batched (as the loader writes) and one
+document at a time (as the server writes), and its size is taken as closed and
+again after the index was reopened and left to finish its merges ("settled").
+The comparison uses the settled size: scorch merges segments in the background,
+so a size taken at the moment of closing depends on which merges happened to be
+running.
+
+## Commands
+
+The quick scale (100 empty accounts, 100 of one message, 200 of 10 messages,
+5 of 200 messages), which took 3 minutes 45 seconds on the machine below:
+
+```sh
+make storage-report SCALE=quick OUT=storage-quick.json
+```
+
+which runs:
+
+```sh
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-out storage-quick.json
+```
+
+The run recorded as "medium" below uses the quick scale with larger shapes
+(1,000 empty accounts, 1,000 of one message, 1,000 of 10 messages, 10 of 1,000
+messages) and 4 workers; it took 21 minutes:
+
+```sh
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-small-users 1000 --storage-small-messages 10 \
+  --storage-large-users 10 --storage-large-messages 1000 --storage-empty-users 1000 \
+  --storage-single-users 1000 --storage-workers 4 \
+  --storage-out storage-medium.json --storage-summary storage-medium.txt
+```
+
+The full scale (5,000 accounts of 10 messages, 50 accounts of 2,000, 1,000
+empty accounts, 1,000 of one message):
+
+```sh
+make storage-report SCALE=full OUT=storage-full.json
+```
+
+At the default plan a message costs 6 to 8 times its raw size on disk (section
+"Per message"), so the full scale would write about 27 GiB for the small shape
+and about 45 GiB for the large one (the per-message figures times 50,000 and
+100,000 messages; this is an estimate, not a measurement) and takes hours. The
+tool refuses to start when the free space is below ten times the planned raw
+mail of the largest shape, and removes each shape's directory after measuring
+it. **The full scale was not run for this page**: on the machine below, with 58
+GiB free, the tool refuses it:
+
+```text
+loadgen: storage: not enough free space: 57.85 GiB available, 71.77 GiB needed (10 times the planned raw mail)
+```
+
+Run it on a machine with the space (see "Not yet measured").
+
+To say it plainly: **the full-scale run (5,000 x 10 and 50 x 2,000) has not been
+run.** It needs about 72 GiB free. Every target on this page is set from the
+medium run on APFS (macOS); a full-scale run on Linux ext4 is a follow-up, and
+its figures replace these when it is done.
+
+**Memory.** The recorded runs used 4 workers, the default of
+`--storage-workers`. More workers raise the memory the load needs and make
+SQLite contention likelier: the large shape needed retries on `SQLITE_BUSY`
+(the tool repeats a load with half the workers when that happens), and one
+load of the large shape at 8 workers was killed, most likely for lack of memory,
+on the 64 GiB machine below. The peak memory of a full-scale run has not been
+measured; plan for a machine with at least the memory of the one below, keep
+the default 4 workers, and watch the process's resident size during the large
+shape.
+
+Flags worth knowing, all with the `storage-` prefix: `--storage-scale`,
+`--storage-*-users` and `--storage-*-messages` to override a shape,
+`--storage-work-dir`, `--storage-keep`, `--storage-bleve-users` (accounts whose
+documents feed the Bleve comparison, default 2, 0 skips it),
+`--storage-machine` and `--storage-filesystem` to record what the tool cannot
+detect. The plan flags are those of `seed` and `bulk`; `--users` and
+`--messages-per-user` are refused, because the shapes set them. `--body-text`
+defaults to `words` here (see "Caveats"). The JSON report is the machine-readable
+form (`schema_version` 1); the summary is the same figures as fixed-width tables.
+
+## Machine and version
+
+| | |
+|---|---|
+| Bongo | a build of the v0.18.0 tree (`git describe`: v0.18.0-dirty, the storage tool being the difference); the measurement uses the server's own store code, unchanged |
+| Go | go1.27.4 darwin/arm64 |
+| Machine | Apple M3 Max, 16 CPUs, 64 GiB memory |
+| Operating system | macOS (Darwin 27.2.0) |
+| File system | APFS, 4096-byte blocks (`statfs`) |
+| Load | other jobs may have run on the machine during both runs, so load rates are indicative only; sizes do not depend on it |
+
+APFS is not what a Linux server uses. It allocates nothing for a directory
+(every "fan-out directories take 0 B" below is APFS), syncs with `F_FULLFSYNC`,
+and may differ from ext4 or XFS in how it rounds small files. **Linux ext4
+figures are still to come** for everything that depends on the file system:
+block rounding, directory blocks and inode use.
+
+Two runs are recorded. The "quick" run is `make storage-report SCALE=quick`
+above; the "medium" run is the second command. Figures are from the medium run
+unless a sentence says quick. The quick run agrees with it within a few percent
+(the single-message shape differs more: 100 accounts draw a different sample of
+message sizes than 1,000 do). Sizes are allocated bytes (what the disk
+holds), taken after Pebble was compacted, unless they say "as left".
+
+## Figures
+
+### Fixed cost of an account
+
+| Per account | Medium (1,000 accounts) | Quick (100 accounts) |
+|---|---|---|
+| With no mail, as left | 1.44 KiB | 2.28 KiB |
+| With no mail, compacted | 0.74 KiB | 1.32 KiB |
+| Per-user files of an account with no mail | 0 | 0 |
+| First message added to an account with no mail | 1.02 MiB, 5.0 files, 7.3 inodes | 1.18 MiB, 5.1 files, 7.9 inodes |
+
+An account with no mail owns no SQLite file and no Bleve index: both are made
+when its first message arrives. Its whole cost is its Pebble keys (a profile,
+five mailbox records and an address record, 0.58 KiB before compression) and
+its share of two shared files (`system.db` 0.34 KiB, the GAL index 0.22 KiB).
+The first guess of the targets, under 100 KB, is therefore already met by more
+than a factor of 100.
+
+The first message is where an account becomes expensive. Of the 1.02 MiB it adds
+in the medium run (a message of 79.5 KiB on average), 836 KiB is its Bleve index
+(3 files and 2 directories), 128 KiB is its SQLite file (1 file; the cost is the
+same whatever the message), 79 KiB is the message's blob and 0.2 KiB its Pebble
+keys. Two fixed costs inside that, measured on their own in the same runs:
+
+- One per-user Bleve index under the current mapping is 260 KiB in 2 files with
+  no document in it, and 264 KiB in 3 files with a single one-line message.
+- One per-user SQLite file is 128 KiB at its first message, and grows by about
+  0.8 KiB for each message after (9.36 MiB for 10 accounts of 1,000 messages).
+
+So an account with any mail pays about 390 KiB before the mail itself is
+counted, and 7.3 inodes.
+
+### Per message
+
+| Shape | Single (1,000 x 1) | Small (1,000 x 10) | Large (10 x 1,000) |
+|---|---|---|---|
+| Messages | 1,000 | 10,000 | 10,000 |
+| Raw mail (before trace headers) | 79.5 MiB | 703.2 MiB | 739.0 MiB |
+| Disk (less the empty node) | 1.00 GiB | 5.42 GiB | 4.56 GiB |
+| Disk per message | 1044.8 KiB | 567.9 KiB | 477.6 KiB |
+| Disk per account | 1.02 MiB | 5.55 MiB | 462.5 MiB |
+| Disk to raw mail | 12.83x | 7.89x | 6.31x |
+| Files per message | 5.01 | 1.40 | 1.01 |
+| Inodes per message | 7.26 | 1.63 | 1.03 |
+| Files per account | 5.0 | 14.0 | 1005.6 |
+| Inodes per account | 7.3 | 16.3 | 1033.2 |
+
+Command: the medium run. As left, before Pebble is compacted, the same figures
+are within 0.1% (568.2, 478.0 and 1045.9 KiB per message). "Raw mail" is the
+sum of the generated message sizes, before the trace headers the delivery stage
+adds; the ratio is disk over that. The quick run gave 555.3 KiB and 7.92x for
+200 x 10, 497.3 KiB and 6.31x for 5 x 200, and 1205.1 KiB and 11.33x for 100 x 1.
+One earlier quick run of the large shape gave 7.05x: the Bleve indexes of a
+load are left with whatever merges were unfinished when the loader closed them,
+so the as-left size of that class moves by up to about 12% from run to run. The
+settled sizes in the Bleve comparison below do not.
+
+Where a message's disk goes (marginal cost: the shape less the empty node and
+less every account's fixed cost, per message, compacted):
+
+| Per message | Small | Large |
+|---|---|---|
+| Bleve index (per-user) | 484.4 KiB | 402.5 KiB |
+| Blobs | 70.4 KiB | 73.9 KiB |
+| SQLite (per-user) | 12.8 KiB | 0.96 KiB |
+| Pebble | 0.21 KiB | 0.21 KiB |
+| Raft log (replayed, not in the walk) | 0.35 KiB | 0.29 KiB |
+| Raw message (for reference) | 72.0 KiB | 75.7 KiB |
+
+The Bleve index is 85% of the disk of a message in both shapes, and the blobs
+about 13%. The SQLite figure of the small shape is the account's 128 KiB spread
+over its 10 messages. The Raft log is not part of the node's directory in a
+steady state (see below), so it is not in the total.
+
+The classes of the whole directory, closed, in the medium run:
+
+| Class | Small: files | Small: allocated | Large: files | Large: allocated |
+|---|---|---|---|---|
+| blobs | 10,008 (+258 dirs) | 687.15 MiB | 10,008 (+258 dirs) | 721.60 MiB |
+| pebble | 9 | 5.87 MiB (2.26 compacted) | 9 | 5.95 MiB (2.06 compacted) |
+| sqlite_user | 1,000 | 125.00 MiB | 10 | 9.36 MiB |
+| sqlite_user_wal and _shm | 0 | 0 | 0 | 0 |
+| sqlite_system | 1 | 384 KiB | 1 | 48 KiB |
+| bleve_user | 3,000 (+2,002 dirs) | 4.62 GiB | 36 (+22 dirs) | 3.84 GiB |
+| bleve_gal | 3 | 736 KiB | 3 | 264 KiB |
+| spool, raft_snapshots | 0 | 0 | 0 | 0 |
+| total | 14,022 files, 2,265 dirs | 5.42 GiB | 10,068 files, 285 dirs | 4.56 GiB |
+
+**SQLite with and without the WAL.** With the stores open (the state a running
+server is in) the per-user databases of the small shape are 94.00 MiB of main
+files plus 226.94 MiB of `-wal` and 8.00 MiB of `-shm`: 328.94 MiB, against
+125.00 MiB after the clean close checkpointed the WAL away. That is about
+227 KiB of WAL for each open database after 10 messages; the large shape's 10
+databases hold 45.12 MiB of WAL, about 4.5 MiB each after 1,000 messages. The
+WAL goes at close, but nothing bounds it while the database is open.
+
+### Pebble
+
+Pebble holds the metadata. Its logical content (key plus value bytes, before
+compression) in the small shape is 4.91 MiB in 27,000 keys; on disk it is 5.87
+MiB as left (the write-ahead log and level 0 tables) and 2.26 MiB compacted.
+
+| Key class (small shape) | Logical size |
+|---|---|
+| `/user/{id}/mail/` (message metadata) | 3295.2 KiB (337 B a message) |
+| `/user/{id}/mailbox/.../msg/` | 1142.6 KiB (117 B a message) |
+| `/user/{id}/mailbox/.../meta`, `mailboxid` | 369.1 KiB (0.37 KiB an account) |
+| `/user/{id}/profile` | 128.9 KiB (132 B an account) |
+| `/system/address/` | 94.7 KiB |
+| total | 5030.6 KiB |
+
+Pebble costs 0.21 KiB a message once compacted, and the as-left figure is 2.6
+times that because of the write-ahead log, which is why the targets use the
+compacted one.
+
+### Raft log, snapshots and spool
+
+The bulk loader writes no Raft log, so the figures here come from replaying the
+commands it applied (the medium run, through the server's `RaftStore`):
+
+| | Per account created (empty shape) | Per message, account creation included (small) | Per message (large) |
+|---|---|---|---|
+| Entries | 7 | 1.70 | 1.01 |
+| Payload | 0.63 KiB | 494 B | 431 B |
+| On disk as left | 1.5 KiB | 793 B | 608 B |
+| On disk compacted | 0.41 KiB | 349 B | 293 B |
+
+The log is bounded in steady state. The server takes a snapshot every
+`cluster.raft.snapshot_threshold` entries (default 8,192, and at the latest
+every `snapshot_interval`, default 120 s), and `cluster.raft.trailing_logs`
+entries are kept after it. The default for `trailing_logs` is unset, which
+leaves hashicorp/raft's own 10,240 (`raft.DefaultConfig`). `compactLogs` in raft
+v1.8.0 removes entries up to the lesser of the snapshot index and the last index
+less `TrailingLogs`, so once the log is longer than `TrailingLogs` it is cut
+back to that length at each snapshot, and it holds between 10,240 and 18,432
+entries with the defaults. At 604 B an entry as left (the large shape: 5.80 MiB
+over 10,070 entries) that is at most about 10.6 MiB. This is a reading of the
+code, not a measurement. The comment on `TrailingLogs` in `internal/config`
+(and the startup warning in `applyRaftTuning`, `internal/cluster/raft.go`) say
+the log never truncates when `trailing_logs` is not below
+`snapshot_threshold`. The code says otherwise: `applyRaftTuning` sets raft's
+`TrailingLogs` only when the key is set, so the default stays at 10,240, and
+raft's `compactLogsWithTrailing` (v1.8.0, `snapshot.go`) deletes the entries up
+to the lesser of the snapshot index and the last index less `TrailingLogs` at
+each snapshot. This page describes what the code does; the comment and the
+warning are not changed here. **To be confirmed by the soak in the story on
+bounded storage (US-S4)**, which measures the log's size over time.
+
+Raft snapshots are Pebble checkpoints that hard-link the tables; the loader
+writes none, so they are not measured here.
+
+The spool holds mail only while it is in flight (accepted and not yet
+delivered). It is empty after every load, and reads zero.
+
+### Blobs
+
+Small shape, medium run (the large shape's blob store is alike: 10,008 files,
+721.60 MiB allocated).
+
+| | |
+|---|---|
+| Files | 10,008 (10,000 messages and 8 pooled attachments, which are stored once) |
+| Apparent / allocated | 667.90 MiB / 687.15 MiB |
+| Per-file overhead (allocated less apparent) | 19.25 MiB, 2.0 KiB a file, 2.8% |
+| Fan-out directories | 257 (256 two-hex-digit directories and the staging one), 0 B on APFS |
+
+| Size | Files | Apparent | Allocated |
+|---|---|---|---|
+| under 4 KiB | 3,738 | 7.66 MiB | 14.60 MiB |
+| 4 to 16 KiB | 2,975 | 22.98 MiB | 28.83 MiB |
+| 16 to 64 KiB | 1,835 | 57.13 MiB | 60.67 MiB |
+| 64 KiB and over | 1,460 | 580.13 MiB | 583.05 MiB |
+
+The files under 4 KiB are 37% of the files and 1.1% of the bytes, and carry
+36% of the rounding overhead (6.94 of 19.25 MiB): each takes a whole block.
+Rounding is 2.8% of the blob store in this mix, so packing small blobs would
+save at most that much space (about 0.4% of the whole disk now); its case is the
+inode count, not the bytes. What a directory costs on ext4 (one block each,
+4 KiB, so about 1 MiB for the blob fan-out) is still to be measured on Linux.
+
+**Compression estimate** (all blobs of the small shape, read once and
+compressed in memory; speeds are per thread):
+
+| | Compressed | Saving | Compressed in blocks | Saving in blocks | Compress | Decompress |
+|---|---|---|---|---|---|---|
+| flate (default) | 291.08 MiB | 56.4% | 312.88 MiB | 54.5% | 93 MiB/s | 184 MiB/s |
+| zstd (default) | 293.28 MiB | 56.1% | 315.29 MiB | 54.1% | 123 MiB/s | 876 MiB/s |
+
+The 8 attachment blobs (random bytes) save nothing; the 10,000 message blobs
+save 56%. The two compressors save the same; zstd decompresses almost five times
+as fast (1 MiB in 1.1 ms against 5.4 ms) and compresses a third faster. The
+saving in blocks is what a disk would see: small blobs stay one block when
+compressed, which is why it is 2 points under the apparent saving. The large
+shape gives the same: zstd 56.1% and 54.2% in blocks, 127 and 893 MiB/s. **This
+mix is synthetic text** (see "Caveats"): real mail with HTML and embedded images
+will save less, so the figure to decide on is the one from a real corpus.
+
+### Bleve mapping comparison
+
+Medium run: the documents of the first 2 accounts of the large shape, 2,000
+documents with 137.29 MiB of indexed text (68.7 KiB a document), built under
+each variant. Sizes are allocated bytes after the index finished its merges.
+
+| Variant (batched, as the loader writes) | Index, settled | Against current | Documents/s | Text MiB/s |
+|---|---|---|---|---|
+| current mapping | 782.09 MiB | 1.00x | 173 | 11.9 |
+| body `Store` off | 695.37 MiB | 0.89x | 174 | 12.0 |
+| term vectors off | 163.21 MiB | 0.21x | 349 | 24.0 |
+| body and subject `Store` off, term vectors off | 71.86 MiB | 0.09x | 358 | 24.6 |
+
+| Variant (one document at a time, as the server writes; first 300 documents) | Index, settled | Against current | Documents/s | Text MiB/s |
+|---|---|---|---|---|
+| current mapping | 101.08 MiB | 1.00x | 25 | 1.4 |
+| body `Store` off | 89.54 MiB | 0.89x | 27 | 1.5 |
+| term vectors off | 24.69 MiB | 0.24x | 31 | 1.8 |
+| body and subject `Store` off, term vectors off | 12.13 MiB | 0.12x | 35 | 2.0 |
+
+The quick run agrees on the ratios (0.89, 0.23 and 0.11 batched; 0.87, 0.26
+and 0.15 one at a time). Findings:
+
+- Term vectors are the large cost: switching them off alone removes 79% of the
+  index. Not storing the body removes 11% on its own, and with the subject's
+  store also off, on top of term vectors, the index is 0.09 of the current one.
+- Indexing one document at a time is 7 times slower than the loader's batches
+  (25 against 173 documents a second here). Term vectors off speeds both paths up
+  (2 times batched, 1.3 times one at a time). The sizes of the two tables are not
+  compared with each other: they hold different documents.
+- The tool's rebuild of the "current" variant matches the loaded indexes of the
+  same accounts within 0.7% (795.17 MiB against 800.75 MiB; 1.2% in the quick
+  run), so the comparison is of the real thing.
+
+### Load rates (informational)
+
+These rates are **not the bulk loader's throughput** and must not be quoted as
+it. While loading, the storage tool also records every applied command to the
+Raft sidecar under one global mutex, so the workers serialise on that write;
+the JSON report carries `load_rates_note` next to each shape's `load`, and the
+summary's load line says the same. They are useful only to compare runs of
+this tool.
+
+Rates as recorded, medium run, 4 workers, with other jobs running on the
+machine: small shape 49.9 messages/s while loading and then 265 s for the index
+worker to drain; large shape 147 messages/s and 3.5 s to drain; empty accounts
+about 10 per second (bcrypt dominates). For many small accounts the index
+worker, not the load, is the slow part.
+
+## Caveats
+
+- **Bulk against the server.** The loader writes through the server's own apply
+  code, but with Bleve documents in batches of 256 documents or 8 MiB, where the
+  server indexes each message as it is delivered. The one-document-at-a-time
+  rows above show the difference in speed. It also applies at Raft index 0, so it
+  writes no Raft log or snapshot.
+- **The text is synthetic.** With `--body-text words` the bodies are pseudo-words
+  drawn from a 30,000-word vocabulary with a Zipf frequency (exponent 1.07),
+  which gives a term dictionary and a compression ratio nearer to real mail than
+  the older `random` mode (random letters, nearly every word unique, which makes
+  an index far larger and text far less compressible). It is still not mail.
+  Attachments are random bytes and do not compress. A check against a real
+  corpus is still to come, and the compression and index figures should be read
+  with that in mind.
+- **The plan is text-heavy.** Message sizes are padded with body text, so the
+  indexed text of a document averages 68.7 KiB against 72 to 76 KiB of raw mail:
+  about nine tenths of the plan's bytes are indexed text. Real mail, where large
+  messages are mostly attachments, indexes less text per byte, so the Bleve share
+  of the disk here is higher than a real mailbox would show, and the ratios to raw
+  mail are not a prediction for real mail. They are comparable between runs of
+  this plan, which is what the targets need. The plan also reuses 8 attachments,
+  so deduplication is extreme (10,008 blobs for 10,000 messages).
+- **One seed, one machine, one file system.** Everything above is `--seed 1` on
+  one macOS machine with APFS.
+- **Pebble as left and compacted differ.** The as-left size is dominated by the
+  write-ahead log and level 0 tables; the compacted one is where it settles. The
+  targets below use compacted figures.
+- **Allocated sizes.** Blocks times 512 as the file system reports them. On a file
+  system that compresses or inlines small files (some ZFS and Btrfs setups) they
+  would be smaller.
+
+## Proposed targets
+
+The targets below come from the medium run on APFS; the full scale has not
+been run (see "Not yet measured").
+
+Open question 1 of the 1.0 criteria asks for the storage targets to be set from
+these figures, with two first guesses to start from: disk under 2 times the raw
+mail including the index, and under 100 KB for an account with no mail. These
+are proposals for the operator to accept or change. Each is stated against the
+default plan and this file's runs, and each story re-measures with the same
+command and records before and after here.
+
+The projections are arithmetic on the medium run, not measurements: the Bleve
+share is scaled by the settled ratios above (0.092 batched, 0.12 one at a time),
+keeping the 264 KiB fixed cost of an index, and the blobs by the 54.1% of zstd.
+
+| Target | Measured now | Projected | Proposed |
+|---|---|---|---|
+| Disk to raw mail, few large accounts | 6.31x | 1.5x to 1.6x after the index work alone; 0.95x with zstd | at most 1.6x |
+| Disk to raw mail, many small accounts (10 messages) | 7.89x | 2.1x to 2.3x after the index work alone; 1.7x with the fixed cost of an account also cut; 1.2x with zstd | at most 2.2x, then 1.8x |
+| Bleve index of the same documents, against the current mapping | 1.00x | 0.09x batched, 0.12x one at a time | at most 0.12x |
+| Account with no mail | 0.74 KiB compacted (1.44 as left), no per-user file | already met | at most 4 KiB, and no SQLite file or Bleve index until its first message, pinned by a test |
+| Fixed cost of an account that has mail (SQLite plus Bleve, before its mail) | about 390 KiB (128 + 264), 4 files and 2 directories | | at most 100 KiB |
+| Per-user SQLite WAL while open | about 227 KiB after 10 messages, 4.5 MiB after 1,000 | | at most 1 MiB, and none after close |
+| Raft log on one node | at most about 10.6 MiB with the default `snapshot_threshold` and `trailing_logs` (a reading of the code, to be confirmed by the US-S4 soak) | | at most 16 MiB at the defaults, measured by a soak; snapshots measured separately |
+| Blob compression (open question 6) | zstd saves 54% in blocks on synthetic text and decompresses at 876 MiB/s | after the index work the blobs are about 45% to 65% of the disk, so this is a 25% to 35% cut of it | adopt when the saving in blocks on a real corpus is at least 25% of blob bytes and a 1 MiB message still decompresses in under 5 ms; otherwise record the figures and close |
+| Inodes | 1.63 a message (small), 1.03 (large), 7.3 for an active account | | at most 2 a message and 8 for an active account, whatever layout is chosen |
+
+Reasoning, by story:
+
+- **Disk and the index (the story on search text).** The index is 85% of a
+  message's disk, and term vectors alone are 79% of the index. The first guess of
+  2 times raw is met for the large shape by the index work alone and just missed
+  by the small shape until the fixed cost of an account is cut. The ratios are
+  those of this text-heavy plan; the ratio-to-raw targets say "at the default
+  plan" for that reason, and the one that carries over to real mail is the
+  Bleve-against-current ratio.
+- **The fixed cost of an account.** The empty account is already 0.74 KiB, so
+  the story's first criterion is a pinned test, not work. The cost that matters
+  is the first message: 128 KiB of SQLite and 264 KiB of Bleve before any mail,
+  which is 54% of the raw mail of an account of 10 messages. The WAL of an open
+  database is unbounded today and is the largest part of the open-state disk (227
+  of 329 MiB for 1,000 databases).
+- **Bounded storage.** The Raft log is small per entry (about 0.6 KiB) and
+  bounded by the retention; what is missing is a soak to confirm the bound and a
+  measurement of snapshots.
+- **Compression.** The saving is large on text, nil on attachments, and zstd
+  decompresses fast enough that the read cost is small next to a disk read. It
+  needs a real corpus before it is decided. Blobs under 4 KiB save nothing in
+  blocks whatever the compressor.
+- **The file layout.** Bytes run out long before inodes at these sizes. The data
+  holds 349 KiB of disk for every inode used in the small shape and 461 KiB in the
+  large one; ext4's default of one inode per 16 KiB (`inode_ratio` in
+  `/etc/mke2fs.conf`; check the value on the real machine) gives 16 KiB. Even
+  after the index work and the fixed-cost cut, which bring the small shape to
+  roughly 75 KiB an inode, the disk fills about 5 times before the inodes do. Inodes would come first only for mail
+  of a few KiB with the index shrunk as well. This is computed from the APFS
+  runs and is to be confirmed on ext4.
+
+## Not yet measured
+
+- **The full scale** (5,000 x 10, 50 x 2,000, 1,000 empty, 1,000 single): not
+  run. It needs about 72 GiB free and was refused on the machine above for lack
+  of space; a full run on Linux ext4 is a follow-up, and its peak memory is
+  unmeasured (see "Memory" above). The medium run is one fifth of the small
+  shape's messages and a tenth of the large shape's; the per-message figures were
+  stable between the quick and medium runs (7.92x and 7.89x; 6.31x and 6.31x).
+- **Linux ext4 (and XFS).** Block rounding, directory blocks, inode use and the
+  cost of `fsync` there; the inode computation above.
+- **A real mail corpus**, for the text, compression and index figures.
+- **Raft snapshots and the soak**: the size of a snapshot (a Pebble checkpoint),
+  how many are kept, and the log's bound over time.
+- **Memory and open files** of a node holding this data. This tool measures disk.
+- **Real concurrent load**: this is the state after a load, not under traffic.

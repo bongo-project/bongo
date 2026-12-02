@@ -39,15 +39,22 @@ type stateHeader struct {
 	DedupShare string `json:"dedup_share"`
 	DedupMin   int    `json:"dedup_min_size"`
 	Pool       int    `json:"attachment_pool"`
+	// BodyText is written only when it is not the default, so the header of
+	// a plan made before the option existed is unchanged and still matches.
+	BodyText string `json:"body_text,omitempty"`
 }
 
 func (s PlanSpec) header() stateHeader {
-	return stateHeader{
+	h := stateHeader{
 		Seed: s.Seed, Users: s.Users, MPU: s.MPU, Domain: s.Domain,
 		SizeMix: canonMix(s.Sizes), FolderMix: canonMix(s.Folders),
 		DedupShare: strconv.FormatFloat(s.DedupShare, 'g', -1, 64),
 		DedupMin:   s.DedupMin, Pool: s.PoolSize,
 	}
+	if s.BodyText != bodyTextRandom {
+		h.BodyText = s.BodyText
+	}
+	return h
 }
 
 // diff names the first field that differs, or "" when equal.
@@ -71,6 +78,8 @@ func (h stateHeader) diff(o stateHeader) string {
 		return "dedup-min-size"
 	case h.Pool != o.Pool:
 		return "attachment-pool"
+	case h.BodyText != o.BodyText:
+		return "body-text"
 	}
 	return ""
 }
