@@ -136,12 +136,16 @@ func (b *PreviewBackfill) backfillUser(ctx context.Context, userID string) (int,
 // runBatch handles one batch of the user's pending rows, holding the user's
 // database only for the batch (see HeaderBackfill.runBatch).
 func (b *PreviewBackfill) runBatch(ctx context.Context, userID, cursor string) (string, int, batchState) {
-	idx, release, err := b.metadata.Borrow(userID)
+	idx, release, err := b.metadata.BorrowRead(userID)
 	if err != nil {
 		b.logger.Warn("preview-backfill: opening user index failed", "user", userID, "error", err)
 		return cursor, 0, batchDone
 	}
 	defer release()
+	if idx == nil {
+		// No database: the account has no mail, so nothing is pending.
+		return cursor, 0, batchDone
+	}
 	guids, err := idx.PendingPreviews(cursor, b.batch)
 	if err != nil {
 		b.logger.Warn("preview-backfill: listing pending failed", "user", userID, "error", err)

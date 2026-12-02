@@ -42,6 +42,12 @@ Apache-2.0 as stated in the module's README, none in the packages used) for its 
 already in `go.mod` as an indirect dependency at v1.19.1; the tool makes it direct, and it is raised to v1.20.2, which fixes GO-2026-6865 (a panic decoding two-block zstd frames). It ships no Apache-2.0
 NOTICE file, so nothing is reproduced in part 2; its licence is in its source.
 
+The search index (`internal/store`) sets the page size of `go.etcd.io/bbolt` v1.4.0 (MIT,
+Copyright (c) 2013 Ben Johnson), the file store under Bleve's scorch index, through its
+exported `DefaultOptions`. It was already in `go.mod` as an indirect dependency at the same
+version; the store makes it direct. It ships no Apache-2.0 NOTICE file, so nothing is
+reproduced in part 2; its licence is in its source.
+
 S/MIME signature checks in the web view (`internal/smime`) use
 `github.com/smallstep/pkcs7` v0.2.3 (MIT, Copyright (c) 2015 Andrew Smith), the
 maintained fork of `go.mozilla.org/pkcs7`. It ships no Apache-2.0 NOTICE file, so

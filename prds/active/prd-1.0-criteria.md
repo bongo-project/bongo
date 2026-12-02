@@ -571,3 +571,9 @@ Not planned:
   only contacts or events, which creates the file US-S3 avoids creating.
 - (US-S2) Quick-scale one-at-a-time index ratio is 0.122x, just over the
   0.12x target; medium scale meets it (0.071x and 0.107x).
+- (US-S3) The 100 KiB fixed cost per account with mail is met with no
+  margin and only on arm64 APFS; measure it on Linux ext4 and amd64.
+- (US-S3) A deterministic merge-plan measurement that waits for the scorch
+  merger to go idle; the one run here could not separate plans.
+- (US-S3) The index drained more slowly after the change in one run;
+  unexplained, measure with US-P1.
