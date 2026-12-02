@@ -29,7 +29,7 @@ func TestPhraseQueriesStillMatch(t *testing.T) {
 		{"phrase", `"quick brown"`, []string{"hit", "subj"}},
 		{"body phrase", `body:"quick brown"`, []string{"hit"}},
 		{"subject phrase", `subject:"quick brown"`, []string{"subj"}},
-		{"phrase or word", `"quick brown" fox`, []string{"hit", "miss", "subj"}},
+		{"phrase and word are both required", `"quick brown" fox`, []string{"hit"}},
 		{"required phrase and word", `+"quick brown" +fox`, []string{"hit"}},
 	}
 	for _, tt := range tests {

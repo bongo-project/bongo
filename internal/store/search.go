@@ -178,7 +178,7 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 		limit = 20
 	}
 
-	q, err := withoutPhrases(bleve.NewQueryStringQuery(query))
+	q, err := mailSearchQuery(query)
 	if err != nil {
 		return nil, fmt.Errorf("bleve search: %w", err)
 	}
