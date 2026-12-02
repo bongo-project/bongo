@@ -43,6 +43,12 @@ const (
 	metricBlobBytes = "bongo_blob_bytes"
 	metricBlobs     = "bongo_blobs"
 	metricFsync     = "bongo_pebble_wal_fsync_seconds"
+
+	// Read by the baseline benchmark only; a report ignores them.
+	metricQueueDepth    = "bongo_queue_depth"
+	metricSearchBacklog = "bongo_search_index_backlog"
+	metricRaftApply     = "bongo_raft_apply_seconds"
+	metricFSMApply      = "bongo_raft_fsm_apply_seconds"
 )
 
 func addSampleFlags(fs *flag.FlagSet, cfg *Config) {
@@ -113,6 +119,13 @@ type sampleRecord struct {
 	BlobBytes  *float64     `json:"bongo_blob_bytes,omitempty"`
 	Blobs      *float64     `json:"bongo_blobs,omitempty"`
 	Fsync      *fsyncSample `json:"wal_fsync,omitempty"`
+
+	// Gauges and histogram counts the baseline benchmark reads. Absent when
+	// the server does not expose the series.
+	QueueDepth     *float64 `json:"bongo_queue_depth,omitempty"`
+	SearchBacklog  *float64 `json:"bongo_search_index_backlog,omitempty"`
+	RaftApplyCount *float64 `json:"bongo_raft_apply_count,omitempty"`
+	FSMApplyCount  *float64 `json:"bongo_raft_fsm_apply_count,omitempty"`
 
 	// RawSkipped is set when the raw file reached its size cap.
 	RawSkipped bool `json:"raw_skipped,omitempty"`
@@ -447,6 +460,10 @@ func parseScrape(body []byte, rec *sampleRecord) error {
 	rec.OpenFDs = scalar(fams[metricFDs])
 	rec.BlobBytes = scalar(fams[metricBlobBytes])
 	rec.Blobs = scalar(fams[metricBlobs])
+	rec.QueueDepth = scalar(fams[metricQueueDepth])
+	rec.SearchBacklog = scalar(fams[metricSearchBacklog])
+	rec.RaftApplyCount = histCount(fams[metricRaftApply])
+	rec.FSMApplyCount = histCount(fams[metricFSMApply])
 	if f := fams[metricFsync]; f != nil && len(f.Metric) > 0 && f.Metric[0].Histogram != nil {
 		h := f.Metric[0].Histogram
 		fs := &fsyncSample{Count: h.GetSampleCount(), SumSeconds: h.GetSampleSum()}
@@ -458,6 +475,15 @@ func parseScrape(body []byte, rec *sampleRecord) error {
 		rec.Fsync = fs
 	}
 	return nil
+}
+
+// histCount returns the observation count of the first histogram sample.
+func histCount(f *dto.MetricFamily) *float64 {
+	if f == nil || len(f.Metric) == 0 || f.Metric[0].Histogram == nil {
+		return nil
+	}
+	v := float64(f.Metric[0].Histogram.GetSampleCount())
+	return &v
 }
 
 // scalar returns the first sample of a counter, gauge or untyped family.

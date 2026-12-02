@@ -1,4 +1,4 @@
-.PHONY: all build dist loadtest-bundle storage-report generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
+.PHONY: all build dist loadtest-bundle storage-report bench bench-compare generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
 
 BINARY     := bongo
 IMPORT_BIN := bongo-import
@@ -38,6 +38,29 @@ loadtest-bundle:
 ## The full scale writes several gigabytes and takes a long time.
 storage-report:
 	go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test --storage-scale $(or $(SCALE),quick) --storage-out $(or $(OUT),storage-report.json)
+
+## bench runs the fixed baseline benchmark (docs/performance.md) against a build
+## of the server on this machine and writes a JSON report and a summary beside it.
+## Usage: make bench [BONGO=bin/bongo] [OUT=bench-report.json] [RUNS=2] [LABEL=dev]
+## Without BONGO it builds bin/bongo first. The scratch data goes to a new
+## directory under $$TMPDIR and is removed afterwards. Exit 5 means the runs do
+## not agree within 10% on every figure; the report says which.
+bench:
+	@if [ -z "$(BONGO)" ]; then $(MAKE) build; fi
+	@dir=$$(mktemp -d "$${TMPDIR:-/tmp}/bongo-bench.XXXXXX") && \
+	go run ./scripts/loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+		--bench-bongo-bin $(or $(BONGO),$(BUILD_DIR)/$(BINARY)) --bench-dir $$dir \
+		--bench-label $(or $(LABEL),$(BUILD_VERSION)) --bench-commit $(BUILD_COMMIT) \
+		--bench-runs $(or $(RUNS),2) --bench-out $(or $(OUT),bench-report.json); \
+	rc=$$?; rm -rf $$dir; exit $$rc
+
+## bench-compare checks a benchmark report against a baseline: it fails (exit 5)
+## when any figure is worse by more than 10%, or missing.
+## Usage: make bench-compare A=baseline.json B=candidate.json
+bench-compare:
+	@test -n "$(A)" -a -n "$(B)" || { echo "usage: make bench-compare A=baseline.json B=candidate.json"; exit 2; }
+	go run ./scripts/loadgen report-compare --target-allow 127.0.0.1 --test-domain bongo.test \
+		--report-compare-baseline $(A) --report-compare-candidate $(B) --report-compare-gate regression
 
 generate:
 	go run ./scripts/gen-geometry

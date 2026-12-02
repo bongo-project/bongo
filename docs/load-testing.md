@@ -671,6 +671,26 @@ on two disk types:
 It warns when the machine type, disk type, file system or seed differ, since a
 difference may then be the hardware.
 
+By default any figure outside the threshold, better or worse, exits 5, so two
+runs of one setup must agree. To check a build against a baseline add
+`--report-compare-gate regression`: the table then marks each figure worse or
+better by the direction it improves in, and only a worse figure, a missing one
+or a higher error rate exits 5.
+
+### A quick baseline on one machine
+
+`loadgen bench` runs a fixed short benchmark against a bongo binary on the
+machine it runs on (it starts the server itself, from a generated config) and
+writes a report that `report-compare` accepts. It is for checking a change
+against the previous release, not for sizing a deployment; docs/performance.md
+explains what it measures and how to read it:
+
+```sh
+./loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+  --bench-bongo-bin ./bongo --bench-dir /var/tmp/bongo-bench \
+  --bench-label v0.19.0 --bench-out bench-report.json
+```
+
 Exit codes, from the top of `scripts/loadgen/main.go`:
 
 ```
@@ -687,11 +707,13 @@ Exit codes, shared by every subcommand unless noted:
      bulk check: the stores differ, or there was nothing to compare
   2  usage error or refusal (a flag, the safety layer, an existing sample
      file without --sample-append); every subcommand
-  3  smtp: run invalid, the generator saturated
+  3  smtp: run invalid, the generator saturated; bench: a run was invalid
   4  smtp: a fixed --rate was not held; clients: no operation succeeded and
      the errors do not point at the setup, so the server served nothing
   5  report-compare: a measured result or an error rate is outside the
-     threshold, or a measured result is missing
+     threshold, or a measured result is missing (with --report-compare-gate
+     regression: one is worse, missing or a higher error rate); bench: the
+     runs do not agree on every gated figure
   6  clients: no operation succeeded because of the configuration or
      reachability (authentication, TLS verification, connection refused, a
      refused redirect); the server was not measured

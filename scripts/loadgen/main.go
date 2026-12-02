@@ -24,11 +24,13 @@
 //	   bulk check: the stores differ, or there was nothing to compare
 //	2  usage error or refusal (a flag, the safety layer, an existing sample
 //	   file without --sample-append); every subcommand
-//	3  smtp: run invalid, the generator saturated
+//	3  smtp: run invalid, the generator saturated; bench: a run was invalid
 //	4  smtp: a fixed --rate was not held; clients: no operation succeeded and
 //	   the errors do not point at the setup, so the server served nothing
 //	5  report-compare: a measured result or an error rate is outside the
-//	   threshold, or a measured result is missing
+//	   threshold, or a measured result is missing (with --report-compare-gate
+//	   regression: one is worse, missing or a higher error rate); bench: the
+//	   runs do not agree on every gated figure
 //	6  clients: no operation succeeded because of the configuration or
 //	   reachability (authentication, TLS verification, connection refused, a
 //	   refused redirect); the server was not measured

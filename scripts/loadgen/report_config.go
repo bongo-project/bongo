@@ -61,4 +61,6 @@ type compareOptions struct {
 	Baseline  string
 	Candidate string
 	Threshold float64
+	// Gate is "agree" or "regression".
+	Gate string
 }

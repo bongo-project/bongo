@@ -37,6 +37,9 @@ type davRT struct {
 	errs atomic.Int64
 	// auths counts 401 answers.
 	auths atomic.Int64
+	// first is set by the first request through this transport, which is
+	// also recorded as opDAVLogin.
+	first atomic.Bool
 }
 
 func davOpFor(method string) string {
@@ -68,32 +71,43 @@ func withCollectionSlash(req *http.Request) *http.Request {
 
 func (t *davRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	op := davOpFor(req.Method)
+	login := op != "" && t.first.CompareAndSwap(false, true)
 	start := time.Now()
 	req = withCollectionSlash(req)
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		t.fail(op, classifyTransport(err))
+		if login {
+			t.fail(opDAVLogin, classifyTransport(err))
+		}
 		return nil, err
 	}
 	done := func() {
 		if op == "" {
 			return
 		}
+		both := func(f func(string)) {
+			f(op)
+			if login {
+				f(opDAVLogin)
+			}
+		}
 		switch sc := resp.StatusCode; {
 		case sc == http.StatusUnauthorized:
 			t.auths.Add(1)
-			t.fail(op, classAuth)
+			both(func(o string) { t.fail(o, classAuth) })
 		case sc >= 500:
-			t.fail(op, classHTTP5xx)
+			both(func(o string) { t.fail(o, classHTTP5xx) })
 		case sc >= 400:
-			t.fail(op, classHTTP4xx)
+			both(func(o string) { t.fail(o, classHTTP4xx) })
 		case sc >= 300:
 			// A redirect is never followed, so it is an error here.
-			t.fail(op, classRedirect)
+			both(func(o string) { t.fail(o, classRedirect) })
 		case sc < 200:
-			t.fail(op, classOther)
+			both(func(o string) { t.fail(o, classOther) })
 		default:
-			t.st.ok(op, time.Since(start))
+			d := time.Since(start)
+			both(func(o string) { t.st.ok(o, d) })
 		}
 	}
 	resp.Body = &timedBody{ReadCloser: resp.Body, done: done}

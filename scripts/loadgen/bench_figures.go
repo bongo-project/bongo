@@ -1,0 +1,259 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// This file is the arithmetic of the baseline benchmark, kept free of I/O so
+// the tests can pin it. A figure that cannot be computed (a division by zero,
+// a counter that went backwards, a missing input) is nil with a reason, never
+// NaN, Inf, a negative count or an invented zero.
+
+// benchExtras are the figures the benchmark adds to the load sections of a
+// report. Every number is a pointer: nil means "not measured", and the run
+// says why in its not_measured map.
+type benchExtras struct {
+	Delivery *deliveryFigures         `json:"delivery,omitempty"`
+	Fetch    map[string]*fetchFigures `json:"fetch,omitempty"`
+	Startup  *startupFigures          `json:"startup,omitempty"`
+	Idle     *idleFigures             `json:"idle,omitempty"`
+	Raft     *raftFigures             `json:"raft,omitempty"`
+	Disk     *diskFigures             `json:"disk,omitempty"`
+}
+
+// deliveryFigures describe delivery with the index keeping up: messages the
+// server accepted over the time from the first send until its delivery queue
+// and its search backlog were both empty.
+type deliveryFigures struct {
+	AcceptedMessages   int64    `json:"accepted_messages"`
+	WindowSeconds      float64  `json:"window_seconds"`
+	DeliveredPerSecond *float64 `json:"delivered_per_second,omitempty"`
+	// DrainSeconds is the part of the window after the last message was
+	// accepted: how long the server needed to catch up.
+	DrainSeconds float64 `json:"drain_seconds"`
+}
+
+// fetchFigures are exact percentiles of repeated UID FETCH of one known
+// message, from the raw samples (not a histogram).
+type fetchFigures struct {
+	Count int64    `json:"count"`
+	P50Ms *float64 `json:"p50_ms,omitempty"`
+	P99Ms *float64 `json:"p99_ms,omitempty"`
+	MaxMs *float64 `json:"max_ms,omitempty"`
+}
+
+type startupFigures struct {
+	CleanMs   *float64 `json:"clean_ms,omitempty"`
+	RebuildMs *float64 `json:"rebuild_ms,omitempty"`
+}
+
+// idleFigures are read once a server is ready and has been left alone for the
+// settle time: the unprefixed pair after the rebuild start, the clean pair
+// after the clean start that precedes the load.
+type idleFigures struct {
+	ResidentMemoryBytes      *float64 `json:"resident_memory_bytes,omitempty"`
+	OpenFDs                  *float64 `json:"open_fds,omitempty"`
+	CleanResidentMemoryBytes *float64 `json:"clean_resident_memory_bytes,omitempty"`
+	CleanOpenFDs             *float64 `json:"clean_open_fds,omitempty"`
+}
+
+type raftFigures struct {
+	WritesPerMessage     *float64 `json:"writes_per_message,omitempty"`
+	FSMAppliesPerMessage *float64 `json:"fsm_applies_per_message,omitempty"`
+	FsyncsPerMessage     *float64 `json:"fsyncs_per_message,omitempty"`
+}
+
+type diskComponent struct {
+	AllocatedBytes int64 `json:"allocated_bytes"`
+	Files          int64 `json:"files"`
+}
+
+// diskFigures are the walk of the benchmark's own data directory after a
+// clean stop. They include the fixed cost of an empty node, which the shape
+// study in docs/storage.md separates out.
+type diskFigures struct {
+	Messages             int64                     `json:"messages"`
+	RawSeededBytes       int64                     `json:"raw_seeded_bytes"`
+	TotalAllocatedBytes  int64                     `json:"total_allocated_bytes"`
+	TotalApparentBytes   int64                     `json:"total_apparent_bytes"`
+	Files                int64                     `json:"files"`
+	Inodes               int64                     `json:"inodes"`
+	AllocatedBytesPerMsg *float64                  `json:"allocated_bytes_per_message,omitempty"`
+	ApparentBytesPerMsg  *float64                  `json:"apparent_bytes_per_message,omitempty"`
+	RatioToRaw           *float64                  `json:"ratio_to_raw,omitempty"`
+	Components           map[string]*diskComponent `json:"components,omitempty"`
+}
+
+// deliveredPerSecond is accepted messages over the window start to end. It is
+// nil for a window that is not positive, and 0 only when nothing was accepted.
+func deliveredPerSecond(accepted int64, start, end time.Time) *float64 {
+	secs := end.Sub(start).Seconds()
+	if accepted < 0 || secs <= 0 || math.IsNaN(secs) {
+		return nil
+	}
+	v := float64(accepted) / secs
+	return &v
+}
+
+// perMessage is the growth of a cumulative counter between two scrapes of one
+// process, divided by the messages delivered in that window. A counter that
+// went backwards (a restart reset it), a missing scrape or no delivered
+// message give nil and the reason.
+func perMessage(before, after *float64, delivered int64) (*float64, string) {
+	switch {
+	case before == nil || after == nil:
+		return nil, "the series was not exposed"
+	case *after < *before:
+		return nil, "the counter went backwards (the server restarted)"
+	case delivered <= 0:
+		return nil, "no message was delivered in the window"
+	}
+	v := (*after - *before) / float64(delivered)
+	return &v, ""
+}
+
+// medianOf is the median of v; with an even count it is the mean of the two
+// middle values, so two runs give their mean. It is NaN for an empty slice,
+// which callers never pass.
+func medianOf(v []float64) float64 {
+	if len(v) == 0 {
+		return math.NaN()
+	}
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	if n := len(s); n%2 == 1 {
+		return s[n/2]
+	}
+	return (s[len(s)/2-1] + s[len(s)/2]) / 2
+}
+
+// medianFlat returns the median of every key over the runs, and the keys that
+// not every run holds. A key held by some runs only still gets a median of
+// those, and is listed so the report can say so.
+func medianFlat(runs []map[string]float64) (map[string]float64, []string) {
+	vals := map[string][]float64{}
+	for _, r := range runs {
+		for k, v := range r {
+			vals[k] = append(vals[k], v)
+		}
+	}
+	out := make(map[string]float64, len(vals))
+	var partial []string
+	for k, v := range vals {
+		out[k] = medianOf(v)
+		if len(v) != len(runs) {
+			partial = append(partial, k)
+		}
+	}
+	sort.Strings(partial)
+	return out, partial
+}
+
+// nestFlat turns dotted keys into the nested object they were flattened from.
+func nestFlat(flat map[string]float64) map[string]any {
+	root := map[string]any{}
+	for k, v := range flat {
+		parts := strings.Split(k, ".")
+		m := root
+		for _, p := range parts[:len(parts)-1] {
+			next, ok := m[p].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[p] = next
+			}
+			m = next
+		}
+		m[parts[len(parts)-1]] = v
+	}
+	return root
+}
+
+// benchAgreement is whether the runs of one benchmark agree.
+type benchAgreement struct {
+	RunsAgree        bool     `json:"runs_agree"`
+	ThresholdPercent float64  `json:"threshold_percent"`
+	Runs             int      `json:"runs"`
+	Disagree         []string `json:"disagree,omitempty"`
+	Summary          string   `json:"summary"`
+}
+
+// checkAgreement compares every pair of runs with the compare rules (a figure
+// agrees within threshold percent; 0 against 0 agrees; 0 against anything
+// else, or a figure one run lacks, does not) and lists each gated figure that
+// disagrees in some pair. Bookkeeping is not judged. One run cannot disagree
+// with itself, but the summary says nothing was checked.
+func checkAgreement(runs []map[string]float64, threshold float64) benchAgreement {
+	a := benchAgreement{RunsAgree: true, ThresholdPercent: threshold, Runs: len(runs)}
+	if len(runs) < 2 {
+		a.Summary = "one run: agreement was not checked"
+		return a
+	}
+	bad := map[string]bool{}
+	for i := range runs {
+		for j := i + 1; j < len(runs); j++ {
+			cmp := compareReports(runs[i], runs[j], threshold)
+			for _, r := range cmp.Measured {
+				if !r.Agree {
+					bad[r.Name] = true
+				}
+			}
+			for _, r := range cmp.Errors {
+				if !r.Agree {
+					bad[r.Name] = true
+				}
+			}
+		}
+	}
+	for k := range bad {
+		a.Disagree = append(a.Disagree, k)
+	}
+	sort.Strings(a.Disagree)
+	a.RunsAgree = len(a.Disagree) == 0
+	if a.RunsAgree {
+		a.Summary = fmt.Sprintf("the %d runs agree within %.4g%% on every gated figure", len(runs), threshold)
+	} else {
+		a.Summary = fmt.Sprintf("runs do not agree on: %s", strings.Join(a.Disagree, ", "))
+	}
+	return a
+}
+
+// diskFiguresOf derives the disk section from a walk of the data directory.
+func diskFiguresOf(w *walkResult, messages, rawBytes int64) *diskFigures {
+	d := &diskFigures{
+		Messages: messages, RawSeededBytes: rawBytes,
+		TotalAllocatedBytes: w.Total.Allocated, TotalApparentBytes: w.Total.Apparent,
+		Files: w.Total.Files, Inodes: w.Total.Inodes(),
+		AllocatedBytesPerMsg: perItem(w.Total.Allocated, messages),
+		ApparentBytesPerMsg:  perItem(w.Total.Apparent, messages),
+		RatioToRaw:           ratio(w.Total.Allocated, rawBytes),
+		Components:           map[string]*diskComponent{},
+	}
+	for _, cls := range storageClasses {
+		m := w.class(cls)
+		d.Components[cls] = &diskComponent{AllocatedBytes: m.Allocated, Files: m.Files}
+	}
+	return d
+}
+
+// percentileFigures builds a fetch figure from latencies in milliseconds.
+func percentileFigures(ms []float64) *fetchFigures {
+	f := &fetchFigures{Count: int64(len(ms))}
+	if v, ok := percentile(ms, 0.50); ok {
+		f.P50Ms = &v
+	}
+	if v, ok := percentile(ms, 0.99); ok {
+		f.P99Ms = &v
+	}
+	if len(ms) > 0 {
+		m := ms[0]
+		for _, v := range ms {
+			m = math.Max(m, v)
+		}
+		f.MaxMs = &m
+	}
+	return f
+}

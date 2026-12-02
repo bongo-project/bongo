@@ -56,6 +56,35 @@ func TestEveryReportKeyIsClassified(t *testing.T) {
 			t.Errorf("report key %q is not in metricClasses", k)
 		}
 	}
+	// A baseline benchmark report adds its own sections, under "figures." with
+	// the load sections: every key of a fully populated one is classified too.
+	var x benchExtras
+	fillAll(reflect.ValueOf(&x).Elem())
+	xraw, err := json.Marshal(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xflat, err := flattenMetrics(xraw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(xflat) < 25 {
+		t.Fatalf("only %d bench keys: the fixture is not fully populated", len(xflat))
+	}
+	for k := range xflat {
+		flat[k] = xflat[k]
+		if c, known := classEntry(benchPrefix + k); !known {
+			t.Errorf("bench key %q is not in metricClasses", k)
+		} else if c.kind == kindMeasured && c.dir == dirNone {
+			t.Errorf("measured bench key %q has no direction", k)
+		}
+	}
+	for _, k := range []string{"agreement.threshold_percent", "agreement.runs"} {
+		flat[k] = 1
+		if c, known := classEntry(k); !known || c.kind != kindBookkeeping {
+			t.Errorf("%s is not bookkeeping", k)
+		}
+	}
 	// The table must not name a key no report holds.
 	for _, c := range metricClasses {
 		found := false
