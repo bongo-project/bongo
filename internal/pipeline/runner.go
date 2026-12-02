@@ -290,7 +290,7 @@ func (r *Runner) processMessage(ctx context.Context, env *bongov1.QueueEnvelope)
 		return fmt.Errorf("pipeline: remove completed envelope %s: %w", env.Id, err)
 	}
 
-	r.logger.Info("pipeline: message processed", envIdentity(env)...)
+	r.logger.Debug("pipeline: message processed", envIdentity(env)...)
 	return nil
 }
 

@@ -320,7 +320,7 @@ func (j *Journaler) writeLocal(rep Report, guid, original string, b *Built, info
 		j.d.Logger.Error("journal: delivering report failed", "domain", rep.Domain, "user", user, "guid", guid, "error", err)
 		return fmt.Errorf("journal %s: delivering report: %w", rep.Domain, err)
 	}
-	j.d.Logger.Info("journal: report written", "domain", rep.Domain, "mode", "local", "guid", guid, "recipients", len(rep.Recipients))
+	j.d.Logger.Debug("journal: report written", "domain", rep.Domain, "mode", "local", "guid", guid, "recipients", len(rep.Recipients))
 	return nil
 }
 
@@ -375,7 +375,7 @@ func (j *Journaler) writeExternal(rep Report, id, original string, b *Built, bin
 		j.d.Logger.Error("journal: queueing report failed", "domain", rep.Domain, "error", err)
 		return fmt.Errorf("journal %s: queueing report: %w", rep.Domain, err)
 	}
-	j.d.Logger.Info("journal: report written", "domain", rep.Domain, "mode", "external", "id", id, "recipients", len(rep.Recipients))
+	j.d.Logger.Debug("journal: report written", "domain", rep.Domain, "mode", "external", "id", id, "recipients", len(rep.Recipients))
 	return nil
 }
 

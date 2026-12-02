@@ -57,7 +57,7 @@ func TestInboundMetaAuthUserID(t *testing.T) {
 func TestEnqueueLocalCopiesAuthUserID(t *testing.T) {
 	dp, _, spool := setupTestPipeline(t)
 	meta := &InboundMeta{Trusted: true, AuthUserID: "uid-alice"}
-	if err := dp.EnqueueLocal("alice@example.com", []string{"bob@example.com"}, "hash", meta); err != nil {
+	if _, err := dp.EnqueueLocal("alice@example.com", []string{"bob@example.com"}, "hash", meta); err != nil {
 		t.Fatalf("EnqueueLocal: %v", err)
 	}
 	envs, err := spool.List("incoming")

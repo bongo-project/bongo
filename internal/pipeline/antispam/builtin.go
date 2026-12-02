@@ -378,7 +378,7 @@ func (p *BuiltinProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 
 	observability.AntispamScore.Observe(float64(score))
 
-	p.logger.Info("antispam: scored",
+	p.logger.Debug("antispam: scored",
 		"score", score,
 		"action", action,
 		"reasons", reasons,
@@ -543,7 +543,7 @@ func (p *BuiltinProcessor) applyDMARC(ctx context.Context, env *bongov1.QueueEnv
 		dmarcAction = "pass"
 	}
 
-	p.logger.Info("dmarc: evaluated",
+	p.logger.Debug("dmarc: evaluated",
 		"from_domain", fromDomain,
 		"policy", res.Policy,
 		"disposition", res.Disposition,

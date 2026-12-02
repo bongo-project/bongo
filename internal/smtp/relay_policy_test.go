@@ -60,9 +60,9 @@ func (d *fakeSplitDeliverer) StoreBlob(r io.Reader) (string, error) {
 	d.stored++
 	return "blobhash", nil
 }
-func (d *fakeSplitDeliverer) EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) error {
+func (d *fakeSplitDeliverer) EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) ([]string, error) {
 	if d.enqueueErr != nil {
-		return d.enqueueErr
+		return nil, d.enqueueErr
 	}
 	d.localCalls = append(d.localCalls, recipients)
 	// Make a copy of meta for verification
@@ -73,7 +73,7 @@ func (d *fakeSplitDeliverer) EnqueueLocal(from string, recipients []string, blob
 	} else {
 		d.localMetas = append(d.localMetas, &InboundMeta{})
 	}
-	return nil
+	return []string{"env"}, nil
 }
 
 type fakeRelayQueue struct {

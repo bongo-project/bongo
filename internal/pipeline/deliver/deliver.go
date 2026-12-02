@@ -343,7 +343,7 @@ func (p *DeliverProcessor) trySplit(raw []byte, id string) *store.SplitStored {
 		return nil
 	}
 	if split != nil {
-		p.logger.Info("deliver: attachment dedup",
+		p.logger.Debug("deliver: attachment dedup",
 			"id", id,
 			"attachments", len(split.Attachments),
 			"blobs_written", split.BlobsWritten,
@@ -685,7 +685,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			tPrefs += mark(prefsStart)
 			if prefs.ForwardAddress != "" {
 				sent := gate.permit(userID, prefs.ForwardAddress)
-				p.logger.Info("deliver: account-level forwarding",
+				p.logger.Debug("deliver: account-level forwarding",
 					"recipient", rcpt,
 					"user", userID,
 					"forward_to", prefs.ForwardAddress,
@@ -827,7 +827,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			}
 			applyErr = p.deliverMail(ctx, env.Id, rcpt, userID, c.mailbox, c.meta, env.PendingFlags)
 			if applyErr == nil {
-				p.logger.Info("deliver: copy stored",
+				p.logger.Debug("deliver: copy stored",
 					"recipient", rcpt, "user", userID, "guid", c.meta.Guid, "id", env.Id, "target_mailbox", c.mailbox)
 			}
 		}
@@ -844,7 +844,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			replyUsers = append(replyUsers, userID)
 		}
 		p.reportDelivered(env, rcpt, messageID, spamScore, spamTag)
-		p.logger.Info("deliver: mail stored",
+		p.logger.Debug("deliver: mail stored",
 			// The envelope recipient, not just the resolved user ID: an alias and
 			// its target share one UUID, so a UUID alone cannot say which address
 			// the mail was actually addressed to.
@@ -1292,7 +1292,7 @@ func (p *DeliverProcessor) enqueueGroups(env *bongov1.QueueEnvelope, approved []
 			)
 			continue
 		}
-		p.logger.Info("deliver: forwarded message enqueued",
+		p.logger.Debug("deliver: forwarded message enqueued",
 			"id", env.Id,
 			"forward_to", targets,
 			"origin", origin.String(),

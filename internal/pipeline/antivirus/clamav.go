@@ -202,7 +202,7 @@ func (p *ClamAVProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelop
 			"response", response), nil
 	}
 
-	p.logger.Info("antivirus: scan complete",
+	p.logger.Debug("antivirus: scan complete",
 		"action", action,
 		"sender", env.GetSender(),
 		"duration_ms", time.Since(start).Milliseconds(),

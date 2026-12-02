@@ -161,7 +161,7 @@ func (d fetchClientDialer) DialPOP3(ctx context.Context, p fetch.Params) (fetchP
 // fetchDeliverer is the inbound pipeline; *bongosmtp.DeliveryPipeline.
 type fetchDeliverer interface {
 	StoreBlob(r io.Reader) (string, error)
-	EnqueueLocal(from string, recipients []string, blobHash string, meta *bongosmtp.InboundMeta) error
+	EnqueueLocal(from string, recipients []string, blobHash string, meta *bongosmtp.InboundMeta) ([]string, error)
 }
 
 // fetchJournaler copies a fetched message to its domain's journal address;
@@ -802,7 +802,7 @@ loop:
 			stopped = true
 			break loop
 		}
-		if err := w.deliver.EnqueueLocal("", []string{email}, blobHash, &bongosmtp.InboundMeta{FetchAccount: acct.Guid}); err != nil {
+		if _, err := w.deliver.EnqueueLocal("", []string{email}, blobHash, &bongosmtp.InboundMeta{FetchAccount: acct.Guid}); err != nil {
 			out.err = fmt.Errorf("enqueuing fetched message: %w", err)
 			stopped = true
 			break loop

@@ -74,7 +74,7 @@ func (p *AgentDeliveryPipeline) DeliverWithSPF(from string, recipients []string,
 		return fmt.Errorf("agent delivery: deposit message rpc: %w", err)
 	}
 
-	p.logger.Info("smtp agent: message deposited to server",
+	p.logger.Debug("smtp agent: message deposited to server",
 		"id", env.Id,
 		"from", from,
 		"recipients", recipients,

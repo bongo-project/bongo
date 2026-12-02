@@ -265,7 +265,7 @@ func TestEnqueueLocalTrustedFlag(t *testing.T) {
 				Trusted:   tt.trusted,
 			}
 
-			err := dp.EnqueueLocal("bob@example.com", []string{"alice@example.com"}, "someblobhash", meta)
+			_, err := dp.EnqueueLocal("bob@example.com", []string{"alice@example.com"}, "someblobhash", meta)
 			if err != nil {
 				t.Fatalf("EnqueueLocal: %v", err)
 			}
@@ -301,7 +301,7 @@ func TestEnqueueLocalCarriesFetchAccount(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dp, _, spool := setupTestPipeline(t)
-			if err := dp.EnqueueLocal("", []string{"alice@example.com", "bob@example.com"}, "someblobhash", tt.meta); err != nil {
+			if _, err := dp.EnqueueLocal("", []string{"alice@example.com", "bob@example.com"}, "someblobhash", tt.meta); err != nil {
 				t.Fatalf("EnqueueLocal: %v", err)
 			}
 			envs, err := spool.List("incoming")
@@ -436,7 +436,7 @@ func TestEnqueueLocalPartialFailureRollsBack(t *testing.T) {
 
 func TestEnqueueLocalNoRecipients(t *testing.T) {
 	dp, _, _ := setupTestPipeline(t)
-	if err := dp.EnqueueLocal("bob@example.com", nil, "hash", nil); err == nil {
+	if _, err := dp.EnqueueLocal("bob@example.com", nil, "hash", nil); err == nil {
 		t.Error("expected error for empty recipients")
 	}
 }
@@ -499,7 +499,7 @@ func TestEnqueueLocalCopiesDSNParameters(t *testing.T) {
 				t.Fatal(err)
 			}
 			meta := &InboundMeta{DSNRet: "HDRS", DSNEnvID: "env-42", DSNRcpts: tt.dsn}
-			if err := dp.EnqueueLocal("bob@example.org", rcpts, hash, meta); err != nil {
+			if _, err := dp.EnqueueLocal("bob@example.org", rcpts, hash, meta); err != nil {
 				t.Fatalf("EnqueueLocal: %v", err)
 			}
 			envs, err := spool.List("incoming")

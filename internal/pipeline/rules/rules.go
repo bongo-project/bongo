@@ -169,7 +169,7 @@ func (p *RulesProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelope
 				actions = actions[:store.MaxRuleActions]
 			}
 			for _, action := range actions {
-				p.logger.Info("rules: rule matched",
+				p.logger.Debug("rules: rule matched",
 					"recipient", recipient,
 					"rule", rule.GetId(),
 					"action", action.GetType(),
