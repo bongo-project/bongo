@@ -188,12 +188,16 @@ const (
 // user's database for the batch only and releases it before returning, so the
 // pause between batches (and the walk over other users) holds no database open.
 func (b *HeaderBackfill) runBatch(ctx context.Context, userID, cursor string, mine map[string]bool) (string, int, batchState) {
-	idx, release, err := b.metadata.Borrow(userID)
+	idx, release, err := b.metadata.BorrowRead(userID)
 	if err != nil {
 		b.logger.Warn("header-backfill: opening user index failed", "user", userID, "error", err)
 		return cursor, 0, batchDone
 	}
 	defer release()
+	if idx == nil {
+		// No database: the account has no mail, so nothing is pending.
+		return cursor, 0, batchDone
+	}
 	guids, err := idx.PendingHeaders(cursor, b.batch)
 	if err != nil {
 		b.logger.Warn("header-backfill: listing pending failed", "user", userID, "error", err)

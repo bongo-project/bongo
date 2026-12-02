@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -330,5 +331,28 @@ func TestPreviewBackfillRunRepeatsToFillLateBlobs(t *testing.T) {
 	rows, _ := env.metadata.MailPreviews("u1", []string{"m000"})
 	if rows["m000"].Preview != "body number 0" {
 		t.Fatalf("preview = %+v", rows["m000"])
+	}
+}
+
+// An account with no mail has no per-user database, and neither backfill pass
+// may create one by looking for pending rows.
+func TestBackfillsCreateNoDatabaseForEmptyAccount(t *testing.T) {
+	env := newFSMTestEnv(t)
+	const userID = "0123456789abcdef0123456789abcdef"
+	if _, err := env.metadata.System.DB().Exec(
+		`INSERT OR IGNORE INTO users (id, username) VALUES (?, ?)`, userID, userID); err != nil {
+		t.Fatal(err)
+	}
+	hb := newTestHeaderBackfill(env, 3)
+	pb := newTestBackfill(env, 3)
+	if n := hb.RunPass(context.Background()) + pb.RunPass(context.Background()); n != 0 {
+		t.Fatalf("filled = %d, want 0", n)
+	}
+	got, err := filepath.Glob(filepath.Join(env.dir, "metadata", "users", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("backfill passes created per-user files: %v", got)
 	}
 }

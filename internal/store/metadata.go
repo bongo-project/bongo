@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -44,6 +45,55 @@ type UserIndex struct {
 	closeErr  error
 }
 
+// Settings for the SQLite files the manager opens, constants rather than
+// configuration: nothing here is a trade a deployment should tune.
+const (
+	// sqliteNewFilePageSize is the page size of a database created by this
+	// binary. SQLite's default of 4096 makes the schema alone (23 tables and
+	// indexes, one page each) 92 KiB; 1024 makes it 27 KiB. A page size is
+	// fixed when the file is created: an existing database keeps its own.
+	sqliteNewFilePageSize = 1024
+	// sqliteJournalSizeLimit is the size the WAL file is truncated to after a
+	// checkpoint resets it, so one burst of writes does not leave a large file.
+	sqliteJournalSizeLimit = 1 << 20
+	// sqliteWALAutocheckpoint is the WAL length in pages at which a commit
+	// checkpoints it (SQLite's default is 1000). journal_size_limit does not
+	// bound the WAL while the database is open; this does, at about pages
+	// times the page size, as long as no reader holds an old snapshot.
+	sqliteWALAutocheckpoint = 200
+)
+
+// initSQLiteFile gives a database that does not exist yet its page size and
+// WAL mode. The driver applies DSN pragmas in lexicographic order, so
+// journal_mode(WAL), which writes the file header and so fixes the page size,
+// would always run before page_size. A short-lived connection sets them in the
+// right order; every later open finds the file already configured.
+func initSQLiteFile(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("opening sqlite %s: %w", path, err)
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return fmt.Errorf("opening sqlite %s: %w", path, err)
+	}
+	// One connection: the pragmas must run on the connection that creates the file.
+	db.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		fmt.Sprintf("PRAGMA page_size=%d", sqliteNewFilePageSize),
+		"PRAGMA journal_mode=WAL",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return errors.Join(fmt.Errorf("initialising sqlite %s: %w", path, err), db.Close())
+		}
+	}
+	if err := db.Close(); err != nil {
+		return fmt.Errorf("initialising sqlite %s: %w", path, err)
+	}
+	return nil
+}
+
 func openSQLiteDB(path string) (*sql.DB, error) {
 	// WAL allows concurrent readers but still only one writer at a time, and
 	// SQLite's default busy timeout is 0 -- a second writer fails immediately
@@ -56,7 +106,12 @@ func openSQLiteDB(path string) (*sql.DB, error) {
 	// it opens. busy_timeout is per connection and *sql.DB is a pool: setting
 	// it once with db.Exec reached only the connection that ran the statement,
 	// and the others still failed at once under contention.
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err := initSQLiteFile(path); err != nil {
+		return nil, err
+	}
+	dsn := fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(%d)&_pragma=wal_autocheckpoint(%d)",
+		path, sqliteJournalSizeLimit, sqliteWALAutocheckpoint)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening sqlite %s: %w", path, err)
 	}
@@ -473,11 +528,19 @@ func (u *UserIndex) QueryByDateRange(docType int, start, end time.Time) ([]Store
 	return u.scanStoreObjects(rows)
 }
 
-// Close closes the user's SQLite database.
-// Close closes the database. It is idempotent: later calls return the first
-// result.
+// Close checkpoints the write-ahead log into the main file, truncates it, and
+// closes the database. A checkpoint failure is logged with the user id and
+// joined into the result, and the database is closed regardless. Close is
+// idempotent: later calls return the first result.
 func (u *UserIndex) Close() error {
-	u.closeOnce.Do(func() { u.closeErr = u.db.Close() })
+	u.closeOnce.Do(func() {
+		var cpErr error
+		if _, err := u.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			cpErr = fmt.Errorf("checkpointing wal: %w", err)
+			slog.Warn("index: user database wal checkpoint on close failed", "user_id", u.userID, "error", err)
+		}
+		u.closeErr = errors.Join(cpErr, u.db.Close())
+	})
 	return u.closeErr
 }
 
@@ -714,6 +777,17 @@ func NewMetadataManager(dataDir string, opts ...MetadataManagerOption) (*Metadat
 // and an entry it had to open is closed by its last release, so background
 // walks cannot flush the hot set.
 func (m *MetadataManager) acquire(userID string, background bool) (*UserIndex, func(), error) {
+	return m.acquireMode(userID, background, false)
+}
+
+// acquireRead is acquire for a read-only call. A user with no database yet (an
+// account that has no mail) gets a nil index and a no-op release, and the call
+// creates no file: callers treat a nil index as empty.
+func (m *MetadataManager) acquireRead(userID string) (*UserIndex, func(), error) {
+	return m.acquireMode(userID, false, true)
+}
+
+func (m *MetadataManager) acquireMode(userID string, background, readOnly bool) (*UserIndex, func(), error) {
 	if !IsValidUserID(userID) {
 		return nil, nil, fmt.Errorf("invalid user id")
 	}
@@ -731,6 +805,11 @@ func (m *MetadataManager) acquire(userID string, background bool) (*UserIndex, f
 			}
 			entry.refs++
 			return entry.index, m.releaser(entry), nil
+		}
+		if readOnly {
+			if _, err := os.Stat(filepath.Join(m.usersDir, userID+".db")); errors.Is(err, os.ErrNotExist) {
+				return nil, func() {}, nil
+			}
 		}
 		if m.lruList.Len() < m.maxOpen {
 			break
@@ -787,6 +866,13 @@ func (m *MetadataManager) releaser(entry *lruEntry) func() {
 // held across a pause makes foreground callers wait when the cap is small.
 func (m *MetadataManager) Borrow(userID string) (*UserIndex, func(), error) {
 	return m.acquire(userID, true)
+}
+
+// BorrowRead is Borrow for background work that only reads and has nothing to
+// do for an account with no database: such a user gets a nil index and a no-op
+// release, and no file is created. Callers must treat a nil index as empty.
+func (m *MetadataManager) BorrowRead(userID string) (*UserIndex, func(), error) {
+	return m.acquireMode(userID, true, true)
 }
 
 // removeLocked drops entry from the cache and closes its database.
@@ -922,21 +1008,27 @@ func (m *MetadataManager) SetMailPreview(userID, guid, preview string, hasAttach
 
 // MailPreviews opens the user's database and reads previews for guids.
 func (m *MetadataManager) MailPreviews(userID string, guids []string) (map[string]MailPreviewRow, error) {
-	idx, release, err := m.acquire(userID, false)
+	idx, release, err := m.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return map[string]MailPreviewRow{}, nil
+	}
 	return idx.MailPreviews(guids)
 }
 
 // PendingPreviews opens the user's database and lists mail awaiting a preview.
 func (m *MetadataManager) PendingPreviews(userID, afterGUID string, limit int) ([]string, error) {
-	idx, release, err := m.acquire(userID, false)
+	idx, release, err := m.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 	return idx.PendingPreviews(afterGUID, limit)
 }
 
@@ -962,31 +1054,40 @@ func (m *MetadataManager) DeleteMail(userID, mailGUID string) error {
 
 // QueryByTag opens the user's database and returns all mail GUIDs with the given tag.
 func (m *MetadataManager) QueryByTag(userID, tag string) ([]string, error) {
-	idx, release, err := m.acquire(userID, false)
+	idx, release, err := m.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 	return idx.QueryByTag(tag)
 }
 
 // QueryByType opens the user's database and queries by document type.
 func (m *MetadataManager) QueryByType(userID string, docType int) ([]StoreObject, error) {
-	idx, release, err := m.acquire(userID, false)
+	idx, release, err := m.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 	return idx.QueryByType(docType)
 }
 
 // QueryByDateRange opens the user's database and queries by date range.
 func (m *MetadataManager) QueryByDateRange(userID string, docType int, start, end time.Time) ([]StoreObject, error) {
-	idx, release, err := m.acquire(userID, false)
+	idx, release, err := m.acquireRead(userID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if idx == nil {
+		return nil, nil
+	}
 	return idx.QueryByDateRange(docType, start, end)
 }
 
