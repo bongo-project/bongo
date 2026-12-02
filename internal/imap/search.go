@@ -34,6 +34,29 @@ func hasTextCriteria(criteria *imap.SearchCriteria) bool {
 	return false
 }
 
+// textQuery builds the query for one TEXT argument. The argument is plain
+// text, never query syntax: every word of it must appear in the subject or in
+// the body (the field's own analyser applies), or the whole argument must equal
+// the stored From or To value. An empty argument matches every message, as
+// RFC 3501 requires; an argument that analyses to no words matches nothing in
+// subject or body.
+func textQuery(arg string) query.Query {
+	if strings.TrimSpace(arg) == "" {
+		return bleve.NewMatchAllQuery()
+	}
+	subject := bleve.NewMatchQuery(arg)
+	subject.SetField("subject")
+	subject.SetOperator(query.MatchQueryOperatorAnd)
+	body := bleve.NewMatchQuery(arg)
+	body.SetField("body")
+	body.SetOperator(query.MatchQueryOperatorAnd)
+	from := bleve.NewMatchQuery(arg)
+	from.SetField("from")
+	to := bleve.NewMatchQuery(arg)
+	to.SetField("to")
+	return bleve.NewDisjunctionQuery(subject, body, from, to)
+}
+
 // buildBleveQuery translates IMAP search criteria into a Bleve query.
 // Flag-based criteria are NOT included; they must be applied as a post-filter.
 func buildBleveQuery(criteria *imap.SearchCriteria) query.Query {
@@ -77,8 +100,7 @@ func buildBleveQuery(criteria *imap.SearchCriteria) query.Query {
 
 	// Full text search (all fields).
 	for _, text := range criteria.Text {
-		q := bleve.NewQueryStringQuery(text)
-		must = append(must, q)
+		must = append(must, textQuery(text))
 	}
 
 	// Date range filters.
