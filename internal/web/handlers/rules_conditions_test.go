@@ -173,7 +173,7 @@ func TestHeaderRuleRoundTripsThroughEditor(t *testing.T) {
 
 // The tester evaluates the raw message exactly as delivery does, so header and
 // mime_type conditions match a stored message although its stored meta carries
-// neither. A message with no readable blob is not counted.
+// neither. A message with no readable blob counts as failed.
 func TestRuleTesterMatchesHeaderAndMIMEType(t *testing.T) {
 	env := newMailTagsTestEnv(t)
 	blobs, err := store.NewBlobStore(t.TempDir())
@@ -224,12 +224,15 @@ func TestRuleTesterMatchesHeaderAndMIMEType(t *testing.T) {
 			rule := &bongov1.FilterRule{Id: "r", Enabled: true,
 				Conditions: []*bongov1.Condition{{Field: tc.field, Operator: tc.op, Value: tc.value}}}
 			rules.SetActions(rule, []*bongov1.FilterAction{{Type: "flag"}})
-			got := h.testRuleAgainstMail("u1", rule)
-			if got.Matches != tc.wantMatches {
-				t.Errorf("matches = %d, want %d", got.Matches, tc.wantMatches)
+			got, err := h.runRule(context.Background(), "u1", rule, ruleRunOptions{Folder: "INBOX", Preview: true})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if got.Total != 1 {
-				t.Errorf("total = %d, want 1 (the message without a blob is not counted)", got.Total)
+			if got.Matched != tc.wantMatches {
+				t.Errorf("matched = %d, want %d", got.Matched, tc.wantMatches)
+			}
+			if got.Checked != 2 || got.Failed != 1 {
+				t.Errorf("checked = %d failed = %d, want 2 and 1 (the message without a blob is checked and failed)", got.Checked, got.Failed)
 			}
 		})
 	}

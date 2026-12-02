@@ -17,12 +17,19 @@ import (
 
 const searchResultsPerPage = 25
 
+// guidLocator is the part of the mailbox store the search results need.
+type guidLocator interface {
+	ListGUIDMessages(userID string, guidSet map[string]bool, exclude func(string) bool, keep func(*bongov1.MailboxMessage) bool, offset, limit int) ([]*bongov1.MailboxMessage, []string, int, error)
+}
+
 // SearchHandler handles search endpoints.
 type SearchHandler struct {
 	pebble    *store.PebbleStore
 	mailboxes *store.MailboxStore
 	search    *store.SearchManager
-	tags      *store.TagStore
+	// locator finds the folder of each hit; nil when there is no mailbox store.
+	locator guidLocator
+	tags    *store.TagStore
 	// participant serves /search?participant=, which is the mail handler's
 	// thread-grouped list. nil leaves the parameter ignored.
 	participant http.Handler
@@ -30,11 +37,15 @@ type SearchHandler struct {
 
 // NewSearchHandler creates a SearchHandler.
 func NewSearchHandler(pebble *store.PebbleStore, mailboxes *store.MailboxStore, search *store.SearchManager) *SearchHandler {
-	return &SearchHandler{
+	h := &SearchHandler{
 		pebble:    pebble,
 		mailboxes: mailboxes,
 		search:    search,
 	}
+	if mailboxes != nil {
+		h.locator = mailboxes
+	}
+	return h
 }
 
 // SetTagStore injects the tag store for sidebar rendering.
@@ -64,7 +75,8 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	if query != "" && h.search != nil {
 		hits, err := h.search.Search(userID, query, 200)
 		if err == nil {
-			total := len(hits)
+			located := h.locateHits(userID, hits)
+			total := len(located)
 			totalPages = (total + searchResultsPerPage - 1) / searchResultsPerPage
 			if totalPages < 1 {
 				totalPages = 1
@@ -76,8 +88,8 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 				end = total
 			}
 			if offset < total {
-				for _, hit := range hits[offset:end] {
-					result := h.buildSearchResult(userID, hit.GUID)
+				for _, hit := range located[offset:end] {
+					result := h.buildSearchResult(userID, hit)
 					if result != nil {
 						results = append(results, *result)
 					}
@@ -91,8 +103,51 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	templ.Handler(templates.SearchPageFull(query, results, page, totalPages, mailboxInfos, sidebarTags, email)).ServeHTTP(w, r)
 }
 
-func (h *SearchHandler) buildSearchResult(userID, guid string) *templates.SearchResult {
-	key := fmt.Sprintf("/user/%s/mail/%s", userID, guid)
+// locatedHit is a search hit together with the folder and uid it sits in.
+type locatedHit struct {
+	guid    string
+	mailbox string
+	uid     uint32
+}
+
+// locateHits keeps the hits that are in a folder of the user, in relevance
+// order, each with its folder and uid. A guid in no folder (expunged) is
+// dropped. A guid in several folders takes the first row ListGUIDMessages
+// returns, which is a stable order. Without a locator, or on an error, there
+// are no results: a hit is never given a guessed folder.
+func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) []locatedHit {
+	if h.locator == nil || len(hits) == 0 {
+		return nil
+	}
+	guidSet := make(map[string]bool, len(hits))
+	for _, hit := range hits {
+		guidSet[hit.GUID] = true
+	}
+	msgs, names, _, err := h.locator.ListGUIDMessages(userID, guidSet, nil, nil, 0, maxMessagePageLimit)
+	if err != nil {
+		return nil
+	}
+	type where struct {
+		mailbox string
+		uid     uint32
+	}
+	at := make(map[string]where, len(msgs))
+	for i, m := range msgs {
+		if _, ok := at[m.MailGuid]; !ok {
+			at[m.MailGuid] = where{names[i], m.Uid}
+		}
+	}
+	located := make([]locatedHit, 0, len(hits))
+	for _, hit := range hits {
+		if w, ok := at[hit.GUID]; ok {
+			located = append(located, locatedHit{hit.GUID, w.mailbox, w.uid})
+		}
+	}
+	return located
+}
+
+func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templates.SearchResult {
+	key := fmt.Sprintf("/user/%s/mail/%s", userID, hit.guid)
 	data, err := h.pebble.Get([]byte(key))
 	if err != nil {
 		return nil
@@ -102,33 +157,11 @@ func (h *SearchHandler) buildSearchResult(userID, guid string) *templates.Search
 		return nil
 	}
 
-	// Find which mailbox this message is in.
-	mailbox, uid := h.findMessageLocation(userID, guid)
-
 	return &templates.SearchResult{
-		UID:     uid,
-		Mailbox: mailbox,
+		UID:     hit.uid,
+		Mailbox: hit.mailbox,
 		From:    meta.From,
 		Subject: meta.Subject,
 		Date:    time.Unix(meta.ReceivedAt, 0).Format("Jan 2, 2006"),
 	}
-}
-
-func (h *SearchHandler) findMessageLocation(userID, guid string) (string, uint32) {
-	if h.mailboxes == nil {
-		return "INBOX", 0
-	}
-	// Check standard mailboxes first.
-	for _, mb := range store.DefaultMailboxes {
-		msgs, err := h.mailboxes.ListMessages(userID, mb)
-		if err != nil {
-			continue
-		}
-		for _, msg := range msgs {
-			if msg.MailGuid == guid {
-				return mb, msg.Uid
-			}
-		}
-	}
-	return "INBOX", 0
 }

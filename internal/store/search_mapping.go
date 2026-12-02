@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
 )
@@ -246,6 +247,40 @@ func withoutPhrases(q query.Query) (query.Query, error) {
 	default:
 		return q, nil
 	}
+}
+
+// requireEveryWord turns the top-level optional clauses of a parsed query
+// string (every bare term and phrase) into required ones, so a message must
+// hold all the words typed. A query string has no grouping, so the top-level
+// Should is the only one there is; `-word` stays in MustNot.
+//
+// It uses AddMust on the parsed boolean and mutates in place: the conjunction
+// then keeps the query-string mode that lets it skip a stop word, which
+// analyses to no tokens, instead of matching nothing. Any other query is
+// returned unchanged.
+func requireEveryWord(q query.Query) query.Query {
+	v, ok := q.(*query.BooleanQuery)
+	if !ok || v == nil {
+		return q
+	}
+	d, ok := v.Should.(*query.DisjunctionQuery)
+	if !ok || d == nil || len(d.Disjuncts) == 0 {
+		return q
+	}
+	v.AddMust(d.Disjuncts...)
+	v.Should = nil
+	return v
+}
+
+// mailSearchQuery parses a web mail search and applies the rules every mail
+// search shares: phrases need no term vectors (withoutPhrases) and every word
+// is required (requireEveryWord).
+func mailSearchQuery(text string) (query.Query, error) {
+	q, err := withoutPhrases(bleve.NewQueryStringQuery(text))
+	if err != nil {
+		return nil, fmt.Errorf("mail search query: %w", err)
+	}
+	return requireEveryWord(q), nil
 }
 
 func rewriteChildren(children []query.Query) error {

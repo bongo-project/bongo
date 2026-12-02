@@ -228,3 +228,19 @@ func numericCompare(fieldStr, condStr string, cmp func(int64, int64) bool) bool 
 	}
 	return cmp(fieldVal, condVal)
 }
+
+// Largest sets a "run this filter on existing mail" pass handles in one go.
+const (
+	// MaxRunMessages is how many messages of a folder one run checks, newest first.
+	MaxRunMessages = 5000
+	// MaxRunChanges is how many messages one run changes.
+	MaxRunChanges = 1000
+)
+
+// Matches reports whether the rule's conditions hold for msg. Unlike Evaluate
+// it ignores whether the rule is enabled and whether it has actions, and it
+// ignores stop_processing: a run on existing mail judges one rule on its own.
+// It uses the same condition matching as delivery.
+func (e *Engine) Matches(rule *bongov1.FilterRule, msg *Message) bool {
+	return matchConditions(rule, msg)
+}

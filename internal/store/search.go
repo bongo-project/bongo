@@ -13,6 +13,7 @@ import (
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/index/scorch"
 	"github.com/blevesearch/bleve/v2/mapping"
+	"github.com/blevesearch/bleve/v2/search/query"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/bongo-project/bongo/internal/observability"
@@ -178,11 +179,11 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 		limit = 20
 	}
 
-	q, err := withoutPhrases(bleve.NewQueryStringQuery(query))
+	q, err := mailSearchQuery(query)
 	if err != nil {
 		return nil, fmt.Errorf("bleve search: %w", err)
 	}
-	searchReq := bleve.NewSearchRequestOptions(q, limit, 0, false)
+	searchReq := bleve.NewSearchRequestOptions(mailOnly(q), limit, 0, false)
 	result, err := idx.Search(searchReq)
 	if err != nil {
 		return nil, fmt.Errorf("bleve search: %w", err)
@@ -196,6 +197,20 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 		})
 	}
 	return results, nil
+}
+
+// mailOnly restricts q to mail documents. Contacts and events share the
+// per-user index under the ids "contact:{guid}" and "event:{guid}"; mail has no
+// field that is always present, so the others are excluded by id prefix.
+func mailOnly(q query.Query) query.Query {
+	notContact := bleve.NewPrefixQuery("contact:")
+	notContact.SetField("_id")
+	notEvent := bleve.NewPrefixQuery("event:")
+	notEvent.SetField("_id")
+	bq := bleve.NewBooleanQuery()
+	bq.AddMust(q)
+	bq.AddMustNot(notContact, notEvent)
+	return bq
 }
 
 // IndexProfile indexes a user profile in the Global Address List.
