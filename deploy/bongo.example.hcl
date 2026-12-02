@@ -182,8 +182,17 @@ storage {
   # Free space, in MiB, on the data directory below which new work is refused:
   # SMTP MAIL (452 4.3.1), IMAP APPEND, web compose/import and CalDAV/CardDAV
   # PUT. Raft apply, the queue worker, blob GC and reads are never refused.
-  # Sampled every 10 seconds. 0 disables the check. Default 1024.
+  # Sampled every 10 seconds. 0 disables the free-space check only: the
+  # monitor keeps running on min_free_inodes below, so set both to 0 to turn
+  # it off. Default 1024.
   # min_free_mb = 1024
+
+  # Free inodes on the data directory below which the same work is refused.
+  # Many small messages can use up inodes before bytes (docs/storage.md). Not
+  # checked on a filesystem that reports no inode total (btrfs). 0 disables
+  # the inode check; with min_free_mb = 0 as well the monitor is off.
+  # Default 100000.
+  # min_free_inodes = 100000
 
   # Most per-user SQLite databases held open at once. Each open database uses
   # three file descriptors (db, -wal, -shm) and up to about seven when several

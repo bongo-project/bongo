@@ -336,7 +336,7 @@ func TestBlobFileLayout(t *testing.T) {
 	}
 
 	// Verify file is at {blobDir}/{prefix}/{hash}.
-	expectedPath := filepath.Join(bs.blobDir, hash[:2], hash)
+	expectedPath := filepath.Join(bs.blobDir, hash[:2], hash[2:4], hash)
 	if _, err := os.Stat(expectedPath); os.IsNotExist(err) {
 		t.Errorf("blob not at expected path: %s", expectedPath)
 	}

@@ -75,7 +75,38 @@ type BlobStore struct {
 
 	// warnedTouchPerm limits the permission-denied warning to one per store.
 	warnedTouchPerm atomic.Bool
+
+	// walkBatch is how many directory entries Walk reads at once. Memory held
+	// by a walk is bounded by a few batches whatever the number of blobs.
+	walkBatch int
+	// migratePace is the pause between top-level directories in
+	// MigrateLayout, so the move does not compete with the foreground for
+	// the disk. Tests set it to zero.
+	migratePace time.Duration
+
+	// held and peakHeld count the directory entries a Walk holds in memory
+	// at once; tests read peakHeld to pin the bound.
+	held     atomic.Int64
+	peakHeld atomic.Int64
+
+	// Incremental totals behind Stats. They are seeded by a full walk and
+	// kept by Put, PutReader, Delete and DeleteIfNotModifiedSince, so they
+	// drift between walks (a rename that replaces an existing file is not
+	// seen). They feed display and gauges only, never a decision.
+	count  atomic.Int64
+	bytes  atomic.Int64
+	seeded atomic.Bool
 }
+
+const (
+	// layoutMarker is written into the blob directory once a full pass found
+	// no blob at the legacy path. It only lets later starts skip the walk;
+	// reads fall back to the legacy path regardless.
+	layoutMarker = "layout-v2"
+
+	defaultWalkBatch   = 1024
+	defaultMigratePace = 10 * time.Millisecond
+)
 
 // NewBlobStore creates a blob store rooted at {dataDir}/blobs/.
 func NewBlobStore(dataDir string) (*BlobStore, error) {
@@ -86,7 +117,22 @@ func NewBlobStore(dataDir string) (*BlobStore, error) {
 		return nil, fmt.Errorf("creating blob directories: %w", err)
 	}
 
-	return &BlobStore{blobDir: blobDir, tmpDir: tmpDir}, nil
+	bs := &BlobStore{blobDir: blobDir, tmpDir: tmpDir, walkBatch: defaultWalkBatch, migratePace: defaultMigratePace}
+	// A store with nothing in it (a new install) knows its totals without a
+	// walk. Any other store is seeded by the first walk.
+	if top, err := os.ReadDir(blobDir); err == nil {
+		empty := true
+		for _, e := range top {
+			if e.Name() != "tmp" && e.Name() != layoutMarker {
+				empty = false
+				break
+			}
+		}
+		if empty {
+			bs.seeded.Store(true)
+		}
+	}
+	return bs, nil
 }
 
 // touchIfExists refreshes the mtime of an existing blob and reports whether it
@@ -105,8 +151,12 @@ func (bs *BlobStore) touchIfExists(hash string) (bool, error) {
 	if bs.chtimes != nil {
 		chtimes = bs.chtimes
 	}
-	path := bs.blobPath(hash)
-	if err := chtimes(path, now, now); err != nil {
+	var path string
+	err := bs.try(hash, func(p string) error {
+		path = p
+		return chtimes(p, now, now)
+	})
+	if err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
 		}
@@ -134,37 +184,45 @@ func (bs *BlobStore) touchIfExists(hash string) (bool, error) {
 
 // DeleteIfNotModifiedSince removes a blob unless its mtime is after cutoff,
 // reporting whether it deleted. It is the GC's delete: the check and the
-// removal happen under the same lock as the dedup-hit touch, so either the
-// touch lands first and the delete spares the blob, or the delete lands first
-// and the writer's next Put finds no file and rewrites it. A missing blob
-// returns (false, nil).
+// removal happen under the same lock as the dedup-hit touch and the layout
+// mover, so either the touch lands first and the delete spares the blob, or
+// the delete lands first and the writer's next Put finds no file and rewrites
+// it. A hash can exist at both the current and the legacy path while the mover
+// or a writer races; each copy is checked and removed on its own, and the
+// result is true only when a copy was removed and none was spared. A missing
+// blob returns (false, nil).
 func (bs *BlobStore) DeleteIfNotModifiedSince(hash string, cutoff time.Time) (bool, error) {
 	if !IsValidHash(hash) {
 		return false, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	path := bs.blobPath(hash)
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	fi, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
+	removed, spared := false, false
+	for _, path := range [2]string{bs.blobPath(hash), bs.legacyBlobPath(hash)} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return removed && !spared, fmt.Errorf("stat blob: %w", err)
 		}
-		return false, fmt.Errorf("stat blob: %w", err)
-	}
-	if fi.ModTime().After(cutoff) {
-		return false, nil
-	}
-	if bs.beforeRemove != nil {
-		bs.beforeRemove()
-	}
-	if err := os.Remove(path); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
+		if fi.ModTime().After(cutoff) {
+			spared = true
+			continue
 		}
-		return false, fmt.Errorf("deleting blob: %w", err)
+		if bs.beforeRemove != nil {
+			bs.beforeRemove()
+		}
+		if err := os.Remove(path); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return removed && !spared, fmt.Errorf("deleting blob: %w", err)
+		}
+		bs.noteRemoved(fi.Size())
+		removed = true
 	}
-	return true, nil
+	return removed && !spared, nil
 }
 
 // Put writes data and returns its SHA-256 hash. If a blob with the same hash
@@ -228,17 +286,17 @@ func (bs *BlobStore) PutReader(r io.Reader) (string, int64, error) {
 		return hash, size, nil
 	}
 
-	destDir := filepath.Join(bs.blobDir, hash[:2])
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
+	destPath := bs.blobPath(hash)
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
 		removeErr := cleanupTempFile(tmpPath)
 		return "", 0, errors.Join(fmt.Errorf("creating prefix dir: %w", err), removeErr)
 	}
 
-	destPath := filepath.Join(destDir, hash)
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		removeErr := cleanupTempFile(tmpPath)
 		return "", 0, errors.Join(fmt.Errorf("renaming blob: %w", err), removeErr)
 	}
+	bs.noteAdded(size)
 
 	return hash, size, nil
 }
@@ -249,8 +307,12 @@ func (bs *BlobStore) Get(hash string) (io.ReadCloser, error) {
 	if !IsValidHash(hash) {
 		return nil, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	path := bs.blobPath(hash)
-	f, err := os.Open(path) // #nosec G304 -- hash is validated as lowercase SHA-256 before deriving the path
+	var f *os.File
+	err := bs.try(hash, func(p string) error {
+		var openErr error
+		f, openErr = os.Open(p) // #nosec G304 -- hash is validated as lowercase SHA-256 before deriving the path
+		return openErr
+	})
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("blob %s: %w", hash, ErrNotFound)
@@ -266,7 +328,7 @@ func (bs *BlobStore) Exists(hash string) bool {
 	if !IsValidHash(hash) {
 		return false
 	}
-	_, err := os.Stat(bs.blobPath(hash))
+	_, err := bs.statBlob(hash)
 	return err == nil
 }
 
@@ -277,7 +339,7 @@ func (bs *BlobStore) ModTime(hash string) (time.Time, error) {
 	if !IsValidHash(hash) {
 		return time.Time{}, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	fi, err := os.Stat(bs.blobPath(hash))
+	fi, err := bs.statBlob(hash)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -291,7 +353,7 @@ func (bs *BlobStore) Stat(hash string) (modTime time.Time, size int64, err error
 	if !IsValidHash(hash) {
 		return time.Time{}, 0, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	fi, err := os.Stat(bs.blobPath(hash))
+	fi, err := bs.statBlob(hash)
 	if err != nil {
 		return time.Time{}, 0, err
 	}
@@ -306,22 +368,32 @@ func (bs *BlobStore) Size(hash string) (int64, error) {
 	if !IsValidHash(hash) {
 		return 0, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	fi, err := os.Stat(bs.blobPath(hash))
+	fi, err := bs.statBlob(hash)
 	if err != nil {
 		return 0, err
 	}
 	return fi.Size(), nil
 }
 
-// Delete removes a blob file.
+// Delete removes a blob file from both the current and the legacy path.
 // Returns ErrInvalidHash if hash is not a valid 64-char lowercase hex string.
 func (bs *BlobStore) Delete(hash string) error {
 	if !IsValidHash(hash) {
 		return fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	path := bs.blobPath(hash)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("deleting blob: %w", err)
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	for _, path := range [2]string{bs.blobPath(hash), bs.legacyBlobPath(hash)} {
+		fi, statErr := os.Stat(path)
+		if err := os.Remove(path); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("deleting blob: %w", err)
+		}
+		if statErr == nil {
+			bs.noteRemoved(fi.Size())
+		}
 	}
 	return nil
 }
@@ -333,7 +405,12 @@ func (bs *BlobStore) Verify(hash string) (bool, error) {
 	if !IsValidHash(hash) {
 		return false, fmt.Errorf("invalid blob hash")
 	}
-	f, err := os.Open(bs.blobPath(hash))
+	var f *os.File
+	err := bs.try(hash, func(p string) error {
+		var openErr error
+		f, openErr = os.Open(p) // #nosec G304 -- hash validated above
+		return openErr
+	})
 	if err != nil {
 		return false, fmt.Errorf("opening blob for verify: %w", err)
 	}
@@ -346,70 +423,6 @@ func (bs *BlobStore) Verify(hash string) (bool, error) {
 
 	actual := hex.EncodeToString(h.Sum(nil))
 	return actual == hash, nil
-}
-
-// List returns all blob hashes in the store.
-func (bs *BlobStore) List() ([]string, error) {
-	var hashes []string
-
-	entries, err := os.ReadDir(bs.blobDir)
-	if err != nil {
-		return nil, fmt.Errorf("reading blob dir: %w", err)
-	}
-
-	for _, prefixEntry := range entries {
-		if !prefixEntry.IsDir() || prefixEntry.Name() == "tmp" {
-			continue
-		}
-
-		prefixDir := filepath.Join(bs.blobDir, prefixEntry.Name())
-		blobEntries, err := os.ReadDir(prefixDir)
-		if err != nil {
-			return nil, fmt.Errorf("reading prefix dir %s: %w", prefixEntry.Name(), err)
-		}
-
-		for _, blobEntry := range blobEntries {
-			if !blobEntry.IsDir() && len(blobEntry.Name()) == 64 {
-				hashes = append(hashes, blobEntry.Name())
-			}
-		}
-	}
-
-	return hashes, nil
-}
-
-// Stats returns the total number of blobs and their combined size.
-func (bs *BlobStore) Stats() (count int, totalSize int64) {
-	entries, err := os.ReadDir(bs.blobDir)
-	if err != nil {
-		return 0, 0
-	}
-	for _, prefixEntry := range entries {
-		if !prefixEntry.IsDir() || prefixEntry.Name() == "tmp" {
-			continue
-		}
-		prefixDir := filepath.Join(bs.blobDir, prefixEntry.Name())
-		blobEntries, err := os.ReadDir(prefixDir)
-		if err != nil {
-			continue
-		}
-		for _, blobEntry := range blobEntries {
-			if !blobEntry.IsDir() && len(blobEntry.Name()) == 64 {
-				count++
-				if info, err := blobEntry.Info(); err == nil {
-					totalSize += info.Size()
-				}
-			}
-		}
-	}
-	return
-}
-
-func (bs *BlobStore) blobPath(hash string) string {
-	if len(hash) < 2 {
-		return filepath.Join(bs.blobDir, hash)
-	}
-	return filepath.Join(bs.blobDir, hash[:2], hash)
 }
 
 func (bs *BlobStore) writeAtomically(hash string, writeFn func(*os.File) error) error {
@@ -442,13 +455,16 @@ func (bs *BlobStore) writeAtomically(hash string, writeFn func(*os.File) error) 
 		return nil
 	}
 
-	destDir := filepath.Join(bs.blobDir, hash[:2])
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
+	destPath := bs.blobPath(hash)
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
 		removeErr := cleanupTempFile(tmpPath)
 		return errors.Join(fmt.Errorf("creating prefix dir: %w", err), removeErr)
 	}
 
-	destPath := filepath.Join(destDir, hash)
+	var size int64
+	if fi, err := os.Stat(tmpPath); err == nil {
+		size = fi.Size()
+	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		// If rename fails because another goroutine created it, that's fine.
 		if hit, touchErr := bs.touchIfExists(hash); touchErr == nil && hit {
@@ -460,6 +476,7 @@ func (bs *BlobStore) writeAtomically(hash string, writeFn func(*os.File) error) 
 		removeErr := cleanupTempFile(tmpPath)
 		return errors.Join(fmt.Errorf("renaming blob: %w", err), removeErr)
 	}
+	bs.noteAdded(size)
 
 	return nil
 }

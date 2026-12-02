@@ -920,6 +920,7 @@
   "storage.low": "Le serveur manque d'espace disque : les nouveaux courriels, les importations et les envois de fichiers sont suspendus. Veuillez réessayer plus tard ou contacter votre administrateur.",
   "storage.lowTitle": "Stockage du serveur faible",
   "admin.storageLowBanner": "L'espace disque est faible. Le serveur refuse les nouveaux courriels, les importations et les envois de fichiers tant que de l'espace n'est pas libéré.",
+  "admin.storageLowInodesBanner": "Il reste peu d'inodes libres. Le serveur refuse les nouveaux courriels, les importations et les envois de fichiers tant que des fichiers ne sont pas supprimés ou que le système de fichiers n'est pas étendu.",
   "admin.acmeExpiringBanner": "Le certificat ACME expire le %s. Le renouvellement échoue ou n'a pas encore eu lieu ; consultez les lignes acme du journal du serveur.",
   "admin.acmeNoCertBanner": "Aucun certificat ACME n'a encore été émis. Vérifiez que le port 443 est accessible pour chaque nom de web.tls.acme.domains et consultez les lignes acme du journal du serveur.",
   "admin.acmeExpiryInfo": "Certificat ACME valide jusqu'au %s.",

@@ -454,7 +454,7 @@ func TestDeliverDoubleDeliveryProducesIdenticalHash(t *testing.T) {
 	if _, err := proc.Process(context.Background(), env1, strings.NewReader(raw)); err != nil {
 		t.Fatalf("Process (1st): %v", err)
 	}
-	countAfterFirst, _ := bs.Stats()
+	countAfterFirst, _, _ := bs.Stats()
 	meta1 := unmarshalMailMeta(t, applier.commands[0])
 
 	env2 := &bongov1.QueueEnvelope{
@@ -465,7 +465,7 @@ func TestDeliverDoubleDeliveryProducesIdenticalHash(t *testing.T) {
 	if _, err := proc.Process(context.Background(), env2, strings.NewReader(raw)); err != nil {
 		t.Fatalf("Process (2nd): %v", err)
 	}
-	countAfterSecond, _ := bs.Stats()
+	countAfterSecond, _, _ := bs.Stats()
 	meta2 := unmarshalMailMeta(t, applier.commands[1])
 
 	if meta1.RawMessage.Hash != meta2.RawMessage.Hash {

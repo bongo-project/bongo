@@ -192,7 +192,7 @@ func osChmod(path string, mode uint32) error { return os.Chmod(path, os.FileMode
 // produced the 2026-08-30 incident (17 blobs deleted, 2 still referenced).
 
 func blobFilePath(dataDir, hash string) string {
-	return dataDir + "/blobs/" + hash[:2] + "/" + hash
+	return dataDir + "/blobs/" + hash[:2] + "/" + hash[2:4] + "/" + hash
 }
 
 func TestReconfirmSweep(t *testing.T) {

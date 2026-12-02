@@ -393,7 +393,7 @@ func runBleveComparison(workDir, docsPath, shapeDataDir string, perMessageDocs i
 	if docs.count == 0 {
 		return nil, errors.New("no documents were captured: the large shape indexed no mail")
 	}
-	baseMapping, err := readMapping(filepath.Join(shapeDataDir, "search", "users", docs.users[0]))
+	baseMapping, err := readMapping(searchIndexDir(shapeDataDir, docs.users[0]))
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +433,7 @@ func runBleveComparison(workDir, docsPath, shapeDataDir string, perMessageDocs i
 		return nil, err
 	}
 	for _, u := range docs.users {
-		m, err := dirMeasure(filepath.Join(shapeDataDir, "search", "users", u))
+		m, err := dirMeasure(searchIndexDir(shapeDataDir, u))
 		if err != nil {
 			return nil, err
 		}

@@ -899,6 +899,296 @@ and 14, with the noise above) are not comparable.
 All of this is on APFS; ext4 will differ in block rounding and in how Scorch's
 merges settle.
 
+## The file layout holds at scale (US-S6)
+
+Before this story a node kept blobs at `data/blobs/{2 hex}/{sha256}` (256
+directories), per-user SQLite at `data/metadata/users/{user_id}.db` with its
+`-wal` and `-shm`, and per-user Bleve at `data/search/users/{user_id}/`, all in
+one directory each. At 100 million blobs that is about 390,000 files in each
+blob directory, and 1 million users put 3 million entries in one metadata
+directory. This section records what changed, what it costs and what it does not
+cover. Everything here is per node: no Raft command, Pebble key or proto field
+changed, and blob sync is by hash, so it does not depend on the layout.
+
+### The layout
+
+| Files | Path now | Path before (still read) |
+|---|---|---|
+| Blob | `blobs/{h[0:2]}/{h[2:4]}/{sha256}` | `blobs/{h[0:2]}/{sha256}` |
+| Per-user SQLite | `metadata/users/{b}/{user_id}.db`, `-wal`, `-shm` | `metadata/users/{user_id}.db...` |
+| Per-user Bleve | `search/users/{b}/{user_id}/` | `search/users/{user_id}/` |
+
+`b` is the first byte of `sha256(user_id)` in hex (`store.UserBucket`): 256
+buckets, hashed so the spread does not depend on how ids are generated. One
+million users give about 11,700 SQLite entries and 3,900 index directories per
+bucket, against 3 million and 1 million in one directory.
+
+Directories are made when a first file needs them, never all 65,536 up front.
+The legacy blob path sits in the same top directory as the new buckets: a
+64-hex regular file under `blobs/aa/` is a legacy blob, a two-hex directory is a
+bucket, and any other name (the `tmp` staging directory, the marker) is skipped.
+So no second root and no directory removal is needed.
+
+**What it costs.** This is arithmetic, not a measurement, and it is not an ext4
+figure. With `n` blobs spread evenly over the 65,536 second-level buckets the
+expected number of directories is `65,536 x (1 - e^(-n/65,536))`:
+
+| Blobs | Second-level directories | Blobs per directory |
+|---|---|---|
+| 10,000 (the medium run) | 9,274 | 1.1 |
+| 100,000 | 51,287 | 1.9 |
+| 300,000 | 64,862 | 4.6 |
+| 1,000,000 | 65,536 | 15.3 |
+| 100,000,000 | 65,536 | 1,526 (390,625 before) |
+
+On ext4 each directory is an inode and at least one 4 KiB block. At the medium
+run's 10,008 blobs that is about 9,300 more inodes (0.93 for each blob) and about
+36 MiB, 5.3% of that run's 687 MiB blob store. APFS allocates nothing for a
+directory, so the APFS runs on this page do not show the cost at all. It does not
+change the inode verdict below (bytes still run out first), and it is paid for
+the gain at scale: from about 300,000 blobs every bucket exists and the cost is
+fixed at 65,536 inodes and 256 MiB, while a directory holds a few thousand
+entries instead of hundreds of thousands. A node that will stay small gains
+nothing; the move is done now because no installation has to be migrated by hand
+and a later change would have to do it on a live system.
+
+### How it is moved, and what is safe
+
+**Reads follow both layouts, permanently.** `Get`, `Exists`, `Stat`, `Size`,
+`ModTime` and `Verify` try the new path, then the legacy one, then the new one
+again (the third try covers the mover renaming the blob between the first two).
+Only a not-exist error moves on. The extra stat costs only on a miss, and blob
+sync's `Exists` on a missing hash is the one frequent miss. There is no switch
+that turns the fallback off, and nothing outside `BlobStore` builds a data
+directory path: blob sync, restore (`PutReader`), export (`FullRawMessage`), the
+FSM and the GC all go through its methods. The backup format's own path
+(`blobs/{aa}/{sha256}` in a backup directory) is a format, not the data layout,
+and did not change.
+
+**The blob mover** (`BlobStore.MigrateLayout`, the `storage-layout` worker, on
+every node, not only the leader) walks the top directories in order and, for
+each legacy file, takes the store's lock, renames it to the new path (a rename
+keeps the mtime) and releases the lock. The lock is the one the dedup touch and
+the GC's conditional delete already share, so the three never interleave on one
+blob, and the 2026-08-30 argument still holds: a delete that wins the lock either
+removes the blob (a writer's next `Put` finds none and rewrites it) or finds it
+already moved and removes that copy. If a writer already made the new copy, the
+mover gives the survivor the later mtime and removes the legacy one. `Delete` and
+`DeleteIfNotModifiedSince` look at both paths under the lock and, in the second,
+spare the blob if either copy is younger than the cutoff. The code never assumes
+one copy per hash. The lock is held for one blob, never across a directory; the
+pass pauses between directories and stops between them when the context ends.
+A directory read while entries are renamed out of it can skip some, so the pass
+repeats (at most four times) until a pass moves nothing, and only then writes
+`blobs/layout-v2` (temp file and rename). The marker lets later starts skip the
+walk; it is not what makes the fallback safe.
+
+**Crash safety.** A rename is atomic on one file system. A crash leaves a blob
+at its legacy path (still read), at its new path, or, if the directory entry was
+not yet synced, at both (the next pass keeps one). Nothing is deleted before its
+replacement exists, and the GC remains the only component that removes a blob
+for being unreferenced.
+
+**Per-user files move lazily.** A user's SQLite file or index directory moves
+when it is first opened, under the manager's lock and only when it is not in the
+cache, so nobody holds a handle. A background pass moves the accounts nobody
+opens, one user per lock, in batches, with a pause between batches; startup time
+does not grow with users. Order, for SQLite: make the bucket, rename `-wal`,
+remove `-shm` (SQLite rebuilds the wal-index when no connection is open), rename
+the `.db` last. The `.db` rename is the commit point: a legacy `.db` always means
+"resume", so a crash after any step converges and the WAL always travels with, or
+ahead of, its database. A search index moves with one directory rename. When a
+file exists at both places (an operator's copy, or a downgrade and upgrade) the
+bucketed one is used, a warning is logged once per kind (SQLite, search) per
+process, and nothing is deleted. Such a conflict is not work left: the background
+pass counts it, finishes without retrying, and logs the counts once
+(`storage-layout: users found at both the legacy and the bucketed path`, with
+`user_databases` and `search_indexes`). A user id
+of exactly two hex characters is not supported by the search move (it would look
+like a bucket); ids are generated UUIDs. `DeleteUser` removes both locations.
+
+**Statistics.** `BlobStore.Stats` is no longer a walk that stats every blob: it
+returns counters kept as blobs are written and removed, plus whether they are
+known yet. A store that was empty at start knows its totals; any other is seeded
+by the first walk (the `storage-layout` worker's, then every GC pass re-seeds
+them). Between walks the figures are approximate: a rename that replaces an
+existing file is not seen. They feed `/admin` and the Prometheus gauges and are
+never used for a quota or any other decision. Before the first walk `/admin`
+shows an em dash.
+
+**The GC streams.** `BlobStore.Walk` reads one directory in chunks of 1,024
+entries, so a pass holds the reference set and the orphan candidates and never
+every stored hash, and `ListBlobs` and its slice of all hashes are gone from the
+pass. Memory is pinned by a test that walks 5,000 blobs in both layouts with a
+batch of 64 and asserts that no more than three batches (one per directory level)
+were ever held, not by timing; a second test holds the GC pass itself to the
+same bound (weak pointers to the walked hash strings, counted after a forced
+collection at checkpoints inside the walk), so a pass that collects every hash
+into a map fails it. The GC's two-pass rule, the mtime cutoff and the
+re-validation against a fresh reference scan are unchanged. The walk is linear:
+`go test -run '^$' -bench BlobWalk -benchtime 20x ./internal/store/` (go1.27.4,
+Apple M3 Max, APFS, warm cache) gave 124.9 ms for 5,000 blobs, 234.3 ms for
+10,000 and 466.6 ms for 20,000, which is 1.88x and then 1.99x for each doubling,
+about 25 microseconds a blob. Extrapolated, not measured: 100 million blobs would
+take about 42 minutes of walking on this machine with a warm cache; a cold cache
+on a spinning disk will be slower.
+
+### Downgrade
+
+**An older binary cannot read this layout.** It looks for a blob only at the
+one-level path, so it reports every moved message body as missing, and it opens
+an empty index for every moved user. Do not run an older binary on a data
+directory this version has started on. There is no tool that moves files back;
+restore a backup of the data directory taken before the upgrade, or upgrade
+again. No Raft state changed, so a cluster in which every node runs this version
+is unaffected, and a node running an older version beside it still agrees on
+every Pebble key. The release notes say the same.
+
+### Inodes: when they run out before bytes
+
+The storage report now divides each shape's allocated bytes by its inodes (files
+plus directories), less the empty node:
+
+| Shape (quick run, compacted, less the empty node) | Disk per message | Files per message | Inodes per message | Allocated bytes per inode | On a default ext4 |
+|---|---|---|---|---|---|
+| Single (100 x 1) | 386.8 KiB | 5.10 | 10.70 | 37,021 | bytes run out first |
+| Small (200 x 10) | 173.4 KiB | 1.41 | 2.86 | 62,131 | bytes run out first |
+| Large (5 x 200) | 115.4 KiB | 1.03 | 2.31 | 51,222 | bytes run out first |
+
+Command, with this change in the tree (`git describe`: v0.18.0-23-gf2e0391e-dirty;
+go1.27.4 darwin/arm64, Apple M3 Max, macOS, **APFS with 4096-byte blocks**, 4
+workers, one run on 2026-12-02):
+
+```sh
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-out storage-quick.json --storage-summary storage-quick.txt
+```
+
+These are not comparable line by line with the medium run above: the quick scale
+holds 2,000 messages in the small shape where the medium run held 10,000, and the
+index work (US-S2) and the SQLite and bbolt page sizes (US-S3) landed between the
+two. What this run does show is the cost of the two-level fan-out at a small store,
+read straight from the class table: the small shape has 2,008 blob files and
+**2,237 blob directories** (257 before the change), so about one extra inode for
+each blob (0.99), and 137 SQLite and 538 index directories for its 200 accounts.
+That is why inodes per message are 2.86, 2.31 and 10.70 here against 1.63, 1.03 and
+7.26 in the medium run. The arithmetic table above says the same thing in general:
+the extra inode per blob is about one at 10,000 blobs and falls as the store grows
+(0.51 at 100,000, 0.07 at 1,000,000).
+
+**The inode target of "Proposed targets" (at most 2 a message) is therefore not met
+by this layout in a small store**, and is met only above roughly 500,000 blobs
+(from the small shape's 1.86 inodes a message without blob directories, plus
+`65,536 x (1 - e^(-n/65,536)) / n` for `n` blobs, which falls to 0.14 at about
+465,000 blobs). Bytes still run out first on every shape by a factor of at least
+2.2 (37,021 against 16,384 bytes per inode), so nothing breaks, but the move is a
+bet on scale and costs a small install about 1 inode and 4 KiB (ext4) per message.
+
+**Decision (accepted 2026-12-02): the two-level layout stays as built, and the
+small-store inode target is missed on purpose.** Below roughly 500,000 blobs a
+store pays about 1 extra inode and 4 KiB (ext4) for each blob; past that the
+directories are shared widely enough that the target holds. An adaptive second
+level (turned on only past a size threshold, for example one bucket directory per
+4,096 blobs) was considered and not built: the fixed layout keeps one path rule,
+and bytes still run out before inodes on every shape measured.
+
+
+ext4 makes one inode for every 16,384 bytes of capacity by default
+(`inode_ratio` in `/etc/mke2fs.conf`; a distribution can change it, so read the
+file on the machine that is sized). A workload that allocates fewer bytes per
+inode than that runs out of inodes first. The storage report now computes this
+for every shape (`allocated_bytes_per_inode` and
+`inodes_run_out_before_bytes_on_default_ext4` in the JSON, and a line in the
+summary). On these runs every shape is far above 16 KiB per inode, so **bytes run
+out before inodes** on a default ext4. The margin shrinks as the index shrinks
+(see "Proposed targets"), and a store of many tiny messages (a mailing-list
+archive) or of many empty accounts would be a different mix, so the guard below
+exists and the figure is re-measured on ext4. These are APFS figures; **ext4
+figures are still to come**.
+
+### Low inodes
+
+`storage.min_free_inodes` (default 100,000; 0 disables the check; restart
+class) is the free-inode count below which the node refuses the same new work as
+`storage.min_free_mb`: SMTP MAIL, IMAP APPEND, web compose and import, and DAV
+writes. The monitor is built when either threshold is above zero and samples both
+every 10 seconds, at once on start, so a node that starts without inodes refuses
+at once. `min_free_mb = 0` alone therefore no longer turns the monitor off: with
+the default `min_free_inodes` it keeps running on inodes. Set both to 0 to
+disable it. It reads `Ffree` from `statfs`; a filesystem that reports no inode total
+(btrfs, for one) is skipped, and a `statfs` error fails open, as for bytes. The
+log line `storage low` carries `free_inodes` and `threshold_inodes`, and
+`/admin` shows a second banner naming inodes when inodes are the short resource.
+`bongo_storage_low` is 1 for either. A node already low on one resource logs
+the other as it runs short (`storage low: free space below threshold too` or
+`storage low: free inodes below threshold too`), and an INFO line when one
+clears while the other holds; `storage recovered` comes when both have.
+
+### Filesystem guidance
+
+For a store of many small files on Linux:
+
+- **ext4.** The default (`inode_ratio` 16,384, from `mke2fs.conf`) is enough for
+  the mixes measured here. For many small messages or many accounts make the
+  file system with more inodes: `mkfs.ext4 -i 8192` (one inode per 8 KiB) or
+  `-T news` (one per 4 KiB). Inodes are fixed at `mkfs`; they cannot be added
+  later. Check `df -i` beside `df`. Turn on `dir_nlink` (default in current
+  e2fsprogs; `tune2fs -l DEV | grep features`) so a directory may hold more than
+  65,000 subdirectories, which the 256 x 256 blob fan-out and the user buckets
+  stay under, and `large_dir` (`tune2fs -O large_dir DEV`, needs kernel 4.13 or
+  later) so a directory may hold more than about 10 million entries and a 3-level
+  htree. Neither the blob fan-out nor the user buckets need `large_dir` at the
+  sizes in "The layout"; it matters only for an install that is still on the old
+  layout at the top of the range.
+- **XFS.** Allocates inodes dynamically, so it does not run out of them before
+  bytes (up to the `maxpct` limit, 25% of the space by default for file systems
+  under 1 TiB). It is the simpler choice when inode count is the worry.
+- **btrfs and ZFS** have no inode table to exhaust; `storage.min_free_inodes` is
+  skipped on btrfs.
+
+The measured files per message are in the table above (APFS, quick run after the
+layout change): 5.10 for a single message on an account, 1.41 for 10 and 1.03 for
+200, and inodes 10.70, 2.86 and 2.31. A capacity plan for a default ext4 is the
+larger of the bytes and 16 KiB times the inodes; at 2.86 inodes a message that is
+46 KiB a message, under the 173 KiB a message uses in that shape.
+
+### Pack files: a study
+
+The question is whether small messages should be appended to large pack files,
+as Dovecot mdbox and git packfiles do, with compaction after deletes. Building
+it is a separate decision; this is the case for and against, from the figures
+above.
+
+**Savings, from the medium run's blob size histogram** (small shape, 10,008
+blobs; see "Blobs"). These are arithmetic on measured figures:
+
+| | Blobs under 4 KiB | All blobs |
+|---|---|---|
+| Files (inodes) saved | 3,738 of 16,287 inodes in the whole directory: 23% | 10,007 (about 61%) |
+| Block rounding saved | 14.60 less 7.66 MiB = 6.94 MiB, 0.13% of the 5.42 GiB disk | 19.25 MiB, 0.35% of the disk |
+| Walk time of the GC | the walk is 25 microseconds a blob (the benchmark above), so 37% fewer files is 37% less of it; a pack index lookup replaces a file stat | |
+
+The gain in bytes is rounding, and rounding is small: 0.13% of the disk for the
+blobs that would be packed. The gain in inodes is real (23%, or 61% if everything
+were packed) but inodes are not the scarce resource at these sizes (see above).
+
+**Costs.** A pack index (hash to pack, offset, length) must live per node and be
+rebuilt from the packs, a second store beside Pebble and SQLite. The blob store's
+rule that only the GC deletes a blob, and that it deletes by content hash, turns
+into compaction: dead space in a pack is only reclaimed by rewriting the pack,
+under a lock shared with readers, with the same two-pass and re-validation rules
+and a safe order of "write the new pack, switch the index, delete the old". Blob
+sync, restore and export would read through the index, a crash between an append
+and its index entry needs a recovery scan, and dedup now has to look the index
+up. Every one of those is the subject of the 2026-08-30 incident class.
+
+**Recommendation: do not build it in 1.x.** On the measured mixes it saves 0.13%
+of the disk and inodes are not the limit; the work is large and sits on the one
+code path that has lost a message before. Revisit if ext4 runs show inodes
+running out first, or if a real corpus has far more messages under 4 KiB than the
+37% of this synthetic mix. Leave it to 2.0 with object storage (open question 8),
+where the blob store changes anyway.
+
 ## Proposed targets
 
 The targets below come from the medium run on APFS; the full scale has not
@@ -949,14 +1239,19 @@ Reasoning, by story:
   decompresses fast enough that the read cost is small next to a disk read. It
   needs a real corpus before it is decided. Blobs under 4 KiB save nothing in
   blocks whatever the compressor.
-- **The file layout.** Bytes run out long before inodes at these sizes. The data
-  holds 349 KiB of disk for every inode used in the small shape and 461 KiB in the
-  large one; ext4's default of one inode per 16 KiB (`inode_ratio` in
-  `/etc/mke2fs.conf`; check the value on the real machine) gives 16 KiB. Even
-  after the index work and the fixed-cost cut, which bring the small shape to
-  roughly 75 KiB an inode, the disk fills about 5 times before the inodes do. Inodes would come first only for mail
-  of a few KiB with the index shrunk as well. This is computed from the APFS
-  runs and is to be confirmed on ext4.
+- **The file layout.** Bytes run out before inodes at these sizes. The medium run
+  held 349 KiB of disk for every inode used in the small shape and 461 KiB in the
+  large one; the quick run after the layout change holds 62,131 and 51,222 bytes
+  (see "The file layout holds at scale"). ext4's default of one inode per 16 KiB
+  (`inode_ratio` in `/etc/mke2fs.conf`; check the value on the real machine) gives
+  16 KiB, so the disk fills 2 to 4 times before the inodes do in the quick run.
+  Inodes would come first only for mail of a few KiB with the index shrunk as well.
+  This is computed from the APFS runs and is to be confirmed on ext4. The
+  two-level blob fan-out and the user buckets were done for scale, at the cost of
+  about one inode per blob in a small store (see that section); the "at most 2 a
+  message" target above holds only past roughly 500,000 blobs. That miss below
+  500,000 blobs was accepted on 2026-12-02 (about 1 extra inode and 4 KiB per
+  blob); the second level is not made adaptive.
 
 ## Not yet measured
 
@@ -967,7 +1262,14 @@ Reasoning, by story:
   shape's messages and a tenth of the large shape's; the per-message figures were
   stable between the quick and medium runs (7.92x and 7.89x; 6.31x and 6.31x).
 - **Linux ext4 (and XFS).** Block rounding, directory blocks, inode use and the
-  cost of `fsync` there; the inode computation above.
+  cost of `fsync` there; the inode computation above, and the real cost of the
+  second-level blob directories ("What it costs" in the layout section is
+  arithmetic: APFS allocates nothing for a directory).
+- **The layout at scale.** The walk time of 100 million blobs and a million
+  accounts is extrapolated from a linear benchmark of up to 20,000 blobs; the
+  mover's time on a large store and its effect on foreground latency have not been
+  measured. The medium run was not repeated after the layout change; the quick run
+  above is the only run with it.
 - **A real mail corpus**, for the text, compression and index figures.
 - **Raft snapshots and the soak**: the size of a snapshot (a Pebble checkpoint),
   how many are kept, and the log's bound over time.

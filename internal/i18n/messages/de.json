@@ -920,6 +920,7 @@
   "storage.low": "Auf dem Server wird der Speicherplatz knapp, daher sind neue E-Mails, Importe und Uploads vorübergehend angehalten. Bitte versuchen Sie es später erneut oder wenden Sie sich an Ihre Administratorin oder Ihren Administrator.",
   "storage.lowTitle": "Serverspeicher knapp",
   "admin.storageLowBanner": "Der Speicherplatz ist knapp. Der Server lehnt neue E-Mails, Importe und Uploads ab, bis Platz freigegeben wird.",
+  "admin.storageLowInodesBanner": "Es sind nur noch wenige freie Inodes vorhanden. Der Server lehnt neue E-Mails, Importe und Uploads ab, bis Dateien entfernt oder das Dateisystem erweitert wurde.",
   "admin.acmeExpiringBanner": "Das ACME-Zertifikat läuft am %s ab. Die Erneuerung schlägt fehl oder ist noch nicht gelaufen; prüfen Sie die acme-Zeilen im Serverprotokoll.",
   "admin.acmeNoCertBanner": "Es wurde noch kein ACME-Zertifikat ausgestellt. Prüfen Sie, ob Port 443 für jeden Namen in web.tls.acme.domains erreichbar ist, und lesen Sie die acme-Zeilen im Serverprotokoll.",
   "admin.acmeExpiryInfo": "ACME-Zertifikat gültig bis %s.",

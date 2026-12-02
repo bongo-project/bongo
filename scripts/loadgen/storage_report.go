@@ -298,6 +298,14 @@ func (r *storageReport) writeShape(w io.Writer, s *shapeReport) {
 		p("[%s, less the empty node] disk %s; per message %s; per account %s; disk to raw mail %sx; files per message %s, inodes per message %s; files per account %s, inodes per account %s\n",
 			set, human(f.DiskTotal), fbytes(f.DiskPerMessage), fbytes(f.DiskPerAccount), fnum(f.RatioToRaw, "%.2f"),
 			fnum(f.FilesPerMessage, "%.2f"), fnum(f.InodesPerMessage, "%.2f"), fnum(f.FilesPerAccount, "%.2f"), fnum(f.InodesPerAccount, "%.2f"))
+		if f.BytesPerInode != nil && f.InodesRunOutFirst != nil {
+			verdict := "bytes run out first"
+			if *f.InodesRunOutFirst {
+				verdict = "inodes run out first"
+			}
+			p("  %.0f allocated bytes per inode against ext4's default of %d bytes per inode: on a default ext4, %s\n",
+				*f.BytesPerInode, ext4DefaultInodeRatio, verdict)
+		}
 		if f.Marginal != nil {
 			p("  marginal per message (accounts' fixed cost taken out): %s, %.2f files, %.2f inodes\n", human(int64(f.Marginal.Allocated)), f.Marginal.Files, f.Marginal.Inodes)
 			names := make([]string, 0, len(f.MarginalByClass))

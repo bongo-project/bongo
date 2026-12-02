@@ -404,6 +404,7 @@
   "admin.state": "Estado",
   "admin.storage": "Armazenamento",
   "admin.storageLowBanner": "O espaço em disco está baixo. O servidor está recusando novos e-mails, importações e uploads até que haja espaço liberado.",
+  "admin.storageLowInodesBanner": "Há poucos inodes livres. O servidor está recusando novos e-mails, importações e uploads até que arquivos sejam removidos ou o sistema de arquivos seja ampliado.",
   "admin.systemDashboard": "Painel do sistema",
   "admin.systemStatus": "Status do sistema",
   "admin.targetUser": "Usuário de destino",

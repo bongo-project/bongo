@@ -2,12 +2,15 @@ package store
 
 import (
 	"container/list"
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -68,6 +71,10 @@ type SearchManager struct {
 	openPeak int
 	// openedTotal counts every open since the manager was built.
 	openedTotal int
+
+	// legacyGone is set once a full MigrateUserFiles pass left no index at
+	// the legacy path, so a cache miss no longer stats it.
+	legacyGone atomic.Bool
 
 	gal bleve.Index
 }
@@ -585,8 +592,13 @@ func (sm *SearchManager) acquireMode(userID string, background, readOnly bool) (
 			entry.refs++
 			return entry.index, sm.releaser(entry), nil
 		}
+		// Not cached, so no handle is open on the directory: move a legacy
+		// index into its bucket before the existence check.
+		if _, err := sm.migrateUserLocked(userID); err != nil {
+			return nil, nil, fmt.Errorf("moving user search index %q: %w", userID, err)
+		}
 		if readOnly {
-			if _, err := os.Stat(filepath.Join(sm.usersDir, userID)); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(sm.indexDir(userID)); errors.Is(err, os.ErrNotExist) {
 				return nil, func() {}, nil
 			}
 		}
@@ -598,7 +610,10 @@ func (sm *SearchManager) acquireMode(userID string, background, readOnly bool) (
 		}
 	}
 
-	idxDir := filepath.Join(sm.usersDir, userID)
+	idxDir := sm.indexDir(userID)
+	if err := os.MkdirAll(filepath.Dir(idxDir), 0o750); err != nil {
+		return nil, nil, fmt.Errorf("creating user search index bucket for %q: %w", userID, err)
+	}
 	idx, err := OpenOrCreateUserIndex(idxDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening user search index %q: %w", userID, err)
@@ -738,11 +753,99 @@ func (sm *SearchManager) DeleteUser(userID string) error {
 		break
 	}
 
-	idxDir := filepath.Join(sm.usersDir, userID)
-	if err := os.RemoveAll(idxDir); err != nil {
-		return fmt.Errorf("removing search index %q: %w", idxDir, err)
+	// Both locations: an index not yet moved from the legacy layout, and one
+	// that was.
+	for _, idxDir := range []string{sm.indexDir(userID), sm.legacyIndexDir(userID)} {
+		if err := os.RemoveAll(idxDir); err != nil {
+			return fmt.Errorf("removing search index %q: %w", idxDir, err)
+		}
 	}
 	return nil
+}
+
+// indexDir is where a user's index lives: users/{bucket}/{id}/.
+func (sm *SearchManager) indexDir(userID string) string {
+	return filepath.Join(sm.usersDir, UserBucket(userID), userID)
+}
+
+// legacyIndexDir is where it lived before the bucketed layout: users/{id}/.
+func (sm *SearchManager) legacyIndexDir(userID string) string {
+	return filepath.Join(sm.usersDir, userID)
+}
+
+// migrateUserLocked moves a user's index directory from the legacy path into
+// its bucket with one rename, and reports whether it did. The caller holds
+// sm.mu and has checked that the user is not cached, so Bleve holds no handle
+// or lock in it. A directory rename is atomic: after a crash the index is at
+// one path or the other. When both exist the bucketed one wins, nothing is
+// deleted and the result is layoutConflict.
+//
+// A name of exactly two lower-case hex digits is a bucket, never a legacy
+// user: user ids are generated UUIDs, and such an id is not supported by this
+// move.
+func (sm *SearchManager) migrateUserLocked(userID string) (layoutMove, error) {
+	if sm.legacyGone.Load() || isHexPair(userID) {
+		return layoutNothing, nil
+	}
+	legacy := sm.legacyIndexDir(userID)
+	if fi, err := os.Lstat(legacy); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return layoutNothing, nil
+		}
+		return layoutNothing, err
+	} else if !fi.IsDir() {
+		return layoutNothing, nil
+	}
+	current := sm.indexDir(userID)
+	if _, err := os.Stat(current); err == nil {
+		warnLayoutConflict(layoutKindSearch)
+		return layoutConflict, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(current), 0o750); err != nil {
+		return layoutNothing, err
+	}
+	if err := os.Rename(legacy, current); err != nil {
+		return layoutNothing, err
+	}
+	return layoutMoved, nil
+}
+
+// MigrateUserFiles moves every per-user index still at the legacy path into
+// its bucket, one lock acquisition per user, and returns how many it moved and
+// how many users it found in both layouts (an open user's legacy copy counts
+// as one: the open index is the bucketed one). Conflicts are not work left, so
+// a pass that ends with no error records that cache misses need not look at
+// the legacy path any more. Bucket directories are skipped.
+func (sm *SearchManager) MigrateUserFiles(ctx context.Context) (moved, conflicts int, err error) {
+	err = forEachLegacyEntry(ctx, sm.usersDir, func(e fs.DirEntry) error {
+		id := e.Name()
+		if !e.IsDir() || isHexPair(id) || !IsValidUserID(id) {
+			return nil
+		}
+		sm.mu.Lock()
+		_, open := sm.cache[id]
+		result := layoutConflict
+		var merr error
+		if open {
+			warnLayoutConflict(layoutKindSearch)
+		} else {
+			result, merr = sm.migrateUserLocked(id)
+		}
+		sm.mu.Unlock()
+		switch {
+		case merr != nil:
+			return fmt.Errorf("moving user search index: %w", merr)
+		case result == layoutMoved:
+			moved++
+		case result == layoutConflict:
+			conflicts++
+		}
+		return nil
+	})
+	if err == nil {
+		sm.legacyGone.Store(true)
+	}
+	return moved, conflicts, err
 }
 
 // IndexBoltPageSize is the page size of the root.bolt file of a Bleve index

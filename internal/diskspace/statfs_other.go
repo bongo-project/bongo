@@ -9,3 +9,8 @@ import "errors"
 func FreeBytes(string) (uint64, error) {
 	return 0, errors.New("free-space sampling is not supported on this platform")
 }
+
+// FreeInodes is unsupported on this platform.
+func FreeInodes(string) (uint64, error) {
+	return 0, ErrInodesUnsupported
+}

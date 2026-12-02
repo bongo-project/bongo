@@ -23,7 +23,7 @@ func TestSearchManagerDeleteUserRemovesIndex(t *testing.T) {
 		t.Fatalf("IndexMail: %v", err)
 	}
 
-	idxDir := filepath.Join(dir, "search", "users", userID)
+	idxDir := filepath.Join(dir, "search", "users", UserBucket(userID), userID)
 	if _, err := os.Stat(idxDir); err != nil {
 		t.Fatalf("fixture invalid: index dir %s not created: %v", idxDir, err)
 	}
