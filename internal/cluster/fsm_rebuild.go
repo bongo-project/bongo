@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -22,15 +23,53 @@ func rebuildDerivedIndexes(ps *store.PebbleStore, blobs *store.BlobStore, metada
 		return err
 	}
 
-	// Rebuild mail indexes.
-	mailCount, err := rebuildMail(ps, blobs, metadata, search, logger)
+	// Rebuild mail indexes, and the contact and event documents that share
+	// the per-user Bleve index.
+	counts, err := rebuildMail(ps, blobs, metadata, search, logger)
 	if err != nil {
 		return err
 	}
 
-	logger.Info("fsm: derived indexes rebuilt", "profiles", profileCount, "mails", mailCount)
+	// The per-user indexes now hold everything the current mapping needs. A
+	// crash before this point leaves the mapping stale, so the next start
+	// resets and rebuilds again.
+	if mm, ok := search.(mappingManager); ok && search != nil && mm.MappingStale() {
+		if err := mm.MarkMappingCurrent(); err != nil {
+			return fmt.Errorf("recording search mapping version: %w", err)
+		}
+	}
+
+	logger.Info("fsm: derived indexes rebuilt", "profiles", profileCount, "mails", counts.mails,
+		"contacts", counts.contacts, "events", counts.events)
 	return nil
 }
+
+// mappingManager is implemented by a search index whose per-user mapping is
+// versioned (store.SearchManager). Test indexers need not implement it.
+type mappingManager interface {
+	MappingVersion() int
+	MappingStale() bool
+	ResetUserIndexes() error
+	MarkMappingCurrent() error
+}
+
+// contactEventIndexer is the Bleve-only re-index of contacts and events, which
+// the rebuild needs after a reset because only the stores write those
+// documents.
+type contactEventIndexer interface {
+	IndexContact(userID, guid, displayName, email, phone, company string) error
+	IndexEvent(userID, guid, title, description, location string, startTime, endTime int64) error
+}
+
+// rebuildCounts is what one rebuild pass indexed.
+type rebuildCounts struct {
+	mails, contacts, events int
+}
+
+const (
+	rebuildProgressEvery    = 10 * time.Second
+	rebuildProgressMessages = 10000
+)
 
 // forEachProfile calls fn for every parseable /user/{id}/profile record.
 // Unreadable or unparseable records are logged and skipped.
@@ -170,9 +209,9 @@ func (sc *rebuildMailScope) close() {
 }
 
 // use makes userID the current user, borrowing its databases.
-func (sc *rebuildMailScope) use(userID string) {
+func (sc *rebuildMailScope) use(userID string) (switched bool) {
 	if sc.userID == userID {
-		return
+		return false
 	}
 	sc.close()
 	sc.userID = userID
@@ -192,12 +231,14 @@ func (sc *rebuildMailScope) use(userID string) {
 			sc.bleve, sc.releaseIdx = idx, release
 		}
 	}
+	return true
 }
 
-func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.MetadataManager, search SearchIndexer, logger *slog.Logger) (int, error) {
+func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.MetadataManager, search SearchIndexer, logger *slog.Logger) (rebuildCounts, error) {
+	var counts rebuildCounts
 	iter, err := ps.PrefixScan([]byte("/user/"))
 	if err != nil {
-		return 0, err
+		return counts, err
 	}
 	defer iter.Close()
 
@@ -207,18 +248,41 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 	}
 	defer scope.close()
 
-	count := 0
+	started := time.Now()
+	lastLog := started
+	lastCount := 0
+	users := 0
+	progress := func() {
+		logger.Info("fsm rebuild: progress", "users", users, "mails", counts.mails,
+			"contacts", counts.contacts, "events", counts.events,
+			"elapsed", time.Since(started).Round(time.Second).String())
+		lastLog = time.Now()
+		lastCount = counts.mails
+	}
 	// The user's addresses, looked up once per user rather than per message.
 	addrs := make(map[string]map[string]bool)
 	pebbleAddrs := pebbleUserAddresses(ps, logger)
 	for iter.Next() {
 		key := string(iter.Key())
 		parts := strings.SplitN(key, "/", 5) // ["", "user", "{id}", "mail", "{guid}"]
-		if len(parts) < 5 || parts[3] != "mail" {
+		if len(parts) < 5 {
 			continue
 		}
 		userID := parts[2]
 		guid := parts[4]
+		switch parts[3] {
+		case "mail":
+		case "contact", "event":
+			if search != nil {
+				if scope.use(userID) {
+					users++
+				}
+				rebuildContactEvent(scope, search, parts[3], userID, iter, logger, &counts)
+			}
+			continue
+		default:
+			continue
+		}
 
 		val, err := iter.Value()
 		if err != nil {
@@ -232,7 +296,9 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 			continue
 		}
 
-		scope.use(userID)
+		if scope.use(userID) {
+			users++
+		}
 
 		// Index into per-user SQLite.
 		if scope.sqlite != nil {
@@ -297,10 +363,71 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 			}
 		}
 
-		count++
+		counts.mails++
+		if counts.mails-lastCount >= rebuildProgressMessages || time.Since(lastLog) >= rebuildProgressEvery {
+			progress()
+		}
 	}
 
-	return count, nil
+	return counts, nil
+}
+
+// rebuildContactEvent re-indexes one contact or event record into the user's
+// Bleve index, with the fields ContactStore and EventStore index.
+func rebuildContactEvent(scope *rebuildMailScope, search SearchIndexer, kind, userID string, iter store.Iterator, logger *slog.Logger, counts *rebuildCounts) {
+	val, err := iter.Value()
+	if err != nil {
+		logger.Warn("fsm rebuild: error reading "+kind+" value", "user", userID, "error", err)
+		return
+	}
+	switch kind {
+	case "contact":
+		var c bongov1.Contact
+		if err := proto.Unmarshal(val, &c); err != nil {
+			logger.Warn("fsm rebuild: failed to parse Contact", "user", userID, "error", err)
+			return
+		}
+		switch {
+		case scope.bleve != nil:
+			err = scope.bleve.IndexContact(c.Guid, c.DisplayName, c.Email, c.Phone, c.Company)
+		case scope.borrower == nil:
+			ci, ok := search.(contactEventIndexer)
+			if !ok {
+				return
+			}
+			err = ci.IndexContact(userID, c.Guid, c.DisplayName, c.Email, c.Phone, c.Company)
+		default:
+			err = fmt.Errorf("search index unavailable")
+		}
+		if err != nil {
+			logger.Warn("fsm rebuild: failed to index contact in bleve", "user", userID, "guid", c.Guid, "error", err)
+			return
+		}
+		counts.contacts++
+	case "event":
+		var e bongov1.Event
+		if err := proto.Unmarshal(val, &e); err != nil {
+			logger.Warn("fsm rebuild: failed to parse Event", "user", userID, "error", err)
+			return
+		}
+		switch {
+		case scope.bleve != nil:
+			err = scope.bleve.IndexEvent(e.Guid, e.Title, e.Description, e.Location, e.StartTime, e.EndTime)
+		case scope.borrower == nil:
+			ci, ok := search.(contactEventIndexer)
+			if !ok {
+				return
+			}
+			err = ci.IndexEvent(userID, e.Guid, e.Title, e.Description, e.Location, e.StartTime, e.EndTime)
+		default:
+			err = fmt.Errorf("search index unavailable")
+		}
+		if err != nil {
+			logger.Warn("fsm rebuild: failed to index event in bleve", "user", userID, "guid", e.Guid, "error", err)
+			return
+		}
+		counts.events++
+	}
 }
 
 // pebbleUserAddresses groups the /system/address/ records by owning user. It

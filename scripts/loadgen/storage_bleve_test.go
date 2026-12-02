@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/mapping"
 
 	"github.com/bongo-project/bongo/internal/store"
 )
@@ -33,7 +34,33 @@ func realMapping(t *testing.T) (mappingJSON []byte, userID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b, userID
+	return legacyMapping(t, b), userID
+}
+
+// legacyMapping turns the server's mapping back into the one it had before the
+// search index stopped storing text: every text field stored and with term
+// vectors. The tool's variants switch those flags off, and they are already
+// off in the server's mapping now, so the variant tests start from the old
+// shape to prove the switches still flip what they say.
+func legacyMapping(t *testing.T, current []byte) []byte {
+	t.Helper()
+	m := mapping.NewIndexMapping()
+	if err := json.Unmarshal(current, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range m.DefaultMapping.Properties {
+		for _, f := range sub.Fields {
+			if f.Type == "text" {
+				f.Store = true
+				f.IncludeTermVectors = true
+			}
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // fieldFlags flattens the default mapping to "property.index" -> flags.

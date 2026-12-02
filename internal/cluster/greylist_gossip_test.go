@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,9 +14,24 @@ import (
 	"github.com/bongo-project/bongo/internal/greylist"
 )
 
-type testClock struct{ t time.Time }
+// testClock is read by memberlist's packet handler goroutine while the test
+// advances it, so access is locked.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
 
-func (c *testClock) now() time.Time { return c.t }
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
 
 var glSettings = greylist.Settings{Enabled: true, Delay: 5 * time.Minute, RetryWindow: 4 * time.Hour, PassLifetime: 864 * time.Hour}
 
@@ -67,7 +83,7 @@ func TestGreylistSharedOverGossip(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	clock.t = clock.t.Add(6 * time.Minute)
+	clock.advance(6 * time.Minute)
 	if !b.Check(ip, "s@x.example", "r@y.example") {
 		t.Fatal("retry reaching node B should pass")
 	}

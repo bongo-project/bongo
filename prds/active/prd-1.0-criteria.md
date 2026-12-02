@@ -542,6 +542,10 @@ Not planned:
    US-P5 go to v0.20 with Phase R: P2 needs US-S2 and is the largest story,
    and P3 and P5 set their bounds from the US-P1 baseline. US-P6 is split:
    the logging half has no dependency, the Raft-writes half needs US-P1.
+5. (operator, 2026-12-02) The search index keeps no term vectors, so a quoted
+   phrase is served as a match of all its words in any order (US-S2). The
+   index falls to 0.07x to 0.11x of its v0.18 size; exact phrase order is not
+   worth the 79% of the index that term vectors cost.
 
 ### 8.2 Candidates for later
 
@@ -560,3 +564,16 @@ Not planned:
   the US-S4 soak confirms.
 - (US-S1) govulncheck reports GO-2026-5543 in github.com/Azure/go-ntlmssp
   v0.1.0 (not called); bump to v0.1.1.
+- (US-S2) The tag handlers re-index the message themselves, and the FSM
+  index worker re-indexes it again from the same blob after the Raft write;
+  drop the handler's write.
+- (US-S2) The rebuild borrows the per-user SQLite database for a user who has
+  only contacts or events, which creates the file US-S3 avoids creating.
+- (US-S2) Quick-scale one-at-a-time index ratio is 0.122x, just over the
+  0.12x target; medium scale meets it (0.071x and 0.107x).
+- (US-S3) The 100 KiB fixed cost per account with mail is met with no
+  margin and only on arm64 APFS; measure it on Linux ext4 and amd64.
+- (US-S3) A deterministic merge-plan measurement that waits for the scorch
+  merger to go idle; the one run here could not separate plans.
+- (US-S3) The index drained more slowly after the change in one run;
+  unexplained, measure with US-P1.

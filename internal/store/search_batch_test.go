@@ -170,15 +170,12 @@ func shapeOf(t *testing.T, sm *SearchManager, user string, terms bool) indexShap
 			if e == nil {
 				break
 			}
-			// A term can come back once per segment.
-			terms[e.Term] += e.Count
-			if f == "date" {
-				// The coarse prefix terms of a numeric field report a
-				// count that follows the segment layout, which is the one
-				// thing batching changes. The term set and the range
-				// queries still pin the content.
-				terms[e.Term] = 1
-			}
+			// Only the term set is compared. The count a dictionary entry
+			// reports follows the segment layout, which Scorch's merger
+			// decides by timing and which the unstored, vector-free mapping
+			// leaves to differ from run to run; the hit sets below pin which
+			// documents hold which terms.
+			terms[e.Term] = 1
 		}
 		if err := d.Close(); err != nil {
 			t.Fatal(err)

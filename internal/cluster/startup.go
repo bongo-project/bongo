@@ -150,6 +150,22 @@ func checkDerivedIndexes(dataDir string, ps *store.PebbleStore, blobs *store.Blo
 	}
 
 	applied := AppliedIndex(ps)
+
+	// A per-user index keeps the mapping it was created with, so one built
+	// with an older mapping is discarded here, before anything reads it, and
+	// the rebuild (this one, or the snapshot restore's) recreates it. This
+	// is the only place that resets: an edge node opens the same search
+	// manager but has nothing that would rebuild.
+	var stale bool
+	if mm, ok := search.(mappingManager); ok && search != nil && mm.MappingStale() {
+		stale = true
+		logger.Info("fsm: rebuilding derived indexes: search mapping changed",
+			"old_version", mm.MappingVersion(), "new_version", store.MailIndexMappingVersion)
+		if err := mm.ResetUserIndexes(); err != nil {
+			return fmt.Errorf("resetting search indexes for the new mapping: %w", err)
+		}
+	}
+
 	if restoreOnStart {
 		logger.Info("fsm: derived indexes will be rebuilt by the snapshot restore", "applied_index", applied)
 		return nil
@@ -164,6 +180,9 @@ func checkDerivedIndexes(dataDir string, ps *store.PebbleStore, blobs *store.Blo
 	case markerIdx != applied:
 		logger.Warn("fsm: rebuilding derived indexes: clean-shutdown marker does not match the applied index",
 			"marker_index", markerIdx, "applied_index", applied)
+	case stale:
+		// Logged above; the clean-shutdown marker alone would have skipped
+		// the rebuild.
 	default:
 		logger.Info("fsm: derived indexes complete, skipping rebuild", "applied_index", applied)
 		return nil

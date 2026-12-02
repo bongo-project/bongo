@@ -88,14 +88,18 @@ func readFacts(t *testing.T, path string, queries []string) (indexFacts, []strin
 			if e == nil {
 				break
 			}
-			terms[e.Term] += e.Count
+			// Only the term set is compared: the count a dictionary entry
+			// reports follows the segment layout, which Scorch's merger
+			// decides by timing, and the vector-free mapping leaves it to
+			// differ between two loads of the same data.
+			terms[e.Term] = 1
 		}
 		_ = d.Close()
 		f.Terms[field] = terms
 		if field == "body" || field == "subject" {
 			var ts []string
-			for term, n := range terms {
-				if n > 1 && len(term) > 3 {
+			for term := range terms {
+				if len(term) > 3 {
 					ts = append(ts, field+":"+term)
 				}
 			}
