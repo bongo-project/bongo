@@ -577,3 +577,7 @@ Not planned:
   merger to go idle; the one run here could not separate plans.
 - (US-S3) The index drained more slowly after the change in one run;
   unexplained, measure with US-P1.
+- (US-P1) The recorded v0.17.0 and main baselines come from runs that did not
+  agree within 10% on a busy machine. Rerun `make bench` on a quiet machine
+  and on Linux ext4 until two runs agree, and replace the figures; until then
+  the agreement criterion of US-P1 is not met.
