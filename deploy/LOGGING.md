@@ -48,6 +48,69 @@ restart. A troubleshooting session looks like this:
 
 The admin log viewer shows the same lines as the log output.
 
+## What one message logs
+
+At `info`, one accepted message writes one line on the accept, pipeline and
+delivery path, whatever the number of recipients:
+
+- `smtp: message accepted`, once per DATA (MX and authenticated submission),
+  with the sender, `user_id` (empty on MX), `size` (the bytes the client sent
+  in DATA, without the `Received` and `Received-SPF` lines the server adds),
+  `local_count`,
+  `relay_count`, the envelope ids (`envelope_ids`, at most 20), `relay_id`, the
+  `blob_hash` and the recipient addresses (at most 20 each). It never carries a
+  subject or any content.
+
+Everything else routine on that path is `debug`: `smtp: SPF result`,
+`smtp: message enqueued`, `smtp: outbound relay enqueued`,
+`groups: skipped members with no live account`,
+`dkim: not signing forwarded message`,
+`relay: DANE TLSA present, pinning MX certificate`,
+`pipeline: message processed`, the scorer lines (`antispam: scored`,
+`antispam/rspamd: scored`, `spamassassin: scored`, `dmarc: evaluated`),
+`antivirus: scan complete`, `rules: rule matched`, `deliver: mail stored`,
+`deliver: copy stored`, `deliver: attachment dedup`,
+`deliver: account-level forwarding`, `deliver: forwarded message enqueued`,
+`journal: report written`, `queue: processing messages`, `relay: delivered` and
+`relay: delivering via smart relay`. To see where each copy of a message went,
+set `deliver = "debug"` under `telemetry.log.components`.
+
+Some lines stay at `info` because they change what happens to a message, so an
+operator wants them without turning on `debug`. A message that triggers one of
+them logs that line as well as the accepted line:
+
+- `pipeline: message quarantined`, `attachment-policy: message quarantined`,
+  `attachment-policy: message too large to check, quarantined` and
+  `attachment-policy: attachments stripped`;
+- `groups: loop detected, not expanding again` (that group's copy is not
+  delivered) and `groups: message discarded, every recipient was a looped
+  group` (the message is accepted and dropped; this line replaces the accepted
+  line);
+- `deliver: dropping mail to the no-relay sender address`,
+  `deliver: booking request answered, not stored`,
+  `deliver: skipping local delivery (forward_keep_copy=false)`,
+  `deliver: normal destination skipped (delete rule)` and
+  `deliver: skipping already-delivered envelope` (a replay after a crash);
+- `deliver: bounce reversed through SRS and enqueued` and `bounce: generating
+  DSN` (with `bounce: postmaster copy skipped, ...` when no postmaster account
+  is set);
+- `deliver: vacation reply sent` (at most once per sender per interval);
+- on the outbound queue, `queue: all recipients permanently failed, not
+  retrying` and `queue: failure report suppressed by NOTIFY`.
+
+Per session and per event rather than per message, and unchanged: the
+successful login line (`smtp: auth succeeded`, once per authenticated
+session, outside the per-message count), `queue: message delivered`, the one
+`info` line of an outbound message when the remote delivery finishes, possibly
+hours later and after retries, `queue: message retry scheduled`, once per failed
+attempt, and `fetch: run`, once per remote-account run however many messages it
+collects.
+
+The derived-index queue-full warning (`fsm: derived index queue full, indexing
+inline`) is logged at most once a minute. The next line carries `suppressed`,
+the number of occurrences left out since the last one. Indexing still runs
+inline for every one of them.
+
 Components: `acme`, `address-verify`, `admin`, `agent`, `antispam`, `antivirus`, `attachment-policy`, `auth`, `backup`, `blob-gc`, `blobsync`, `bounce`, `caldav`, `calendar`, `calendar-grants`, `calendar-share`, `calendar-subscriptions`, `calendars`, `carddav`, `cluster`, `compose`, `control`, `dav`, `dedup`, `deliver`, `disclaimer`, `dispatch`, `dkim`, `dmarc`, `dnsbl`, `dry-run`, `export`, `fetch`, `folders`, `forward-verify`, `fsm`, `greylist`, `groups`, `header-backfill`, `i18n`, `imap`, `imaps`, `index`, `journal`, `ldap`, `ldap-directory`, `login`, `logout`, `memberlist`, `mimesafe`, `orphan-gc`, `pebble`, `peer`, `pipeline`, `pop3`, `pop3s`, `preview-backfill`, `quarantine`, `queue`, `raft`, `relay`, `reminders`, `rules`, `rules-migration`, `scan`, `session`, `settings`, `sharedsub-cleanup`, `shutdown`, `smtp`, `spamassassin`, `spool`, `startup`, `tasks`, `tasks-migration`, `tls`, `update-check`, `usage-recompute`, `vacation`, `web`.
 
 Shipping logs to a central store is left to you: this repository ships no

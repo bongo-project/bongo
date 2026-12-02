@@ -133,7 +133,7 @@ func (s *Session) rcptGroup(to string, gre *store.GroupRecipientError, dsn RcptD
 		return smtpErr(451, 4, 3, 0, "Temporary local error, please try again later")
 	}
 	if skipped := len(g.MemberIds) - len(members); skipped > 0 {
-		s.logger.Info("groups: skipped members with no live account", "group", g.Id, "skipped", skipped)
+		s.logger.Debug("groups: skipped members with no live account", "group", g.Id, "skipped", skipped)
 	}
 
 	var (

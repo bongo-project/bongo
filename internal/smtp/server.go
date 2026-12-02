@@ -47,7 +47,7 @@ type Deliverer interface {
 // separately (local -> spool pipeline, external -> outbound relay queue).
 type splitDeliverer interface {
 	StoreBlob(r io.Reader) (string, error)
-	EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) error
+	EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) ([]string, error)
 }
 
 // blobStamper is implemented by a deliverer that can store a copy of a blob
@@ -389,6 +389,11 @@ func (b *Backend) newSession(c *gosmtp.Conn, submission bool) (gosmtp.Session, e
 
 // Session implements gosmtp.Session.
 type Session struct {
+	// acceptedIDs, relayID and receivedBytes feed the one INFO line logged per
+	// accepted message.
+	acceptedIDs   []string
+	relayID       string
+	receivedBytes countingReader
 	backend       *Backend
 	logger        *slog.Logger
 	from          string
@@ -732,7 +737,7 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 				s.logger.Debug("smtp: SPF check error", "domain", domain, "error", err)
 			}
 			s.spfResult = result
-			s.logger.Info("smtp: SPF result", "domain", domain, "result", result, "ip", s.remoteIP)
+			s.logger.Debug("smtp: SPF result", "domain", domain, "result", result, "ip", s.remoteIP)
 		}
 	}
 
@@ -1025,6 +1030,9 @@ func (s *Session) inboundMeta(sourceIP string) *InboundMeta {
 // Data is called when the message data is received.
 func (s *Session) Data(r io.Reader) error {
 	defer observability.SMTPData.Since(time.Now())
+	s.receivedBytes = countingReader{r: r}
+	s.acceptedIDs, s.relayID = nil, ""
+	r = &s.receivedBytes
 	// A transaction whose only recipients are groups is valid even before the
 	// loop check has run: that check may drop them all, and the message is then
 	// accepted and discarded.
@@ -1216,7 +1224,7 @@ func (s *Session) Data(r io.Reader) error {
 			return err
 		}
 		observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
-		s.logger.Info("smtp: message accepted", "from", s.from, "local", s.localRcpts, "relay", s.externalRcpts)
+		s.logAccepted(blobHash)
 		return nil
 	}
 
@@ -1235,7 +1243,7 @@ func (s *Session) Data(r io.Reader) error {
 	}
 
 	observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
-	s.logger.Info("smtp: message delivered", "from", s.from, "recipients", s.localRcpts)
+	s.logAccepted("")
 	return nil
 }
 
@@ -1243,10 +1251,12 @@ func (s *Session) Data(r io.Reader) error {
 // recipient for localHash and one outbound relay entry for relayHash.
 func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP string) error {
 	if len(s.localRcpts) > 0 {
-		if err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP)); err != nil {
+		ids, err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP))
+		if err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("local delivery", err)
 		}
+		s.acceptedIDs = ids
 	}
 	if len(s.externalRcpts) > 0 {
 		if s.backend.relayQueue == nil {
@@ -1255,7 +1265,7 @@ func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP 
 			return &gosmtp.SMTPError{Code: 451, EnhancedCode: gosmtp.EnhancedCode{4, 3, 0}, Message: "Outbound relay temporarily unavailable"}
 		}
 		out := &bongov1.OutboundMessage{
-			Id:          uuid.New().String(),
+			Id:          s.newRelayID(),
 			SenderId:    s.userID,
 			SenderEmail: s.from,
 			Recipients:  s.externalRcpts,
@@ -1286,9 +1296,57 @@ func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP 
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("enqueue relay", err)
 		}
-		s.logger.Info("smtp: outbound relay enqueued", "from", s.from, "recipients", s.externalRcpts)
+		s.logger.Debug("smtp: outbound relay enqueued", "from", s.from, "recipients", s.externalRcpts)
 	}
 	return nil
+}
+
+// newRelayID makes the outbound queue id and remembers it for the acceptance
+// log line.
+func (s *Session) newRelayID() string {
+	s.relayID = uuid.New().String()
+	return s.relayID
+}
+
+// maxLoggedAcceptedIDs bounds the envelope ids and recipient addresses logged
+// per accepted message; a group can expand to 1000 members.
+const maxLoggedAcceptedIDs = 20
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func capStrings(in []string) []string {
+	if len(in) > maxLoggedAcceptedIDs {
+		return in[:maxLoggedAcceptedIDs]
+	}
+	return in
+}
+
+// logAccepted writes the single INFO line of an accepted message. Every other
+// per-message line on the accept, pipeline and delivery path is DEBUG, so one
+// message costs one line however many recipients it has.
+func (s *Session) logAccepted(blobHash string) {
+	s.logger.Info("smtp: message accepted",
+		"from", s.from,
+		"user_id", s.userID,
+		"size", s.receivedBytes.n,
+		"local_count", len(s.localRcpts),
+		"relay_count", len(s.externalRcpts),
+		"local", capStrings(s.localRcpts),
+		"relay", capStrings(s.externalRcpts),
+		"envelope_ids", capStrings(s.acceptedIDs),
+		"relay_id", s.relayID,
+		"blob_hash", blobHash,
+	)
 }
 
 // declaredSizeAllowance is how many bytes a message that declared SIZE may

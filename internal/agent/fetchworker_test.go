@@ -395,15 +395,15 @@ func (d *fwDeliver) StoreBlob(r io.Reader) (string, error) {
 	return h, nil
 }
 
-func (d *fwDeliver) EnqueueLocal(from string, rcpts []string, hash string, meta *bongosmtp.InboundMeta) error {
+func (d *fwDeliver) EnqueueLocal(from string, rcpts []string, hash string, meta *bongosmtp.InboundMeta) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.enqErr != nil {
-		return d.enqErr
+		return nil, d.enqErr
 	}
 	d.envs = append(d.envs, fwEnv{from: from, recipients: rcpts, hash: hash, meta: *meta})
 	d.order = append(d.order, "env")
-	return nil
+	return []string{"env"}, nil
 }
 
 func (d *fwDeliver) count() int {

@@ -176,7 +176,7 @@ func (p *RspamdProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelop
 		env.TargetMailbox = "Junk"
 	}
 
-	p.logger.Info("antispam/rspamd: scored",
+	p.logger.Debug("antispam/rspamd: scored",
 		"rspamd_action", rspamdResp.Action,
 		"action", action,
 		"score", score,

@@ -134,7 +134,7 @@ func (p *SpamAssassinProcessor) Process(ctx context.Context, env *bongov1.QueueE
 		env.TargetMailbox = "Junk"
 	}
 
-	p.logger.Info("spamassassin: scored",
+	p.logger.Debug("spamassassin: scored",
 		"sa_score", resp.score,
 		"sa_threshold", resp.saThreshold,
 		"normalised", normalised,

@@ -265,6 +265,11 @@ type Agent struct {
 	// it to stay offline.
 	dmarcEvaluator *mail.DMARCEvaluator
 
+	// spfChecker overrides the inbound SPF checker of the SMTP backend. Nil in
+	// production (a live-DNS checker is built); tests set it before Run to
+	// stay offline.
+	spfChecker *mail.SPFChecker
+
 	// Log streaming for admin UI.
 	LogSink *handlers.LogSink
 
@@ -1076,7 +1081,7 @@ func (a *Agent) newServerSMTPBackend(deliverer bongosmtp.Deliverer, resolver *st
 	}
 
 	// SPF checker for inbound mail.
-	a.SPFChecker = mail.NewSPFChecker()
+	a.SPFChecker = a.newSPFChecker()
 	backend.SetSPFChecker(a.SPFChecker)
 
 	// Relay policy: accept mail for local recipients from anyone (inbound MX),
@@ -1108,6 +1113,15 @@ func (a *Agent) newServerSMTPBackend(deliverer bongosmtp.Deliverer, resolver *st
 	return backend, nil
 }
 
+// newSPFChecker returns the test override when one is set, otherwise a
+// checker on the system resolver.
+func (a *Agent) newSPFChecker() *mail.SPFChecker {
+	if a.spfChecker != nil {
+		return a.spfChecker
+	}
+	return mail.NewSPFChecker()
+}
+
 // newAgentSMTPBackend builds the agent-role SMTP backend and registers it as a
 // reload consumer.
 func (a *Agent) newAgentSMTPBackend(deliverer bongosmtp.Deliverer) (*bongosmtp.Backend, error) {
@@ -1125,7 +1139,7 @@ func (a *Agent) newAgentSMTPBackend(deliverer bongosmtp.Deliverer) (*bongosmtp.B
 		return nil, err
 	}
 
-	spfChecker := mail.NewSPFChecker()
+	spfChecker := a.newSPFChecker()
 	backend.SetSPFChecker(spfChecker)
 	a.SPFChecker = spfChecker
 

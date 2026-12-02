@@ -90,6 +90,14 @@ func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, 
 		return err
 	}
 	observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
-	s.logger.Info("smtp: message accepted", "from", s.from, "local", s.localRcpts, "relay", s.externalRcpts)
+	s.logAccepted(relayHashOr(relayHash, localHash))
 	return nil
+}
+
+// relayHashOr returns the relay blob hash, or the local one when nothing is relayed.
+func relayHashOr(relay, local string) string {
+	if relay != "" {
+		return relay
+	}
+	return local
 }

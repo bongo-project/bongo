@@ -125,7 +125,7 @@ func (r *Relay) deliver(ctx context.Context, from string, recipients []string, r
 }
 
 func (r *Relay) deliverViaRelay(ctx context.Context, from string, recipients []string, rawMsg []byte, env *envelopeDSN) ([]string, []string, error) {
-	r.logger.Info("relay: delivering via smart relay", "host", r.cfg.Host, "recipients", len(recipients))
+	r.logger.Debug("relay: delivering via smart relay", "host", r.cfg.Host, "recipients", len(recipients))
 	// The smarthost is an operator-configured trusted relay, not an MX resolved
 	// from untrusted DNS, so MTA-STS/DANE policy does not apply.
 	return r.sendToHostOpts(ctx, r.cfg.Host, from, recipients, rawMsg, deliveryTLSPolicy{mxAuthorized: true}, env)
@@ -217,7 +217,7 @@ func (r *Relay) lookupMXHosts(ctx context.Context, domain string) ([]string, boo
 func (r *Relay) tlsPolicyForMX(ctx context.Context, domain, host string, mxSecure bool) deliveryTLSPolicy {
 	if mxSecure {
 		if tlsa := r.tlsaRecords(ctx, host); len(tlsa) > 0 {
-			r.logger.Info("relay: DANE TLSA present, pinning MX certificate", "domain", domain, "host", host, "records", len(tlsa))
+			r.logger.Debug("relay: DANE TLSA present, pinning MX certificate", "domain", domain, "host", host, "records", len(tlsa))
 			return deliveryTLSPolicy{requireTLS: true, mxAuthorized: true, daneTLSA: tlsa}
 		}
 	}
@@ -413,7 +413,7 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 	if err := client.Quit(); err != nil {
 		return permanentFails, nil, fmt.Errorf("smtp quit: %w", err)
 	}
-	r.logger.Info("relay: delivered", "host", addr, "from", from, "recipients", len(recipients)-len(permanentFails))
+	r.logger.Debug("relay: delivered", "host", addr, "from", from, "recipients", len(recipients)-len(permanentFails))
 	return permanentFails, relayedNoDSN, nil
 }
 

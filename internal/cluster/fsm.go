@@ -88,6 +88,44 @@ type FSM struct {
 	// indexInflight counts applies in progress plus items queued but not yet
 	// processed, so WaitIdle can tell "drained" from "still working".
 	indexInflight atomic.Int64
+
+	// indexFullMu guards the rate limit on the queue-full warning. now is
+	// replaced in tests; nil means time.Now.
+	indexFullMu         sync.Mutex
+	indexFullLast       time.Time
+	indexFullSuppressed int
+	now                 func() time.Time
+}
+
+// indexFullWarnInterval is the least time between two queue-full warnings. A
+// sustained overflow hits on every apply and would otherwise log once per mail.
+const indexFullWarnInterval = time.Minute
+
+// noteIndexQueueFull logs the queue-full warning at most once per
+// indexFullWarnInterval; the next line that is logged carries how many were
+// suppressed in between. It runs on the apply goroutine, so it only takes a
+// short mutex. The inline indexing fallback is the caller's and always runs.
+func (f *FSM) noteIndexQueueFull(key string) {
+	now := time.Now
+	if f.now != nil {
+		now = f.now
+	}
+	t := now()
+	f.indexFullMu.Lock()
+	if !f.indexFullLast.IsZero() && t.Sub(f.indexFullLast) < indexFullWarnInterval {
+		f.indexFullSuppressed++
+		f.indexFullMu.Unlock()
+		return
+	}
+	suppressed := f.indexFullSuppressed
+	f.indexFullSuppressed = 0
+	f.indexFullLast = t
+	f.indexFullMu.Unlock()
+	f.logger.Warn("fsm: derived index queue full, indexing inline",
+		"depth", indexQueueDepth,
+		"key", key,
+		"suppressed", suppressed,
+	)
 }
 
 // indexQueueDepth bounds the derived-index backlog. Sized generously: the work
@@ -602,10 +640,7 @@ func (f *FSM) updateDerivedIndexes(cmd *bongov1.RaftCommand) {
 		// is already committed. This reintroduces the original blocking
 		// behaviour, so it is logged as the capacity signal it is.
 		f.indexInflight.Add(-1)
-		f.logger.Warn("fsm: derived index queue full, indexing inline",
-			"depth", indexQueueDepth,
-			"key", string(cmd.Key),
-		)
+		f.noteIndexQueueFull(string(cmd.Key))
 		f.runDerivedIndexes(cmd)
 	}
 }

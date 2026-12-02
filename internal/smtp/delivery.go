@@ -104,7 +104,8 @@ func (d *DeliveryPipeline) DeliverWithSPF(from string, recipients []string, r io
 	if err != nil {
 		return err
 	}
-	return d.EnqueueLocal(from, recipients, blobHash, meta)
+	_, err = d.EnqueueLocal(from, recipients, blobHash, meta)
+	return err
 }
 
 // StoreBlob streams the raw message to the content-addressable blob store and
@@ -149,9 +150,9 @@ func (d *DeliveryPipeline) StampBlob(hash, header string) (string, error) {
 // A group expansion can put up to 1000 member envelopes in one call, and all
 // of this applies to them: a 451 for the transaction can follow some members'
 // envelopes having been written and picked up.
-func (d *DeliveryPipeline) EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) error {
+func (d *DeliveryPipeline) EnqueueLocal(from string, recipients []string, blobHash string, meta *InboundMeta) ([]string, error) {
 	if len(recipients) == 0 {
-		return errors.New("enqueuing message to spool: no recipients")
+		return nil, errors.New("enqueuing message to spool: no recipients")
 	}
 	if meta == nil {
 		meta = &InboundMeta{}
@@ -186,10 +187,10 @@ func (d *DeliveryPipeline) EnqueueLocal(from string, recipients []string, blobHa
 	}
 
 	if err := pipeline.EnqueueAll(d.spool, envs, d.logger); err != nil {
-		return fmt.Errorf("enqueuing message to spool: %w", err)
+		return nil, fmt.Errorf("enqueuing message to spool: %w", err)
 	}
 
-	d.logger.Info("smtp: message enqueued",
+	d.logger.Debug("smtp: message enqueued",
 		"ids", ids,
 		"from", from,
 		"recipients", recipients,
@@ -198,7 +199,7 @@ func (d *DeliveryPipeline) EnqueueLocal(from string, recipients []string, blobHa
 		"trusted", meta.Trusted,
 	)
 
-	return nil
+	return ids, nil
 }
 
 // BlobStoreAdapter wraps a store.BlobStore to satisfy the pipeline.BlobReader

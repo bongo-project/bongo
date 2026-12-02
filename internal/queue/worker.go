@@ -199,7 +199,7 @@ func (w *Worker) poll(ctx context.Context) {
 		return
 	}
 
-	w.logger.Info("queue: processing messages", "count", len(msgs))
+	w.logger.Debug("queue: processing messages", "count", len(msgs))
 
 	sem := make(chan struct{}, w.concurrency)
 	var wg sync.WaitGroup
@@ -292,7 +292,7 @@ func (w *Worker) processMessage(ctx context.Context, msg *bongov1.OutboundMessag
 			signed = rawMsg
 		}
 	} else {
-		w.logger.Info("dkim: not signing forwarded message", "id", msg.Id)
+		w.logger.Debug("dkim: not signing forwarded message", "id", msg.Id)
 	}
 
 	// Deliver via relay.
