@@ -1,12 +1,18 @@
 package store
 
 import (
+	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/mapping"
 	index "github.com/blevesearch/bleve_index_api"
 )
 
@@ -223,4 +229,146 @@ func TestMailMappingVersion(t *testing.T) {
 			t.Fatal("reset did not finish after the pin was released")
 		}
 	})
+}
+
+// storedDisplayFields are the only fields of the per-user index that keep a
+// stored value: SearchContacts returns the contact name and email and
+// SearchEvents the event title. docs/design/search.md lists the same three.
+var storedDisplayFields = map[string]bool{"display_name": true, "email": true, "title": true}
+
+// TestMailMappingKeepsNoTermVectors walks every field mapping of the per-user
+// index (mail, contact and event fields share it) and pins what each keeps:
+// no term vectors and no doc values anywhere, and a stored value only on the
+// display fields. Every indexed document field must have an explicit mapping,
+// since a dynamically mapped field would fall back to Bleve's defaults.
+func TestMailMappingKeepsNoTermVectors(t *testing.T) {
+	im, ok := mailIndexMapping().(*mapping.IndexMappingImpl)
+	if !ok {
+		t.Fatalf("mailIndexMapping returned %T, want *mapping.IndexMappingImpl", mailIndexMapping())
+	}
+	if len(im.TypeMapping) != 0 {
+		t.Errorf("type mappings %v: every document must use the default mapping", slices.Collect(maps.Keys(im.TypeMapping)))
+	}
+	props := im.DefaultMapping.Properties
+
+	tests := []struct {
+		kind string
+		doc  any
+	}{
+		{"mail", MailDocument{}},
+		{"contact", ContactDocument{}},
+		{"event", EventDocument{}},
+	}
+	mapped := map[string]bool{}
+	for _, tc := range tests {
+		typ := reflect.TypeOf(tc.doc)
+		for i := range typ.NumField() {
+			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			t.Run(tc.kind+"/"+name, func(t *testing.T) {
+				mapped[name] = true
+				dm := props[name]
+				if dm == nil || len(dm.Fields) == 0 {
+					t.Fatalf("field %q has no explicit mapping", name)
+				}
+				for _, fm := range dm.Fields {
+					if fm.IncludeTermVectors {
+						t.Errorf("field %q keeps term vectors", name)
+					}
+					if fm.DocValues {
+						t.Errorf("field %q keeps doc values", name)
+					}
+					if fm.Store != storedDisplayFields[name] {
+						t.Errorf("field %q: Store = %v, want %v", name, fm.Store, storedDisplayFields[name])
+					}
+				}
+			})
+		}
+	}
+	for name := range props {
+		if !mapped[name] {
+			t.Errorf("mapping has field %q that no indexed document holds", name)
+		}
+	}
+}
+
+// TestIndexHoldsNoTermVectors reads the index itself: after one mail, one
+// contact and one event are indexed, no term of any field, nor of the `_all`
+// composite field, comes back with a term vector even when asked for one.
+func TestIndexHoldsNoTermVectors(t *testing.T) {
+	sm := newTestSearchManager(t)
+	if err := sm.IndexMail("u1", "g1", "Lunch plans today", "a@b.test", []string{"c@d.test"},
+		"pumpernickel sandwiches and pumpernickel rolls", 100, true, []string{"work"}, 1.5); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.IndexContact("u1", "c1", "Alice Example", "alice@example.test", "555 0100", "Acme Ltd"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.IndexEvent("u1", "e1", "Planning meeting", "agenda text", "Room 4", 100, 200); err != nil {
+		t.Fatal(err)
+	}
+
+	idx, release, err := sm.acquire("u1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	fields, err := idx.Fields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(fields, "_all") || !slices.Contains(fields, "body") {
+		t.Fatalf("index fields %v: want _all and body", fields)
+	}
+	adv, err := idx.Advanced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := adv.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	checked := 0
+	for _, field := range fields {
+		d, err := idx.FieldDict(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			e, err := d.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e == nil {
+				break
+			}
+			tfr, err := r.TermFieldReader(context.Background(), []byte(e.Term), field, true, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for {
+				doc, err := tfr.Next(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if doc == nil {
+					break
+				}
+				checked++
+				if len(doc.Vectors) > 0 {
+					t.Errorf("field %q holds a term vector for a term", field)
+				}
+			}
+			if err := tfr.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checked < 20 {
+		t.Errorf("checked %d postings; the walk did not reach the index", checked)
+	}
 }

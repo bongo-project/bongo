@@ -47,22 +47,29 @@ type fetchFigures struct {
 	MaxMs *float64 `json:"max_ms,omitempty"`
 }
 
+// startupFigures are one timed start of each kind per run, so Count is 1:
+// the sample count the gate rule reads (report_gate.go).
 type startupFigures struct {
+	Count     int64    `json:"count"`
 	CleanMs   *float64 `json:"clean_ms,omitempty"`
 	RebuildMs *float64 `json:"rebuild_ms,omitempty"`
 }
 
 // idleFigures are read once a server is ready and has been left alone for the
 // settle time: the unprefixed pair after the rebuild start, the clean pair
-// after the clean start that precedes the load.
+// after the clean start that precedes the load. Each is one reading per run,
+// so Count is 1.
 type idleFigures struct {
+	Count                    int64    `json:"count"`
 	ResidentMemoryBytes      *float64 `json:"resident_memory_bytes,omitempty"`
 	OpenFDs                  *float64 `json:"open_fds,omitempty"`
 	CleanResidentMemoryBytes *float64 `json:"clean_resident_memory_bytes,omitempty"`
 	CleanOpenFDs             *float64 `json:"clean_open_fds,omitempty"`
 }
 
+// raftFigures are per accepted message of the load; Messages is that count.
 type raftFigures struct {
+	Messages             int64    `json:"messages"`
 	WritesPerMessage     *float64 `json:"writes_per_message,omitempty"`
 	FSMAppliesPerMessage *float64 `json:"fsm_applies_per_message,omitempty"`
 	FsyncsPerMessage     *float64 `json:"fsyncs_per_message,omitempty"`
@@ -246,26 +253,42 @@ func nestFlat(flat map[string]float64) map[string]any {
 type benchAgreement struct {
 	RunsAgree        bool     `json:"runs_agree"`
 	ThresholdPercent float64  `json:"threshold_percent"`
+	MinSamples       float64  `json:"min_samples"`
+	MinLatencyMs     float64  `json:"min_latency_ms"`
 	Runs             int      `json:"runs"`
 	Disagree         []string `json:"disagree,omitempty"`
-	Summary          string   `json:"summary"`
+	// Informational are the figures the gate rule does not gate in some pair
+	// of runs, with the reason; they never make the runs disagree.
+	Informational []agreementNote `json:"informational,omitempty"`
+	Summary       string          `json:"summary"`
+}
+
+// agreementNote is one figure the agreement check did not gate.
+type agreementNote struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+	// Agree is whether every pair of runs was within the threshold anyway.
+	Agree bool `json:"agree"`
 }
 
 // checkAgreement compares every pair of runs with the compare rules (a figure
 // agrees within threshold percent; 0 against 0 agrees; 0 against anything
 // else, or a figure one run lacks, does not) and lists each gated figure that
-// disagrees in some pair. Bookkeeping is not judged. One run cannot disagree
-// with itself, but the summary says nothing was checked.
-func checkAgreement(runs []map[string]float64, threshold float64) benchAgreement {
-	a := benchAgreement{RunsAgree: true, ThresholdPercent: threshold, Runs: len(runs)}
+// disagrees in some pair. Bookkeeping is not judged. A figure the gate rule
+// does not gate (too few samples, or a latency difference under the floor)
+// is listed as informational instead. One run cannot disagree with itself,
+// but the summary says nothing was checked.
+func checkAgreement(runs []map[string]float64, threshold float64, rule gateRule) benchAgreement {
+	a := benchAgreement{RunsAgree: true, ThresholdPercent: threshold, MinSamples: rule.MinSamples, MinLatencyMs: rule.MinLatencyMs, Runs: len(runs)}
 	if len(runs) < 2 {
 		a.Summary = "one run: agreement was not checked"
 		return a
 	}
 	bad := map[string]bool{}
+	info := map[string]*agreementNote{}
 	for i := range runs {
 		for j := i + 1; j < len(runs); j++ {
-			cmp := compareReports(runs[i], runs[j], threshold)
+			cmp := compareReportsRule(runs[i], runs[j], threshold, rule)
 			for _, r := range cmp.Measured {
 				if !r.Agree {
 					bad[r.Name] = true
@@ -276,17 +299,45 @@ func checkAgreement(runs []map[string]float64, threshold float64) benchAgreement
 					bad[r.Name] = true
 				}
 			}
+			for _, r := range cmp.Informational {
+				n, ok := info[r.Name]
+				if !ok {
+					n = &agreementNote{Name: r.Name, Reason: r.Informational, Agree: true}
+					info[r.Name] = n
+				}
+				if !r.Agree {
+					n.Agree = false
+					// The reason of a pair that differed says why it is not gated.
+					n.Reason = r.Informational
+				}
+			}
 		}
 	}
 	for k := range bad {
 		a.Disagree = append(a.Disagree, k)
 	}
 	sort.Strings(a.Disagree)
+	for k, n := range info {
+		if !bad[k] {
+			a.Informational = append(a.Informational, *n)
+		}
+	}
+	sort.Slice(a.Informational, func(i, j int) bool { return a.Informational[i].Name < a.Informational[j].Name })
 	a.RunsAgree = len(a.Disagree) == 0
 	if a.RunsAgree {
 		a.Summary = fmt.Sprintf("the %d runs agree within %.4g%% on every gated figure", len(runs), threshold)
 	} else {
 		a.Summary = fmt.Sprintf("runs do not agree on: %s", strings.Join(a.Disagree, ", "))
+	}
+	if len(a.Informational) > 0 {
+		differ := 0
+		for _, n := range a.Informational {
+			if !n.Agree {
+				differ++
+			}
+		}
+		a.Summary += fmt.Sprintf("; %d figures not gated (%s), %d of them outside the threshold, listed as informational",
+			len(a.Informational), rule, differ)
 	}
 	return a
 }
@@ -307,6 +358,31 @@ func diskFiguresOf(w *walkResult, messages, rawBytes int64) *diskFigures {
 		d.Components[cls] = &diskComponent{AllocatedBytes: m.Allocated, Files: m.Files}
 	}
 	return d
+}
+
+// blockPercentileFigures builds a fetch figure from latencies in milliseconds
+// taken in blocks of equal size, in order: p50 and p99 are the median of the
+// blocks' own p50 and p99, so one block disturbed by background work on the
+// server (a compaction, a merge, a garbage collection) does not move the
+// figure the way it moves a p99 over every sample. Count and max are over all
+// samples. With one block, or fewer samples than blocks, it is
+// percentileFigures.
+func blockPercentileFigures(ms []float64, blocks int) *fetchFigures {
+	if blocks <= 1 || len(ms) < blocks {
+		return percentileFigures(ms)
+	}
+	size := len(ms) / blocks
+	var p50s, p99s []float64
+	for b := range blocks {
+		f := percentileFigures(ms[b*size : (b+1)*size])
+		p50s = append(p50s, *f.P50Ms)
+		p99s = append(p99s, *f.P99Ms)
+	}
+	all := percentileFigures(ms)
+	p50, _ := percentile(p50s, 0.50)
+	p99, _ := percentile(p99s, 0.50)
+	all.P50Ms, all.P99Ms = &p50, &p99
+	return all
 }
 
 // percentileFigures builds a fetch figure from latencies in milliseconds.

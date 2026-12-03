@@ -200,9 +200,6 @@ func (h *MailHandler) SharedList(w http.ResponseWriter, r *http.Request) {
 			s.From, s.Subject = meta.From, meta.Subject
 			s.HasAttachments = len(meta.Attachments) > 0
 		}
-		if s.Subject == "" {
-			s.Subject = "(no subject)"
-		}
 		summaries = append(summaries, s)
 	}
 	_, _, unseen, err := h.mailboxes.CountMessages(f.Owner, f.Name)

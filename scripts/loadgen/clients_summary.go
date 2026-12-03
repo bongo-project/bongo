@@ -154,9 +154,11 @@ func (r *clientsRunner) summary(runID string, start, end time.Time, interrupted 
 		},
 	}
 	for name, op := range s.ops {
+		h := op.h.snapshot()
+		q := func(p float64) float64 { v, _ := h.quantile(p); return v }
 		sm := opSummary{
-			Count: op.h.n.Load(), P50Ms: millis(op.h.quantile(0.50)), P95Ms: millis(op.h.quantile(0.95)),
-			P99Ms: millis(op.h.quantile(0.99)), MaxMs: millis(op.h.maximum()),
+			Count: h.Count, P50Ms: q(0.50), P95Ms: q(0.95),
+			P99Ms: q(0.99), MaxMs: float64(h.MaxUs) / 1000,
 			Errors: map[string]int64{},
 		}
 		for c := range op.errs {

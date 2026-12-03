@@ -465,3 +465,29 @@ func TestEngineMatchesIgnoresEnabled(t *testing.T) {
 		t.Error("Evaluate must still skip a disabled rule")
 	}
 }
+
+// TestRunRuleReportsCap pins the cap a run reports for the capped notice: the
+// package maximum unless a lower limit is given.
+func TestRunRuleReportsCap(t *testing.T) {
+	tests := []struct {
+		name       string
+		limits     ruleRunLimits
+		wantCap    int
+		wantCapped bool
+	}{
+		{"default", ruleRunLimits{}, rules.MaxRunMessages, false},
+		{"lower limit", ruleRunLimits{MaxChecked: 3}, 3, true},
+	}
+	e := newRunEnv(t)
+	for _, s := range []string{"m1", "m2", "m3", "m4"} {
+		e.add(t, s)
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := preview(t, e, subjectRule("any", "m"), ruleRunOptions{Limits: tc.limits})
+			if res.Cap != tc.wantCap || res.Capped != tc.wantCapped {
+				t.Errorf("cap=%d capped=%v, want %d and %v", res.Cap, res.Capped, tc.wantCap, tc.wantCapped)
+			}
+		})
+	}
+}

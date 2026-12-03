@@ -324,7 +324,7 @@ templ MessageRows(messages []MessageSummary, mailbox string, view *store.HeaderV
 				<div class="msg-line">
 					<span class="msg-subject">
 						@msgRowLink(rowActionMailbox(msg, mailbox, view), msg.UID) {
-							{ msg.Subject }
+							{ subjectText(ctx, msg.Subject) }
 						}
 					</span>
 					if mailbox == "Junk" && msg.SpamScore > 0 {
@@ -396,7 +396,7 @@ templ ThreadChildren(children []ThreadChild, mailbox string) {
 				<span class="thread-reply-arrow">&#8627;</span>
 				{ child.From }
 			</span>
-			<span class="msg-subject">{ child.Subject }</span>
+			<span class="msg-subject">{ subjectText(ctx, child.Subject) }</span>
 			<span class="msg-date">{ formatDate(child.Date) }</span>
 		</div>
 	}

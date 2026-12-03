@@ -66,8 +66,8 @@ password; the Bongo config is recorded as a SHA-256 only.
 Notes on the numbers:
   - SMTP latency is MAIL to the DATA reply on an open connection, from a
     histogram with about 6% resolution.
-  - IMAP, POP3 and DAV times come from the clients summary, whose buckets are powers
-    of two: they read up to 2x high.
+  - IMAP, POP3 and DAV times come from the clients summary, from a histogram
+    with about 6% resolution (log2 buckets, up to 2x high, before v0.19).
   - Disk growth is bongo_blob_bytes and bongo_blobs. The server exposes no
     Pebble, SQLite or Bleve size, so those are not covered.
   - WAL fsync times are upper bounds of coarse histogram buckets. A rank
@@ -496,7 +496,7 @@ func buildReport(o reportOptions, now time.Time) (*reportDoc, error) {
 		doc.Meta.RunIDs = append(doc.Meta.RunIDs, s.RunID)
 		doc.Meta.addSources("clients", s.SourceAddrs)
 		cs := &clientsSection{Ops: map[string]opQuantiles{},
-			Note: "log2 histogram buckets: each percentile is a bucket upper bound and can read up to 2x high; pop3_login includes the server's INBOX snapshot, which grows with mailbox size, and pop3_quit holds the cost of moving deleted messages to Trash"}
+			Note: "histogram, about 6% resolution (log2 buckets, up to 2x high, in summaries before v0.19); pop3_login includes the server's INBOX snapshot, which grows with mailbox size, and pop3_quit holds the cost of moving deleted messages to Trash"}
 		for _, name := range reportedClientOps {
 			op, ok := s.Ops[name]
 			if !ok || (op.Count == 0 && op.ErrorTotal == 0) {

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -298,7 +299,12 @@ func soakLine(s *soakSample) string {
 			parts = append(parts, fmt.Sprintf("%s=%.1fMiB", c, v/(1<<20)))
 		}
 	}
-	return strings.Join(parts, " ") + fmt.Sprintf(" raft_entries=%.0f", s.RaftLogEntries)
+	line := strings.Join(parts, " ") + fmt.Sprintf(" raft_entries=%.0f", s.RaftLogEntries)
+	if s.PebbleParts != nil {
+		line += fmt.Sprintf(" pebble_tables=%.1fMiB pebble_wal=%.1fMiB pebble_wal_obsolete=%.1fMiB",
+			s.PebbleParts["tables"]/(1<<20), s.PebbleParts["wal"]/(1<<20), s.PebbleParts["wal_obsolete"]/(1<<20))
+	}
+	return line
 }
 
 // soakSample waits for a disk sample the server took after since, reads it
@@ -310,6 +316,7 @@ func (e *benchEnv) soakSample(ctx context.Context, pr *benchProbe, dataDir strin
 		comps, entries, sampled, ok := parseDiskMetrics(body)
 		if ok && !sampled.Before(since) {
 			s := &soakSample{Round: round, Components: comps, RaftLogEntries: entries}
+			s.PebbleParts, s.PebbleWALFiles, s.PebbleFlushes = parsePebbleParts(body)
 			w, err := walkDataDir(dataDir)
 			if err != nil {
 				return nil, err
@@ -323,7 +330,8 @@ func (e *benchEnv) soakSample(ctx context.Context, pr *benchProbe, dataDir strin
 				"raft_snapshots": float64(w.class(clsRaftSnapshots).Allocated),
 				"spool":          float64(w.class(clsSpool).Allocated),
 			}
-			s.SnapshotsOnDisk = countSnapshots(filepath.Join(dataDir, "raft-snapshots"))
+			s.SnapshotsOnDisk = countSnapshots(snapshotStoreDir(dataDir))
+			s.SnapshotParts = snapshotParts(snapshotStoreDir(dataDir))
 			return s, nil
 		}
 		if time.Now().After(deadline) {
@@ -335,6 +343,73 @@ func (e *benchEnv) soakSample(ctx context.Context, pr *benchProbe, dataDir strin
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// snapshotParts reads the tar headers of every finished snapshot's state.bin
+// (a tarred Pebble checkpoint) and sums the file sizes by kind: tables (.sst),
+// wal (.log) and other (manifest, options, markers). It reads headers only and
+// skips the file bodies. nil when there is no finished snapshot or one cannot
+// be read.
+func snapshotParts(dir string) map[string]float64 {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var parts map[string]float64
+	for _, e := range ents {
+		if !e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		p, err := tarParts(filepath.Join(dir, e.Name(), "state.bin"))
+		if err != nil {
+			return nil
+		}
+		if parts == nil {
+			parts = map[string]float64{}
+		}
+		for k, v := range p {
+			parts[k] += v
+		}
+	}
+	return parts
+}
+
+// tarParts sums the sizes of the regular files in one tar by kind.
+func tarParts(path string) (map[string]float64, error) {
+	f, err := os.Open(path) // #nosec G304 -- a path under the soak's own data directory
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	parts := map[string]float64{"tables": 0, "wal": 0, "other": 0}
+	tr := tar.NewReader(f)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return parts, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		switch filepath.Ext(h.Name) {
+		case ".sst":
+			parts["tables"] += float64(h.Size)
+		case ".log":
+			parts["wal"] += float64(h.Size)
+		default:
+			parts["other"] += float64(h.Size)
+		}
+	}
+}
+
+// snapshotStoreDir is where the finished snapshots of a server data directory
+// are: raft's file snapshot store keeps them in a "snapshots" directory under
+// the base the server gives it (raft-snapshots), one directory each.
+func snapshotStoreDir(dataDir string) string {
+	return filepath.Join(dataDir, "raft-snapshots", "snapshots")
 }
 
 // countSnapshots counts the finished snapshots on disk.
@@ -381,6 +456,42 @@ func parseDiskMetrics(body []byte) (comps map[string]float64, entries float64, s
 		return nil, 0, time.Time{}, false
 	}
 	return comps, entries, time.Unix(int64(ts), 0), true
+}
+
+// parsePebbleParts reads bongo_pebble_disk_bytes{part},
+// bongo_pebble_wal_files{state} and bongo_pebble_flushes_total from a scrape.
+// Each is nil when the server does not publish it.
+func parsePebbleParts(body []byte) (parts, walFiles map[string]float64, flushes *float64) {
+	sc := bufio.NewScanner(bytes.NewReader(body))
+	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	read := func(line, prefix string, into *map[string]float64) {
+		name, val, found := strings.Cut(strings.TrimPrefix(line, prefix), `"} `)
+		if !found {
+			return
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+		if err != nil {
+			return
+		}
+		if *into == nil {
+			*into = map[string]float64{}
+		}
+		(*into)[name] = v
+	}
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case strings.HasPrefix(line, `bongo_pebble_disk_bytes{part="`):
+			read(line, `bongo_pebble_disk_bytes{part="`, &parts)
+		case strings.HasPrefix(line, `bongo_pebble_wal_files{state="`):
+			read(line, `bongo_pebble_wal_files{state="`, &walFiles)
+		case strings.HasPrefix(line, "bongo_pebble_flushes_total "):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "bongo_pebble_flushes_total ")), 64); err == nil {
+				flushes = &v
+			}
+		}
+	}
+	return parts, walFiles, flushes
 }
 
 // soakAccount runs one round's work on one account over IMAP.
@@ -574,6 +685,10 @@ func (d *soakDoc) markdown() string {
 		if v.Levelled {
 			lev = "yes"
 		}
+		if v.JudgedOn == "parts" {
+			verdict += fmt.Sprintf("; judged on its parts: log peak %.2f MiB, data %.2f MiB after round %d (the first with a flush after round 1) and %.2f MiB at the end; the ratios and levelling are the data's",
+				v.WALPeak/(1<<20), v.DataFirst/(1<<20), v.BaselineRound, v.DataFinal/(1<<20))
+		}
 		fmt.Fprintf(&b, "| %s | %.2f | %.2f | %.2f | %.2f | %.2f | %s | %s |\n", v.Component,
 			v.First/(1<<20), v.Final/(1<<20), v.Peak/(1<<20), v.FinalRatio, v.LastGrowth, lev, verdict)
 	}
@@ -585,5 +700,65 @@ func (d *soakDoc) markdown() string {
 		}
 		b.WriteString("\n")
 	}
+	d.pebblePartsMarkdown(&b)
 	return b.String()
+}
+
+// pebbleParts are the columns of the Pebble table, in order.
+var pebbleParts = []string{"tables", "tables_obsolete", "wal", "wal_obsolete", "other"}
+
+// pebblePartsMarkdown writes the Pebble table when the server published the
+// split. The parts are the whole data Pebble, so they add up to pebble plus
+// raft_log, read a moment later.
+func (d *soakDoc) pebblePartsMarkdown(b *strings.Builder) {
+	rows := make([]soakSample, 0, len(d.Samples)+1)
+	if d.Baseline != nil {
+		rows = append(rows, *d.Baseline)
+	}
+	rows = append(rows, d.Samples...)
+	found := false
+	for _, s := range rows {
+		found = found || s.PebbleParts != nil
+	}
+	if !found {
+		return
+	}
+	b.WriteString("\n## Pebble by part, MiB\n\nThe whole data Pebble (Raft log included) from bongo_pebble_disk_bytes, read in the same scrape as the sample.\n\n| round |")
+	for _, p := range pebbleParts {
+		fmt.Fprintf(b, " %s |", p)
+	}
+	b.WriteString(" log files live / obsolete | flushes | snapshot tables+other | snapshot log |\n|---|")
+	for range pebbleParts {
+		b.WriteString("---|")
+	}
+	b.WriteString("---|---|---|---|\n")
+	for i, s := range rows {
+		label := strconv.Itoa(s.Round)
+		if i == 0 && d.Baseline != nil {
+			label = "start"
+		}
+		fmt.Fprintf(b, "| %s |", label)
+		for _, p := range pebbleParts {
+			if v, ok := s.PebbleParts[p]; ok {
+				fmt.Fprintf(b, " %.2f |", v/(1<<20))
+			} else {
+				b.WriteString(" - |")
+			}
+		}
+		if s.PebbleWALFiles != nil {
+			fmt.Fprintf(b, " %.0f / %.0f |", s.PebbleWALFiles["live"], s.PebbleWALFiles["obsolete"])
+		} else {
+			b.WriteString(" - |")
+		}
+		if s.PebbleFlushes != nil {
+			fmt.Fprintf(b, " %.0f |", *s.PebbleFlushes)
+		} else {
+			b.WriteString(" - |")
+		}
+		if s.SnapshotParts != nil {
+			fmt.Fprintf(b, " %.2f | %.2f |\n", (s.SnapshotParts["tables"]+s.SnapshotParts["other"])/(1<<20), s.SnapshotParts["wal"]/(1<<20))
+		} else {
+			b.WriteString(" - | - |\n")
+		}
+	}
 }

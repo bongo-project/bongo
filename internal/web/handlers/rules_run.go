@@ -80,7 +80,9 @@ type ruleRunResult struct {
 	Skipped int
 	// Remaining counts matches not applied because the change cap was reached.
 	Remaining int
-	// Capped is true when the folder holds more than the check cap.
+	// Cap is the check cap the run used; Capped is true when the folder holds
+	// more than that.
+	Cap         int
 	Capped      bool
 	FolderTotal int
 	// Stopped is true when the context ended before the set was finished.
@@ -137,6 +139,7 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 		return res, fmt.Errorf("rules run: list: %w", err)
 	}
 	res.FolderTotal = total
+	res.Cap = maxChecked
 	res.Capped = total > maxChecked
 
 	// firstErr is the first failure of the run, for the one warning below.

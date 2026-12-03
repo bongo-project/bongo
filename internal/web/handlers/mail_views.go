@@ -171,7 +171,13 @@ func (h *MailHandler) BulkSearch(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, i18n.T(locale, "search.errBulkTarget"), http.StatusBadRequest)
 			return
 		}
-		req = bulkRequest{action: r.FormValue("action"), moveTo: r.FormValue("destination"), own: h.ownMailboxes(userID)}
+		own, err := h.ownMailboxes(userID)
+		if err != nil {
+			h.logger.Warn("web: bulk action could not list folders", "user", userID, "error", err)
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "mail.errBulkUpdate"), http.StatusInternalServerError)
+			return
+		}
+		req = bulkRequest{action: r.FormValue("action"), moveTo: r.FormValue("destination"), own: own}
 		// The user is the session's, the query the URL's: nothing in the form
 		// chooses whose mail or which search is run.
 		located, _, failed := h.searchResults.results(userID, query.Get("q"))
@@ -186,7 +192,12 @@ func (h *MailHandler) BulkSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		req.requested = len(req.sources)
 	} else {
-		req = h.readBulkRequest(userID, r, searchBulkLabel, true)
+		var err error
+		if req, err = h.readBulkRequest(userID, r, searchBulkLabel, true); err != nil {
+			h.logger.Warn("web: bulk action could not list folders", "user", userID, "error", err)
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "mail.errBulkUpdate"), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	changed, notDone, _, failMsg, status := h.applyBulk(userID, req.sources, req.requested, req.action, req.moveTo, req.own, false)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bongo-project/bongo/internal/rules"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 )
 
@@ -250,12 +251,12 @@ func TestRuleRunResult(t *testing.T) {
 		t.Error("forward notice without a forward action")
 	}
 
-	view = RuleRunView{Checked: 9, Matched: 5, Changed: 3, Skipped: 1, Failed: 1, Remaining: 4, Capped: true, Stopped: true}
+	view = RuleRunView{Checked: 9, Matched: 5, Changed: 3, Skipped: 1, Failed: 1, Remaining: 4, Cap: 9, Capped: true, Stopped: true}
 	out = renderT(t, RuleRunResult("r1", "INBOX", false, view, actions, true))
 	for _, want := range []string{
 		fmt.Sprintf(ruleT(ctx, "rules.runDone"), 3), fmt.Sprintf(ruleT(ctx, "rules.runFailed"), 1),
 		fmt.Sprintf(ruleT(ctx, "rules.runSkipped"), 1), fmt.Sprintf(ruleT(ctx, "rules.runRemaining"), 4),
-		ruleT(ctx, "rules.runCapped"), ruleT(ctx, "rules.runStopped"), ruleT(ctx, "rules.runNoForward"),
+		fmt.Sprintf(ruleT(ctx, "rules.runCapped"), 9), ruleT(ctx, "rules.runStopped"), ruleT(ctx, "rules.runNoForward"),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("run result lacks %q", want)
@@ -308,5 +309,40 @@ func TestRuleActionsText(t *testing.T) {
 		ruleActionText(ctx, ActionInfo{Type: "delete"})
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestRuleRunCappedNamesTheCap pins the capped notice in every locale: it
+// names how many of the newest messages were checked, filled from the cap.
+func TestRuleRunCappedNamesTheCap(t *testing.T) {
+	tests := []struct {
+		locale, want string
+	}{
+		{"en", "Checked the newest 5000 messages of this folder"},
+		{"de", "Es wurden die neuesten 5000 Nachrichten dieses Ordners geprüft"},
+		{"es", "Se comprobaron los 5000 mensajes más recientes de esta carpeta"},
+		{"fr", "Les 5000 messages les plus récents de ce dossier ont été vérifiés"},
+		{"pt_BR", "Foram verificadas as 5000 mensagens mais recentes desta pasta"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.locale, func(t *testing.T) {
+			ctx := middleware.WithLocale(context.Background(), tc.locale)
+			view := RuleRunView{Checked: rules.MaxRunMessages, Cap: rules.MaxRunMessages, Capped: true}
+			var buf bytes.Buffer
+			if err := RuleRunResult("r1", "INBOX", true, view, nil, false).Render(ctx, &buf); err != nil {
+				t.Fatal(err)
+			}
+			if out := buf.String(); !strings.Contains(out, tc.want) {
+				t.Errorf("capped notice missing %q: %s", tc.want, out)
+			}
+			view.Capped = false
+			buf.Reset()
+			if err := RuleRunResult("r1", "INBOX", true, view, nil, false).Render(ctx, &buf); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(buf.String(), tc.want) {
+				t.Error("capped notice shown for a run that was not capped")
+			}
+		})
 	}
 }

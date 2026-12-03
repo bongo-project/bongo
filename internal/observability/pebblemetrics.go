@@ -37,6 +37,37 @@ type pebbleCollector struct {
 	inProgress  *prometheus.Desc
 	sublevels   *prometheus.Desc
 	fsync       *prometheus.Desc
+	diskBytes   *prometheus.Desc
+	walFiles    *prometheus.Desc
+	flushes     *prometheus.Desc
+}
+
+// PebbleDiskParts are the part label values of bongo_pebble_disk_bytes, in the
+// order they are emitted.
+var PebbleDiskParts = []string{"tables", "tables_obsolete", "wal", "wal_obsolete", "other"}
+
+// pebbleDiskParts splits Pebble's own disk figure (Metrics.DiskSpaceUsage) into
+// parts that add up to it: live sstables, sstables no longer in the LSM but not
+// yet deleted (obsolete and zombie), the live write-ahead logs (physical size,
+// so a recycled log counts at its full length), closed logs kept for reuse or
+// not yet deleted, and the rest (manifest, options file, compaction output in
+// progress). The whole database is counted, the Raft log included. It reads
+// in-memory counters only.
+func pebbleDiskParts(m *pebble.Metrics) map[string]uint64 {
+	tables := uint64(max(m.Total().Size, 0)) // #nosec G115 -- clamped at 0
+	obsolete := m.Table.ObsoleteSize + m.Table.ZombieSize
+	known := tables + obsolete + m.WAL.PhysicalSize + m.WAL.ObsoletePhysicalSize
+	var other uint64
+	if total := m.DiskSpaceUsage(); total > known {
+		other = total - known
+	}
+	return map[string]uint64{
+		"tables":          tables,
+		"tables_obsolete": obsolete,
+		"wal":             m.WAL.PhysicalSize,
+		"wal_obsolete":    m.WAL.ObsoletePhysicalSize,
+		"other":           other,
+	}
 }
 
 func newPebbleCollector() *pebbleCollector {
@@ -49,11 +80,18 @@ func newPebbleCollector() *pebbleCollector {
 		inProgress:  d("bongo_pebble_compactions_in_progress", "Pebble compactions running now."),
 		sublevels:   d("bongo_pebble_l0_sublevels", "Level 0 sublevels, the leading indicator of a write stall."),
 		fsync:       d("bongo_pebble_wal_fsync_seconds", "Pebble WAL fsync latency in seconds. The Raft log shares this WAL."),
+		diskBytes: prometheus.NewDesc("bongo_pebble_disk_bytes",
+			"Pebble's own disk figure split by part, in bytes, read from its counters at scrape time: tables (live sstables), tables_obsolete (sstables awaiting deletion), wal (live write-ahead logs, physical size), wal_obsolete (closed logs kept for reuse or awaiting deletion) and other (manifest, options, compaction output in progress). The parts add up to the whole data Pebble, Raft log included.",
+			[]string{"part"}, nil),
+		flushes: d("bongo_pebble_flushes_total", "Pebble memtable flushes since the database opened. A flush moves the write-ahead log's contents into a table."),
+		walFiles: prometheus.NewDesc("bongo_pebble_wal_files",
+			"Pebble write-ahead log files on disk: state live or obsolete (kept for reuse or awaiting deletion).",
+			[]string{"state"}, nil),
 	}
 }
 
 func (c *pebbleCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{c.compactions, c.compactSecs, c.compactByte, c.debt, c.inProgress, c.sublevels, c.fsync} {
+	for _, d := range []*prometheus.Desc{c.compactions, c.compactSecs, c.compactByte, c.debt, c.inProgress, c.sublevels, c.fsync, c.diskBytes, c.walFiles, c.flushes} {
 		ch <- d
 	}
 }
@@ -74,6 +112,13 @@ func (c *pebbleCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.debt, prometheus.GaugeValue, float64(m.Compact.EstimatedDebt))
 	ch <- prometheus.MustNewConstMetric(c.inProgress, prometheus.GaugeValue, float64(m.Compact.NumInProgress))
 	ch <- prometheus.MustNewConstMetric(c.sublevels, prometheus.GaugeValue, float64(m.Levels[0].Sublevels))
+	parts := pebbleDiskParts(m)
+	for _, p := range PebbleDiskParts {
+		ch <- prometheus.MustNewConstMetric(c.diskBytes, prometheus.GaugeValue, float64(parts[p]), p)
+	}
+	ch <- prometheus.MustNewConstMetric(c.flushes, prometheus.CounterValue, float64(m.Flush.Count))
+	ch <- prometheus.MustNewConstMetric(c.walFiles, prometheus.GaugeValue, float64(m.WAL.Files), "live")
+	ch <- prometheus.MustNewConstMetric(c.walFiles, prometheus.GaugeValue, float64(m.WAL.ObsoleteFiles), "obsolete")
 
 	count, sum, buckets := fsyncHistogram(m.LogWriter.FsyncLatency)
 	ch <- prometheus.MustNewConstHistogram(c.fsync, count, sum, buckets)

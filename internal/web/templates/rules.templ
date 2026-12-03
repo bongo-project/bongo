@@ -44,8 +44,10 @@ type MailSample struct {
 // RuleRunView is the counts and samples of one preview or run.
 type RuleRunView struct {
 	Checked, Matched, Changed, Skipped, Failed, Remaining int
-	Capped, Stopped                                       bool
-	Samples                                               []MailSample
+	// Cap is how many messages a run checks at most; the capped notice names it.
+	Cap             int
+	Capped, Stopped bool
+	Samples         []MailSample
 }
 
 templ RulesListPage(rules []RuleInfo, email string, flash string) {
@@ -357,7 +359,7 @@ templ RuleRunResult(ruleID string, folder string, preview bool, res RuleRunView,
 			<p class="u-mb-05">{ t(ctx, "rules.runNoForward") }</p>
 		}
 		if res.Capped {
-			<p class="u-mb-05">{ t(ctx, "rules.runCapped") }</p>
+			<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runCapped"), res.Cap) }</p>
 		}
 		if res.Remaining > 0 {
 			<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runRemaining"), res.Remaining) }</p>

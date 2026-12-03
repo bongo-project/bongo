@@ -96,6 +96,23 @@ func (d *benchDoc) writeMarkdown(w io.Writer) {
 		}
 		p("\n")
 	}
+	if a := d.Agreement; a.Runs > 1 {
+		p("## Figures not gated (informational)\n\n")
+		p("A figure is gated only with at least %.4g samples in every run and, for a latency, a difference of at least %.4g ms between runs. Start times and idle readings are one reading per run. These figures are reported, not judged:\n\n", a.MinSamples, a.MinLatencyMs)
+		if len(a.Informational) == 0 {
+			p("None.\n\n")
+		} else {
+			p("| Figure | Runs within the threshold | Reason |\n|---|---|---|\n")
+			for _, n := range a.Informational {
+				within := "yes"
+				if !n.Agree {
+					within = "no"
+				}
+				p("| `%s` | %s | %s |\n", n.Name, within, n.Reason)
+			}
+			p("\n")
+		}
+	}
 	if len(d.NotMeas) > 0 {
 		p("## Not measured\n\n")
 		keys := make([]string, 0, len(d.NotMeas))

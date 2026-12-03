@@ -23,8 +23,72 @@ import (
 // store-level test pins date and ID equivalence exactly.
 type indexFacts struct {
 	Count uint64
-	Terms map[string]map[string]uint64
+	Terms map[string]map[string]postingCount
 	Hits  map[string]uint64
+}
+
+// postingCount is how many live documents hold a term and how often it occurs
+// in them in all.
+type postingCount struct {
+	Docs, Freq uint64
+}
+
+// postingCounts reads each term of field from its postings rather than from
+// the dictionary entry. A dictionary count sums the term's postings over
+// segments, deleted and overwritten documents included until Scorch merges
+// them away, so it follows merge timing. The postings reader skips those
+// documents and reports the term frequency, which the index keeps without
+// term vectors (vectors are positions). A term only deleted documents held is
+// left out.
+func postingCounts(t *testing.T, idx bleve.Index, field string) map[string]postingCount {
+	t.Helper()
+	adv, err := idx.Advanced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := adv.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	d, err := idx.FieldDict(field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	out := map[string]postingCount{}
+	for {
+		e, err := d.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil {
+			break
+		}
+		tfr, err := r.TermFieldReader(context.Background(), []byte(e.Term), field, true, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c postingCount
+		for {
+			doc, err := tfr.Next(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc == nil {
+				break
+			}
+			c.Docs++
+			c.Freq += doc.Freq
+		}
+		if err := tfr.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if c.Docs > 0 {
+			out[e.Term] = c
+		}
+	}
+	return out
 }
 
 var loaderFacts = []string{"subject", "body", "from", "to", "has_attachment", "spam_score", "tags"}
@@ -69,37 +133,18 @@ func readFacts(t *testing.T, path string, queries []string) (indexFacts, []strin
 		t.Fatal(err)
 	}
 	defer idx.Close()
-	f := indexFacts{Terms: map[string]map[string]uint64{}, Hits: map[string]uint64{}}
+	f := indexFacts{Terms: map[string]map[string]postingCount{}, Hits: map[string]uint64{}}
 	if f.Count, err = idx.DocCount(); err != nil {
 		t.Fatal(err)
 	}
 	var common []string
 	for _, field := range loaderFacts {
-		d, err := idx.FieldDict(field)
-		if err != nil {
-			t.Fatal(err)
-		}
-		terms := map[string]uint64{}
-		for {
-			e, err := d.Next()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if e == nil {
-				break
-			}
-			// Only the term set is compared: the count a dictionary entry
-			// reports follows the segment layout, which Scorch's merger
-			// decides by timing, and the vector-free mapping leaves it to
-			// differ between two loads of the same data.
-			terms[e.Term] = 1
-		}
-		_ = d.Close()
+		terms := postingCounts(t, idx, field)
 		f.Terms[field] = terms
 		if field == "body" || field == "subject" {
 			var ts []string
-			for term := range terms {
-				if len(term) > 3 {
+			for term, c := range terms {
+				if c.Docs > 1 && len(term) > 3 {
 					ts = append(ts, field+":"+term)
 				}
 			}
@@ -174,12 +219,12 @@ func TestBulkLoadBatchedIndexMatchesPerMessage(t *testing.T) {
 	}
 }
 
-func termDiff(want, got map[string]map[string]uint64) string {
+func termDiff(want, got map[string]map[string]postingCount) string {
 	var out []string
 	for f, wt := range want {
 		for term, n := range wt {
 			if got[f][term] != n {
-				out = append(out, fmt.Sprintf("%s %q: %d != %d", f, term, n, got[f][term]))
+				out = append(out, fmt.Sprintf("%s %q: %+v != %+v", f, term, n, got[f][term]))
 			}
 		}
 		for term := range got[f] {

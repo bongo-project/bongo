@@ -137,6 +137,10 @@ type MailHandler struct {
 	// spamTag returns the antispam tag threshold; nil means the default.
 	spamTag func() float64
 
+	// listFolders lists the user's folders for ownMailboxes; nil means
+	// mailboxes.ListMailboxes. Tests set it to make the listing fail.
+	listFolders func(userID string) ([]*bongov1.MailboxMeta, error)
+
 	// ensureMailboxMu serialises lazy mailbox creation (see ensureMailbox).
 	ensureMailboxMu sync.Mutex
 }
@@ -482,10 +486,6 @@ func (h *MailHandler) buildMessageSummaries(userID string, msgs []*bongov1.Mailb
 				}
 			}
 		}
-		if summary.Subject == "" {
-			summary.Subject = "(no subject)"
-		}
-
 		h.addTagDots(userID, msg, &summary)
 		summaries = append(summaries, summary)
 	}
@@ -941,7 +941,12 @@ func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox
 		return
 	}
 
-	req := h.readBulkRequest(userID, r, mailbox, targetsOnly)
+	req, err := h.readBulkRequest(userID, r, mailbox, targetsOnly)
+	if err != nil {
+		h.logger.Warn("web: bulk action could not list folders", "user", userID, "error", err)
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "mail.errBulkUpdate"), http.StatusInternalServerError)
+		return
+	}
 	changed, _, count, failMsg, status := h.applyBulk(userID, req.sources, req.requested, req.action, req.moveTo, req.own, expandThreads)
 	if status != http.StatusOK {
 		http.Error(w, failMsg, status)
@@ -963,8 +968,9 @@ type bulkRequest struct {
 }
 
 // readBulkRequest reads the action, destination and named messages of a parsed
-// bulk form. A name that is not one of the user's folders is dropped.
-func (h *MailHandler) readBulkRequest(userID string, r *http.Request, mailbox string, targetsOnly bool) bulkRequest {
+// bulk form. A name that is not one of the user's folders is dropped. It fails
+// only when the user's folders are needed and cannot be listed.
+func (h *MailHandler) readBulkRequest(userID string, r *http.Request, mailbox string, targetsOnly bool) (bulkRequest, error) {
 	req := bulkRequest{action: r.FormValue("action"), moveTo: r.FormValue("destination")}
 	uidStrs := r.Form["uids"]
 	var pairStrs []string
@@ -976,10 +982,14 @@ func (h *MailHandler) readBulkRequest(userID string, r *http.Request, mailbox st
 	}
 	// The user's own folders, read once for the pairs and the destination.
 	if len(pairStrs) > 0 || (req.action == "move" && req.moveTo != "") {
-		req.own = h.ownMailboxes(userID)
+		own, err := h.ownMailboxes(userID)
+		if err != nil {
+			return bulkRequest{}, err
+		}
+		req.own = own
 	}
 	req.sources = h.bulkSources(mailbox, uidStrs, pairStrs, req.own)
-	return req
+	return req, nil
 }
 
 // parseBulkForm reads a bulk request's form, bounded before anything is parsed
@@ -1178,16 +1188,23 @@ func (h *MailHandler) bulkSources(mailbox string, uidStrs, pairStrs []string, ow
 	return sources
 }
 
-// ownMailboxes is the set of the user's own mailbox names; empty when they
-// cannot be listed, so nothing is taken as owned.
-func (h *MailHandler) ownMailboxes(userID string) map[string]bool {
-	own := make(map[string]bool)
-	if boxes, err := h.mailboxes.ListMailboxes(userID); err == nil {
-		for _, mb := range boxes {
-			own[mb.Name] = true
-		}
+// ownMailboxes is the set of the user's own mailbox names. A listing error is
+// returned, never an empty set: a bulk request must fail rather than report
+// that it changed nothing.
+func (h *MailHandler) ownMailboxes(userID string) (map[string]bool, error) {
+	list := h.listFolders
+	if list == nil {
+		list = h.mailboxes.ListMailboxes
 	}
-	return own
+	boxes, err := list(userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing folders: %w", err)
+	}
+	own := make(map[string]bool, len(boxes))
+	for _, mb := range boxes {
+		own[mb.Name] = true
+	}
+	return own, nil
 }
 
 func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarget, action string, expandThreads bool) []bulkMessageTarget {

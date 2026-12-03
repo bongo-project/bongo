@@ -108,7 +108,7 @@ func (h *RulesHandler) RunRule(w http.ResponseWriter, r *http.Request) {
 	view := templates.RuleRunView{
 		Checked: res.Checked, Matched: res.Matched, Changed: res.Changed,
 		Skipped: res.Skipped, Failed: res.Failed, Remaining: res.Remaining,
-		Capped: res.Capped, Stopped: res.Stopped,
+		Cap: res.Cap, Capped: res.Capped, Stopped: res.Stopped,
 	}
 	for _, s := range res.Samples {
 		view.Samples = append(view.Samples, templates.MailSample{
