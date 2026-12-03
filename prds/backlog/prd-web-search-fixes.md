@@ -309,3 +309,16 @@ just the visible page.
 2. (Decided 2026-12-02: all phases in v0.19.0; no v0.18.1.)
 3. (Decided 2026-12-02: the IMAP fix is US-007, in v0.19.0.)
 4. (Decided 2026-12-03: the cap stays at 200, the display limit.)
+
+### 8.2 Candidates for later
+
+- (US-004) Search pagination swaps a whole `SearchPage` into `#message-list`,
+  which nests the page (a second heading and view inside the first), and a
+  bulk action on a page reached that way reloads page 1, because the reload
+  reads the outer view's list URL. Give the pagination links `#main-content`
+  as their target, or have the reload use the URL that was last pushed.
+  Folder pagination without infinite scroll has the same pattern.
+- (US-004) A bulk delete of a Trash hit flags it `\Deleted` and runs
+  `Expunge(Trash)`, which removes every `\Deleted` message in Trash, not only
+  the selected ones (an IMAP client's flagged but unexpunged messages go
+  too). Expunge by explicit UID, as `/__mailbox_expunge_uids__/` does.

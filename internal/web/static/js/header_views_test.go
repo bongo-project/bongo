@@ -85,3 +85,20 @@ func TestListReloadsKeepTheListURL(t *testing.T) {
 		t.Error("listReloadURL must read data-list-url")
 	}
 }
+
+// The search page's Move select posts the chosen folder and the selection to
+// the list's bulk URL, then reloads the same list.
+func TestBulkMoveSendsDestinationToBulkURL(t *testing.T) {
+	js := readJS(t, "bongo.js")
+	start := strings.Index(js, "async bulkMove(mailbox) {")
+	if start < 0 {
+		t.Fatal("messageList has no bulkMove")
+	}
+	body := js[start:]
+	body = body[:strings.Index(body, "\n    },")]
+	for _, want := range []string{"'destination'", "'action', 'move'", "this.bulkMoveTo", "bulkURL(mailbox)", "addSelectionToParams(", "listReloadURL(mailbox)", "this.count === 0"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("bulkMove is missing %s", want)
+		}
+	}
+}

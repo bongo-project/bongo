@@ -831,6 +831,8 @@ document.addEventListener('alpine:init', () => {
     // the template calls one method per event instead of "a(); b = c".
     bulkTagOpen: false,
     bulkTagInput: '',
+    // Folder chosen in a search's bulk Move select.
+    bulkMoveTo: '',
     bulkTagTrigger: null,
 
     _updateCount() {
@@ -906,6 +908,36 @@ document.addEventListener('alpine:init', () => {
         }
       } catch (e) {
         console.error('Bulk action failed:', e);
+      }
+    },
+
+    // bulkMove moves the selection to the folder chosen in the bulk Move select.
+    // The select is reset either way, so choosing the same folder again fires.
+    async bulkMove(mailbox) {
+      const destination = this.bulkMoveTo;
+      this.bulkMoveTo = '';
+      if (!destination || this.count === 0) return;
+      const params = new URLSearchParams();
+      params.set('action', 'move');
+      params.set('destination', destination);
+      for (const key of Object.keys(this.selected)) {
+        addSelectionToParams(params, key);
+      }
+      const url = bulkURL(mailbox);
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          body: params
+        });
+        if (resp.ok) {
+          this.selected = {};
+          this.count = 0;
+          this.lastClicked = null;
+          setToolbarSelectAllChecked(false);
+          htmx.ajax('GET', listReloadURL(mailbox), '#main-content');
+        }
+      } catch (e) {
+        console.error('Bulk move failed:', e);
       }
     },
 

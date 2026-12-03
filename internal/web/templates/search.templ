@@ -2,69 +2,52 @@ package templates
 
 import (
 	"fmt"
-	"net/url"
 )
 
-// SearchResult holds data for a single search hit.
-type SearchResult struct {
-	UID     uint32
-	Mailbox string
-	From    string
-	Subject string
-	Date    string
-	Snippet string
-}
-
-templ SearchPageFull(query string, results []SearchResult, page, totalPages int, mailboxes []MailboxInfo, tags []SidebarTagInfo, email string) {
+templ SearchPageFull(query string, results []MessageSummary, page, totalPages int, mailboxes []MailboxInfo, tags []SidebarTagInfo, moveTargets []string, email string, failed bool) {
 	@LayoutWithContent(t(ctx, "common.search"), email) {
 		<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">
 			@Sidebar(mailboxes, tags, "")
 		</aside>
 		<main class="content" id="main-content">
-			@SearchPage(query, results, page, totalPages)
+			@SearchPage(query, results, page, totalPages, moveTargets, failed)
 		</main>
 	}
 }
 
-templ SearchPage(query string, results []SearchResult, page, totalPages int) {
+// SearchPage is the results of a text search, one row per message with the
+// bulk bar of the other message lists. The list key carries the escaped query,
+// so a reload after a bulk action shows the same query and page. failed is set
+// when the index refused the query, which shows an error instead of a count.
+templ SearchPage(query string, results []MessageSummary, page, totalPages int, moveTargets []string, failed bool) {
+	{{ key := searchListKey(query) }}
 	<div class="page-head search-head">
 		<h1>{ t(ctx, "search.results") }</h1>
-		if query != "" {
+		if query != "" && !failed {
 			<span class="meta">
 				{ fmt.Sprintf("%d", len(results)) } { t(ctx, "search.resultsForCount") } <span class="results-query">"{ query }"</span>
 			</span>
 		}
 	</div>
-	if query != "" && len(results) == 0 {
+	if failed {
+		<div class="empty-state">
+			<p class="empty-text search-error">{ t(ctx, "search.error") }</p>
+		</div>
+	} else if query != "" && len(results) == 0 {
 		@EmptyState(t(ctx, "search.noResults"), t(ctx, "search.noMatches"))
 	}
 	if len(results) > 0 {
-		<div class="results-list" id="search-results">
-			for _, r := range results {
-				<a
-					class="search-result msg-row msg-row-grid no-select"
-					href={ templ.SafeURL(fmt.Sprintf("/mail/%s/%d", encMailbox(r.Mailbox), r.UID)) }
-					hx-get={ fmt.Sprintf("/mail/%s/%d", encMailbox(r.Mailbox), r.UID) }
-					hx-target="#main-content"
-					hx-push-url="true"
-					tabindex="0"
-				>
-					<div class="msg-main">
-						<div class="msg-line">
-							<span class="msg-from result-from">{ r.From }</span>
-							<span class="result-mailbox">{ r.Mailbox }</span>
-							<span class="msg-date">{ r.Date }</span>
-						</div>
-						<div class="msg-line">
-							<span class="msg-subject result-subject">{ r.Subject }</span>
-						</div>
-						if r.Snippet != "" {
-							<div class="msg-preview result-snippet">{ r.Snippet }</div>
-						}
-					</div>
-				</a>
-			}
+		<div class="mail-view search-view" data-mailbox={ key } data-list-url={ pageURL(key, page) } data-bulk-url={ viewBulkURL(key, nil) } x-data="messageList" data-selected-format={ t(ctx, "mailbox.selectedCount") }>
+			<div class="mail-head">
+				<input type="checkbox" class="tool-check" title={ t(ctx, "mail.selectAll") } aria-label={ t(ctx, "mail.selectAllMessages") } x-on:change="$event.target.checked ? selectAll() : deselectAll()"/>
+			</div>
+			<div id="message-list">
+				@BulkToolbar(key, moveTargets)
+				<div class="msg-list results-list" id="search-results" role="list" aria-label={ t(ctx, "mail.messages") }>
+					@MessageRows(results, key, nil)
+				</div>
+				@Pagination(page, totalPages, key)
+			</div>
 		</div>
-		@Pagination(page, totalPages, "/search?q="+url.QueryEscape(query))
 	}
 }

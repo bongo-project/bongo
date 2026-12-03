@@ -38,8 +38,19 @@ var (
 	errRuleRunBusy = errors.New("rules run: a run is already in progress")
 	// errRuleRunLimited means the hourly budget is spent.
 	errRuleRunLimited = errors.New("rules run: too many runs")
+	// errRuleRunCopySelf means a copy action targets the folder being run
+	// over: it would match its own copies on the next run.
+	errRuleRunCopySelf = errors.New("rules run: copy into the folder being run")
+	// errRuleRunTarget means a move or copy target does not exist and cannot be
+	// created: a virtual, reserved or sharing-tree name, or a bad shape.
+	errRuleRunTarget = errors.New("rules run: target folder not usable")
 	// errRuleRunNoApply is returned by a real run that has nothing to apply.
 	errRuleRunNoApply = errors.New("rules run: no apply function")
+	// errRuleRunRead fails a message whose meta or body cannot be read.
+	errRuleRunRead = errors.New("rules run: message could not be read")
+	// errRuleRunTagName fails a message whose rule carries a tag name that is
+	// not valid. It names no tag, so it is safe to log.
+	errRuleRunTagName = errors.New("rules run: tag: invalid tag name")
 )
 
 // ruleRunLimits bounds one run. Zero means the package maximum.
@@ -125,6 +136,8 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 	res.FolderTotal = total
 	res.Capped = total > maxChecked
 
+	// firstErr is the first failure of the run, for the one warning below.
+	var firstErr error
 	for _, msg := range msgs {
 		if ctx.Err() != nil {
 			res.Stopped = true
@@ -134,6 +147,9 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 		meta, raw, ok := h.loadRunMessage(userID, msg)
 		if !ok {
 			res.Failed++
+			if firstErr == nil {
+				firstErr = errRuleRunRead
+			}
 			continue
 		}
 		if !h.engine.Matches(rule, rules.ParseMessage(raw)) {
@@ -154,6 +170,9 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 		changed, err := opts.Apply(ctx, msg, meta, opts.Preview)
 		if err != nil {
 			res.Failed++
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if changed {
@@ -165,6 +184,12 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 		"checked", res.Checked, "matched", res.Matched, "changed", res.Changed, "failed", res.Failed,
 		"remaining", res.Remaining, "capped", res.Capped, "stopped", res.Stopped,
 		"duration", time.Since(start))
+	// One warning per run, with the first error only. Run errors name no
+	// subject, address or tag (an invalid tag name fails with a fixed error).
+	if res.Failed > 0 {
+		slog.Warn("rules: run had failures", "user_id", userID, "rule_id", rule.Id,
+			"failed", res.Failed, "error", firstErr)
+	}
 	return res, nil
 }
 

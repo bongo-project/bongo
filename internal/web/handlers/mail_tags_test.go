@@ -744,3 +744,59 @@ func TestUpdateMessageTags_DuplicateTagsDeduped(t *testing.T) {
 		t.Errorf("tags = %v, want [work] (deduplicated)", resp.Tags)
 	}
 }
+
+// The MailMeta key comes from the guid the message names, never from the
+// record's own Guid field: an empty one is written back under the message's
+// guid, and one naming another message is refused with nothing written.
+func TestAddMessageTagsKeysByMessageGUID(t *testing.T) {
+	tests := []struct {
+		name     string
+		metaGUID string
+		wantErr  bool
+	}{
+		{"record guid empty", "", false},
+		{"record guid matches", "g1", false},
+		{"record guid names another message", "g-other", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newMailTagsTestEnv(t)
+			uid := env.seedMessage(t, "u1", "INBOX", "g1", nil)
+			// Rewrite the stored record with the Guid field under test.
+			meta := &bongov1.MailMeta{Guid: tc.metaGUID, Subject: "s"}
+			raw, err := proto.Marshal(meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := env.ps.Set([]byte("/user/u1/mail/g1"), raw); err != nil {
+				t.Fatal(err)
+			}
+
+			err = env.handler.AddMessageTags("u1", "INBOX", uid, []string{"work"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("AddMessageTags error = %v, want error %v", err, tc.wantErr)
+			}
+
+			got, err := env.ps.Get([]byte("/user/u1/mail/g1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored bongov1.MailMeta
+			if err := proto.Unmarshal(got, &stored); err != nil {
+				t.Fatal(err)
+			}
+			wantTags := 1
+			if tc.wantErr {
+				wantTags = 0
+			}
+			if len(stored.Tags) != wantTags {
+				t.Errorf("stored tags = %v, want %d", stored.Tags, wantTags)
+			}
+			for _, stray := range []string{"/user/u1/mail/", "/user/u1/mail/g-other"} {
+				if _, err := env.ps.Get([]byte(stray)); err == nil {
+					t.Errorf("a record was written under %q", stray)
+				}
+			}
+		})
+	}
+}

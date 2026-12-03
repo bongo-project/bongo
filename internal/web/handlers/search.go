@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -69,12 +71,27 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 
-	var results []templates.SearchResult
+	var results []templates.MessageSummary
 	totalPages := 1
+	failed := false
+
+	// Nothing searchable (":::", "-", spaces) is the empty page, not a search.
+	if len(store.PlainSearchWords(query)) == 0 {
+		query = ""
+	}
 
 	if query != "" && h.search != nil {
 		hits, err := h.search.Search(userID, query, 200)
-		if err == nil {
+		if err != nil {
+			// The error text can hold the query, so only its class is logged.
+			class := "unknown"
+			var se *store.SearchError
+			if errors.As(err, &se) {
+				class = se.Class
+			}
+			slog.Warn("web: search failed", "user_id", userID, "error_class", class)
+			failed = true
+		} else {
 			located := h.locateHits(userID, hits)
 			total := len(located)
 			totalPages = (total + searchResultsPerPage - 1) / searchResultsPerPage
@@ -98,9 +115,36 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	moveTargets := h.moveTargets(userID)
+	// A bulk action reloads the list into #main-content, which takes the page
+	// without the layout around it.
+	if r.Header.Get("HX-Request") == "true" {
+		templ.Handler(templates.SearchPage(query, results, page, totalPages, moveTargets, failed)).ServeHTTP(w, r)
+		return
+	}
 	mailboxInfos := LoadMailboxInfos(h.mailboxes, userID, "")
 	sidebarTags := LoadSidebarTags(h.tags, userID, "")
-	templ.Handler(templates.SearchPageFull(query, results, page, totalPages, mailboxInfos, sidebarTags, email)).ServeHTTP(w, r)
+	templ.Handler(templates.SearchPageFull(query, results, page, totalPages, mailboxInfos, sidebarTags, moveTargets, email, failed)).ServeHTTP(w, r)
+}
+
+// moveTargets are the real folders of the user a result can be moved to, in
+// the order the store lists them. Virtual mailboxes (All Mail, Unread, Starred)
+// are views, not folders, and are left out.
+func (h *SearchHandler) moveTargets(userID string) []string {
+	if h.mailboxes == nil {
+		return nil
+	}
+	boxes, err := h.mailboxes.ListMailboxes(userID)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(boxes))
+	for _, mb := range boxes {
+		if !store.VirtualMailboxes[mb.Name] {
+			names = append(names, mb.Name)
+		}
+	}
+	return names
 }
 
 // locatedHit is a search hit together with the folder and uid it sits in.
@@ -108,6 +152,8 @@ type locatedHit struct {
 	guid    string
 	mailbox string
 	uid     uint32
+	// msg is the folder row: its flags and tags.
+	msg *bongov1.MailboxMessage
 }
 
 // locateHits keeps the hits that are in a folder of the user, in relevance
@@ -130,23 +176,24 @@ func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) []l
 	type where struct {
 		mailbox string
 		uid     uint32
+		msg     *bongov1.MailboxMessage
 	}
 	at := make(map[string]where, len(msgs))
 	for i, m := range msgs {
 		if _, ok := at[m.MailGuid]; !ok {
-			at[m.MailGuid] = where{names[i], m.Uid}
+			at[m.MailGuid] = where{names[i], m.Uid, m}
 		}
 	}
 	located := make([]locatedHit, 0, len(hits))
 	for _, hit := range hits {
 		if w, ok := at[hit.GUID]; ok {
-			located = append(located, locatedHit{hit.GUID, w.mailbox, w.uid})
+			located = append(located, locatedHit{hit.GUID, w.mailbox, w.uid, w.msg})
 		}
 	}
 	return located
 }
 
-func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templates.SearchResult {
+func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templates.MessageSummary {
 	key := fmt.Sprintf("/user/%s/mail/%s", userID, hit.guid)
 	data, err := h.pebble.Get([]byte(key))
 	if err != nil {
@@ -157,11 +204,21 @@ func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templa
 		return nil
 	}
 
-	return &templates.SearchResult{
-		UID:     hit.uid,
-		Mailbox: hit.mailbox,
-		From:    meta.From,
-		Subject: meta.Subject,
-		Date:    time.Unix(meta.ReceivedAt, 0).Format("Jan 2, 2006"),
+	summary := &templates.MessageSummary{
+		UID:      hit.uid,
+		Mailbox:  hit.mailbox,
+		MailGUID: hit.guid,
+		From:     meta.From,
+		Subject:  meta.Subject,
+		Date:     time.Unix(meta.ReceivedAt, 0),
 	}
+	if summary.Subject == "" {
+		summary.Subject = "(no subject)"
+	}
+	if hit.msg != nil {
+		summary.Seen = hit.msg.Flags&store.FlagSeen != 0
+		summary.Flagged = hit.msg.Flags&store.FlagFlagged != 0
+		addTagDots(h.tags, userID, hit.msg, summary)
+	}
+	return summary
 }
