@@ -35,7 +35,7 @@ var clusterStatusCmd = &cobra.Command{
 // A snapshot is otherwise only taken when the raft log passes
 // cluster.raft.snapshot_threshold. On a low-volume node that threshold can be
 // weeks of writes away, so every restart restores from a long-stale snapshot
-// and replays a log that never truncates. This forces one on demand.
+// and replays a long log. This forces one on demand.
 var clusterSnapshotCmd = &cobra.Command{
 	Use:   "snapshot",
 	Short: "Force the leader to take a Raft snapshot now",

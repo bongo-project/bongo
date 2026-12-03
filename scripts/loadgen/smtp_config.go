@@ -4,6 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +20,8 @@ type smtpConfig struct {
 	Timeout  time.Duration
 	Summary  string
 	Size     int
+	// RcptsPerMessage is how many distinct recipients each message has.
+	RcptsPerMessage int
 }
 
 func registerSMTPFlags(fs *flag.FlagSet, c *smtpConfig) {
@@ -28,6 +32,8 @@ func registerSMTPFlags(fs *flag.FlagSet, c *smtpConfig) {
 	fs.DurationVar(&c.Timeout, "smtp-timeout", 30*time.Second, "smtp: per-command timeout; also bounds dialling and the grace given to in-flight sends on shutdown")
 	fs.StringVar(&c.Summary, "smtp-summary", "loadgen-smtp-summary.json", "smtp: path of the JSON summary, written on every exit including SIGINT and SIGTERM")
 	fs.IntVar(&c.Size, "smtp-size", 1024, "smtp: message body size in bytes")
+	c.RcptsPerMessage = 1
+	fs.Var(rcptsPerMessageFlag{&c.RcptsPerMessage}, "rcpts-per-message", "smtp: distinct recipients on each message, taken from the --rcpt list starting at the message's position in it; must not exceed the number of distinct --rcpt addresses")
 }
 
 // validateSMTP checks what only smtp needs. Validate lets the target, sender
@@ -62,6 +68,14 @@ func validateSMTP(cfg Config) (*schedule, error) {
 	if len(cfg.Recipients) == 0 {
 		return nil, errors.New("smtp needs at least one --rcpt")
 	}
+	if c.RcptsPerMessage < 0 {
+		return nil, errors.New("--rcpts-per-message must be at least 1")
+	}
+	// A zero value, as a caller that builds the struct directly leaves it,
+	// means one recipient; the flag itself refuses 0.
+	if n := len(distinctAddresses(cfg.Recipients)); c.RcptsPerMessage > n {
+		return nil, fmt.Errorf("--rcpts-per-message %d is more than the %d distinct --rcpt address(es)", c.RcptsPerMessage, n)
+	}
 	if c.Duration <= 0 {
 		return nil, errors.New("--smtp-duration must be above 0")
 	}
@@ -78,4 +92,57 @@ func validateSMTP(cfg Config) (*schedule, error) {
 		return nil, errors.New("--smtp-summary must not be empty")
 	}
 	return sched, nil
+}
+
+// distinctAddresses is addrs without repeats, compared without regard to
+// case, in first-seen order.
+func distinctAddresses(addrs []string) []string {
+	seen := make(map[string]bool, len(addrs))
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		k := strings.ToLower(a)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// pickRecipients returns k distinct recipients for message seq: the distinct
+// addresses of the list, k of them in a row starting at seq, wrapping round.
+// Consecutive messages therefore spread over the whole list. It returns nil
+// when the list holds fewer than k distinct addresses, which validation
+// refuses first.
+func pickRecipients(rcpts []string, seq int64, k int) []string {
+	d := distinctAddresses(rcpts)
+	if k < 1 || len(d) < k {
+		return nil
+	}
+	out := make([]string, k)
+	start := int(seq % int64(len(d)))
+	for i := range out {
+		out[i] = d[(start+i)%len(d)]
+	}
+	return out
+}
+
+// rcptsPerMessageFlag is an int flag that refuses anything below 1 when it is
+// parsed, so --rcpts-per-message 0 is an error and not a silent one.
+type rcptsPerMessageFlag struct{ v *int }
+
+func (f rcptsPerMessageFlag) String() string {
+	if f.v == nil {
+		return "1"
+	}
+	return strconv.Itoa(*f.v)
+}
+
+func (f rcptsPerMessageFlag) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		return errors.New("must be a whole number of at least 1")
+	}
+	*f.v = n
+	return nil
 }

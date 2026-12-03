@@ -63,6 +63,8 @@ type storageOptions struct {
 	BlevePerMsg   int
 	Workers       int
 	Keep          bool
+	// CompressBlobs loads blobs compressed, as storage.compress_blobs does.
+	CompressBlobs bool
 }
 
 // defaultStorageWorkers is the worker count the recorded runs used. More
@@ -104,6 +106,7 @@ func addStorageFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.IntVar(&o.BleveUsers, "storage-bleve-users", 2, "accounts of the large shape whose documents feed the Bleve comparison (0 skips it)")
 	fs.IntVar(&o.BlevePerMsg, "storage-bleve-per-message-docs", 300, "documents indexed one at a time in the Bleve comparison, as the server does")
 	fs.IntVar(&o.Workers, "storage-workers", defaultStorageWorkers, "accounts loaded at once, at most 128; a load that fails with SQLITE_BUSY is repeated with half as many")
+	fs.BoolVar(&o.CompressBlobs, "storage-compress-blobs", false, "load blobs zstd-compressed, as a server with storage.compress_blobs on stores them; the report then shows the saving the store really has next to the estimate")
 	fs.BoolVar(&o.Keep, "storage-keep", false, "keep the scratch directory (it holds the generated passwords' state files)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), storageHelp)
@@ -509,7 +512,7 @@ func (r *storageRun) runShapeOnce(ctx context.Context, sh shapeSpec, spec PlanSp
 		if sh.MessagesPerUser == 0 {
 			workers = min(workers, emptyShapeWorkers)
 		}
-		res, err := bulkLoad(ctx, spec, bulkOptions{DataDir: dataDir, Hostname: "localhost", Workers: workers, hooks: hooks}, statePath, r.progress)
+		res, err := bulkLoad(ctx, spec, bulkOptions{DataDir: dataDir, Hostname: "localhost", Workers: workers, hooks: hooks, CompressBlobs: r.cfg.Storage.CompressBlobs}, statePath, r.progress)
 		if err != nil {
 			return nil, err
 		}

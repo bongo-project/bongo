@@ -89,6 +89,30 @@ func (r *RaftStore) LastIndex() (uint64, error) {
 	return parseLogIndex(key)
 }
 
+// EntryCount returns how many entries the log holds: last index minus first
+// index plus one, 0 when it is empty. Both ends are one seek, so it is cheap.
+func (r *RaftStore) EntryCount() (uint64, error) {
+	first, err := r.FirstIndex()
+	if err != nil {
+		return 0, err
+	}
+	last, err := r.LastIndex()
+	if err != nil {
+		return 0, err
+	}
+	if last == 0 || last < first {
+		return 0, nil
+	}
+	return last - first + 1, nil
+}
+
+// EstimateDiskUsage estimates the sstable bytes that hold the log. The log
+// shares the data Pebble, so this is the part of the database it occupies.
+// Memtables and the WAL are not included.
+func (r *RaftStore) EstimateDiskUsage() int64 {
+	return r.store.EstimateRangeDiskUsage([]byte(raftLogPrefix), []byte(raftLogPrefix[:len(raftLogPrefix)-1]+"0"))
+}
+
 // GetLog gets a log entry at a given index.
 func (r *RaftStore) GetLog(index uint64, log *raft.Log) error {
 	val, err := r.store.Get(logKey(index))

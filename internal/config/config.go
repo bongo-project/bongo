@@ -213,10 +213,13 @@ type RaftConfig struct {
 	// shipped the whole snapshot.
 	//
 	// Unset (0) leaves hashicorp/raft's own default of 10240, which is larger
-	// than our default snapshot_threshold of 8192: a snapshot fires and then
-	// retains more entries than the threshold that triggered it, so the log
-	// never truncates and grows without bound. Set this below
-	// snapshot_threshold to make snapshots actually reclaim the log.
+	// than our default snapshot_threshold of 8192. The log is still bounded:
+	// each snapshot removes the entries up to the last index less
+	// TrailingLogs, so the log holds between TrailingLogs and TrailingLogs plus
+	// snapshot_threshold entries (10240 to 18432 at the defaults), and the
+	// space is reclaimed by Pebble's own compactions. Lowering it shrinks that
+	// bound but leaves a lagging follower with less log to catch up from before
+	// it is sent a whole snapshot (docs/storage.md, "Storage stays bounded").
 	TrailingLogs int `hcl:"trailing_logs,optional" mapstructure:"trailing_logs"`
 }
 
@@ -238,20 +241,23 @@ func (c *RaftConfig) RaftSnapshotInterval() time.Duration {
 	return d
 }
 
-// Validate rejects a trailing_logs/snapshot_threshold pairing that can never
-// truncate the raft log.
+// Validate rejects a trailing_logs at or above snapshot_threshold when both are
+// set.
 //
-// Retaining at least as many entries as the threshold that triggers a snapshot
-// means every snapshot reclaims nothing: the log grows forever, restart replay
-// gets slower, and the symptom (a snapshot weeks out of date) only shows up
-// long after the config was written. Catch it at load time instead.
+// The log is bounded either way (it holds between trailing_logs and
+// trailing_logs plus snapshot_threshold entries), but with trailing_logs at or
+// above the threshold a snapshot never removes the entries that triggered it,
+// so the log is never shorter than a threshold's worth and restart replay
+// stays long. A file that sets both is almost certainly a mistake, so it is
+// refused at load time; leaving trailing_logs unset is the way to take raft's
+// own default.
 func (c *RaftConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
 	if c.TrailingLogs > 0 && c.SnapshotThreshold > 0 && c.TrailingLogs >= c.SnapshotThreshold {
 		return fmt.Errorf(
-			"cluster.raft: trailing_logs (%d) must be less than snapshot_threshold (%d), otherwise a snapshot never truncates the log",
+			"cluster.raft: trailing_logs (%d) must be less than snapshot_threshold (%d), otherwise a snapshot never removes the entries that triggered it",
 			c.TrailingLogs, c.SnapshotThreshold)
 	}
 	return nil
@@ -269,6 +275,13 @@ type StorageConfig struct {
 	// which an attachment is split into its own deduplicated blob.
 	// Empty defaults to 32 KB; "0" disables splitting.
 	AttachmentDedupMinSize string `hcl:"attachment_dedup_min_size,optional" mapstructure:"attachment_dedup_min_size"`
+	// CompressBlobs stores new message blobs of at least 4 KiB as zstd when that
+	// saves at least an eighth. Reads handle both formats whatever the setting.
+	// A node that has written compressed blobs cannot be downgraded to a version
+	// without the reader (docs/design/keyspace.md). Default false: the saving
+	// is real but large-message fetch latency is worse by more than the 10%
+	// budget (docs/storage.md, "Message bodies are stored compactly").
+	CompressBlobs bool `hcl:"compress_blobs,optional" mapstructure:"compress_blobs"`
 	// BlobGC controls the unreferenced-blob garbage collector:
 	//   "off"    (default) — never runs; blobs are retained forever
 	//   "dryrun"           — logs what it WOULD delete, deletes nothing

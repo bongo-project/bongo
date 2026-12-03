@@ -94,6 +94,11 @@ type bulkOptions struct {
 	CheckA   string
 	CheckB   string
 	MaxDiffs int
+	// CompressBlobs stores the loaded blobs as the server does with
+	// storage.compress_blobs on. The bulk loader opens its own blob store and
+	// never reads the server configuration, so without this the loaded store
+	// is always raw.
+	CompressBlobs bool
 
 	// perMessageIndex keeps the server's per-message Bleve writes. Tests use
 	// it to prove the batched index equals it; there is no flag.
@@ -112,6 +117,7 @@ func addBulkFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.StringVar(&o.Summary, "bulk-summary-file", "", "write a JSON summary (counts and rates, no secrets) to this file")
 	fs.StringVar(&o.CheckA, "bulk-check-a", "", "check mode: data directory of the store filled through SMTP; with --bulk-check-b compares the two and loads nothing")
 	fs.StringVar(&o.CheckB, "bulk-check-b", "", "check mode: data directory of the store filled with bulk")
+	fs.BoolVar(&o.CompressBlobs, "bulk-compress-blobs", false, "store blobs zstd-compressed, as a server with storage.compress_blobs on does (the loader never reads the server configuration)")
 	fs.IntVar(&o.MaxDiffs, "bulk-max-diffs", 200, "check mode: differences to print (all are counted)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), bulkHelp)

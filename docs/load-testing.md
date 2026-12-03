@@ -426,9 +426,19 @@ While any stage runs, watch `/metrics` (through the tunnel) for:
 | `bongo_protocol_connections` | Open connections by protocol. |
 | `bongo_user_dbs_open`, `bongo_user_db_evictions_total` | User database cache pressure. |
 | `bongo_blob_bytes`, `bongo_blobs` | Disk growth. |
+| `bongo_disk_bytes{component=...}` | Disk used by each component, in allocated bytes: `pebble`, `raft_log`, `raft_snapshots`, `blobs`, `sqlite`, `search` and `spool`. The components do not overlap (the Raft log lives inside the data Pebble and is taken out of `pebble`). `raft_log` is an estimate of sstable bytes only. `blobs` is the blob store's own counters, as stored on disk, and is absent until they are seeded. |
+| `bongo_disk_usage_sampled_timestamp_seconds` | Unix time of the sample behind `bongo_disk_bytes`; 0 before the first. |
+| `bongo_raft_log_entries` | Entries in this node's Raft log, from the same sample. |
 | `bongo_smtp_messages_total` | Messages accepted. |
 | `bongo_blob_gc_pass_seconds`, `bongo_raft_snapshot_seconds` | Background job times. |
 | `process_resident_memory_bytes`, `go_goroutines` | Server memory and goroutines. |
+
+`bongo_disk_bytes`, `bongo_disk_usage_sampled_timestamp_seconds` and
+`bongo_raft_log_entries` are set by a background sampler on every node, about 30
+seconds after start and then every 10 minutes (a constant, not a config key).
+A scrape reads the last sample and never walks a directory, so scraping often
+does not cost disk reads; the same snapshot feeds the per-component table on
+`/admin`.
 
 Some of these move only on a timer. `bongo_blobs`, `bongo_blob_bytes`,
 `bongo_blob_gc_referenced_blobs` and `bongo_blob_gc_pass_seconds` are written
@@ -486,6 +496,13 @@ account that no other process uses (the last one). It sends one message each
 `--ramp start:step:interval:max` raises the rate by `step` every `interval`
 until `max`. `--rate` holds a fixed rate instead; the two are exclusive. Add
 `--source-addr` if one address runs out of ports or the generator saturates.
+
+`--rcpts-per-message K` (default 1) puts K distinct recipients on every
+message: K addresses in a row from the `--rcpt` list, starting at the message's
+position in it and wrapping round. The run is refused when K is above the
+number of distinct `--rcpt` addresses. Each recipient is one delivery in the
+server, so K measures the cost of a message to a group, and it multiplies the
+mailbox writes of a given message rate by K.
 
 Stop condition: stop when the server stops keeping up. That is when accepted
 messages fall below the offered rate, SMTP latency climbs steeply,
@@ -691,6 +708,50 @@ explains what it measures and how to read it:
   --bench-label v0.19.0 --bench-out bench-report.json
 ```
 
+Besides the load, `bench` runs a quiet delivery cost pass on each run: after
+the rebuild start it sends `--bench-cost-messages` messages (default 20, one at
+a time, 2 a second) with one recipient and again with
+`--bench-cost-recipients` distinct recipients each (default 4, at most
+`--users` minus 2), and reports the Raft log entries, FSM applies and WAL
+fsyncs per delivered message, with the per-user SQLite `IndexMail` commits
+and search index `Index` calls (not the whole index cost: docs/performance.md
+says what is left out). `--bench-cost-messages 0` skips it. docs/performance.md
+explains the figures:
+
+```sh
+./loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+  --bench-bongo-bin ./bongo --bench-dir /var/tmp/bongo-bench \
+  --bench-label v0.19.0 --bench-cost-messages 20 --bench-cost-recipients 4
+```
+
+Three flags exist for measuring how blobs are stored (docs/storage.md, "Message
+bodies are stored compactly"). `--bench-compress-blobs on|off` writes
+`storage.compress_blobs` into the generated configuration, so the seeded mail and
+the load are stored that way; left out, the key is not written and a release
+before it can still be measured. `--bench-fetch-protocols` also times POP3 `RETR`
+and the web message download of the small and the large message (it turns the
+POP3 listeners on); the figures are `fetch.pop3_small`, `fetch.pop3_large`,
+`fetch.web_small` and `fetch.web_large`, which `report-compare` gates like the
+IMAP ones. The bulk loader and `loadgen storage` open their own blob store and
+never read a server configuration, so `--bulk-compress-blobs` and
+`--storage-compress-blobs` turn compression on for them; without it a loaded
+store is always raw.
+
+### Does disk use stay bounded
+
+`loadgen soak` loads the benchmark's quick plan and then, over IMAP, moves,
+expunges and empties and refills folders for several rounds, recording disk use
+per component after each round. It needs a server built with the `soakhooks`
+tag, which shortens the blob garbage collector's interval and minimum age and
+the disk sampler's interval for the test; `make soak` builds that binary.
+docs/storage.md ("Storage stays bounded") has the figures:
+
+```sh
+./loadgen soak --target-allow 127.0.0.1 --test-domain bongo.test \
+  --soak-bongo-bin ./bongo-soak --soak-dir /var/tmp/bongo-soak \
+  --soak-label v0.19.0 --soak-out soak-report.json
+```
+
 Exit codes, from the top of `scripts/loadgen/main.go`:
 
 ```
@@ -713,7 +774,8 @@ Exit codes, shared by every subcommand unless noted:
   5  report-compare: a measured result or an error rate is outside the
      threshold, or a measured result is missing (with --report-compare-gate
      regression: one is worse, missing or a higher error rate); bench: the
-     runs do not agree on every gated figure
+     runs do not agree on every gated figure; soak: a component's disk use
+     did not stay bounded
   6  clients: no operation succeeded because of the configuration or
      reachability (authentication, TLS verification, connection refused, a
      refused redirect); the server was not measured

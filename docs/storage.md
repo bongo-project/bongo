@@ -49,8 +49,7 @@ Nothing is dropped, so the classes always sum to the total. For every file the
 walk records the apparent size and the allocated size (blocks times 512, what
 `du` counts), and files and directories (inodes are files plus directories).
 It does not follow symlinks, and a file with several hard links counts once,
-by device and inode (Raft snapshots are Pebble checkpoints, which link the
-tables).
+by device and inode.
 
 **Three walks of each shape.** `open` is taken after the index worker has
 drained and before the stores close, so the SQLite `-wal` and `-shm` files
@@ -315,29 +314,28 @@ commands it applied (the medium run, through the server's `RaftStore`):
 | On disk as left | 1.5 KiB | 793 B | 608 B |
 | On disk compacted | 0.41 KiB | 349 B | 293 B |
 
-The log is bounded in steady state. The server takes a snapshot every
-`cluster.raft.snapshot_threshold` entries (default 8,192, and at the latest
-every `snapshot_interval`, default 120 s), and `cluster.raft.trailing_logs`
-entries are kept after it. The default for `trailing_logs` is unset, which
-leaves hashicorp/raft's own 10,240 (`raft.DefaultConfig`). `compactLogs` in raft
-v1.8.0 removes entries up to the lesser of the snapshot index and the last index
-less `TrailingLogs`, so once the log is longer than `TrailingLogs` it is cut
-back to that length at each snapshot, and it holds between 10,240 and 18,432
-entries with the defaults. At 604 B an entry as left (the large shape: 5.80 MiB
-over 10,070 entries) that is at most about 10.6 MiB. This is a reading of the
-code, not a measurement. The comment on `TrailingLogs` in `internal/config`
-(and the startup warning in `applyRaftTuning`, `internal/cluster/raft.go`) say
-the log never truncates when `trailing_logs` is not below
-`snapshot_threshold`. The code says otherwise: `applyRaftTuning` sets raft's
-`TrailingLogs` only when the key is set, so the default stays at 10,240, and
-raft's `compactLogsWithTrailing` (v1.8.0, `snapshot.go`) deletes the entries up
-to the lesser of the snapshot index and the last index less `TrailingLogs` at
-each snapshot. This page describes what the code does; the comment and the
-warning are not changed here. **To be confirmed by the soak in the story on
-bounded storage (US-S4)**, which measures the log's size over time.
+The log is bounded in steady state, and the bound was measured by the soak in
+"Storage stays bounded (US-S4)" below. The server takes a snapshot every
+`cluster.raft.snapshot_threshold` entries (default 8,192, checked every
+`snapshot_interval`, default 120 s), and `cluster.raft.trailing_logs` entries
+are kept after it. The default for `trailing_logs` is unset, which leaves
+hashicorp/raft's own 10,240 (`raft.DefaultConfig`). `compactLogs` in raft v1.8.0
+removes entries up to the lesser of the snapshot index and the last index less
+`TrailingLogs`, so the log holds between `trailing_logs` and `trailing_logs +
+snapshot_threshold` entries: 10,240 to 18,432 at the defaults. The soak saw 10,240
+to 17,671 entries at the defaults and 568 to 1,461 with `snapshot_threshold` 1,024
+and `trailing_logs` 512 (bound 512 to 1,536). The comment on `TrailingLogs` and
+the startup warning in `applyRaftTuning` said the log never truncates when
+`trailing_logs` is not below `snapshot_threshold`; they are corrected.
 
-Raft snapshots are Pebble checkpoints that hard-link the tables; the loader
-writes none, so they are not measured here.
+A Raft snapshot is a full copy of Pebble, not a link to it: `FSM.Snapshot`
+takes a Pebble checkpoint into a temporary directory under `os.TempDir`, and
+`fsmSnapshot.Persist` writes that checkpoint as one tar file,
+`raft-snapshots/<id>/state.bin`, write-ahead log included, then removes the
+temporary directory. The loader writes none, so the figures above do not
+include them. The soak measured them:
+at most one finished snapshot on disk at each sample, at most 14.7 MiB in the
+medium run.
 
 The spool holds mail only while it is in flight (accepted and not yet
 delivered). It is empty after every load, and reads zero.
@@ -1189,6 +1187,512 @@ running out first, or if a real corpus has far more messages under 4 KiB than th
 37% of this synthetic mix. Leave it to 2.0 with object storage (open question 8),
 where the blob store changes anyway.
 
+## Storage stays bounded (US-S4)
+
+The question here is whether disk goes back down when mail is deleted, moved and
+expunged, and what a node should be sized for beyond the mail it holds. The
+answer is in three parts: a soak that drives deletes through the whole
+chain, a decision on how SQLite returns pages, and a per-component disk figure
+the server publishes. Every figure below is from a run on the machine in
+"Machine and version" (Apple M3 Max, macOS, **APFS**), on a build of
+`v0.18.0-33-g47077a1b` with this change, and from the command shown. **Linux
+ext4 figures are still to come**: block rounding, `fsync` cost and the time
+Pebble and Bleve take to settle may all differ there.
+
+### What the server reports
+
+Every node samples the disk each component uses about 30 seconds after start and
+then every 10 minutes (constants, not config keys), on its own worker, and
+keeps the last answer. `/admin` (global admins only: a domain admin is
+redirected before any figure is loaded) shows it as a table with "measured N
+minutes ago", and `/metrics` carries it as `bongo_disk_bytes{component=...}`,
+`bongo_disk_usage_sampled_timestamp_seconds` and `bongo_raft_log_entries`
+(docs/load-testing.md). A page view or a scrape reads the cached answer and
+never walks a directory; a test counts the walks across repeated requests. The
+sample is the only thing that walks `metadata/`, `search/`, `spool/` and the
+snapshot directory, and it stops when the server shuts down.
+
+All figures are allocated bytes (blocks times 512) and the components do not
+overlap:
+
+| Component | How it is measured | Notes |
+|---|---|---|
+| `pebble` | Pebble's own disk counter (tables, write-ahead log, manifests, obsolete files not yet deleted), minus `raft_log` | includes the write-ahead log, live and closed-but-not-yet-reused, so it climbs while memtables fill and need not fall at a flush |
+| `raft_log` | Pebble's estimate for the `_raft/log/` key range | sstable bytes only: not the memtable or the log, so an under-estimate that moves in steps |
+| `raft_snapshots` | a walk of `raft-snapshots/` | each snapshot is a Pebble checkpoint tarred into one file, `raft-snapshots/<id>/state.bin`: a full copy of Pebble, write-ahead log included, sharing nothing with `pebble/` on disk, so it is about the size of `pebble` and moves with it. Zero in the dev role (snapshots are in memory) |
+| `blobs` | the blob store's own incremental counters | absent until they are seeded, never a walk of the tree. File sizes as stored (after compression, if it is on), not blocks, so a little under the allocated figure |
+| `sqlite` | a walk of `metadata/`, `-wal` and `-shm` files included | the write-ahead log of every open database is in here |
+| `search` | a walk of `search/` | |
+| `spool` | a walk of the spool | |
+
+The cross-check in each soak table below walks the data directory from outside
+(`walkDataDir`, the storage tool's walker, which counts a hard link once across
+the whole directory) and agrees with the server's figure exactly for `sqlite` and
+`search`, within 1% for `pebble` plus `raft_log` (10.40 against 10.54 MiB in
+round 1 of the medium run), and reads 9% to 11% higher for `blobs` (18.45
+against 16.85 MiB in round 1 of the quick run, 134.1 against 120.8 in the
+medium run), because the server's counters are file sizes and the walk counts
+blocks.
+
+### Pebble's figure includes the write-ahead log
+
+`TestPebbleDiskSpaceUsage` (`internal/store`) writes 40 small keys with nothing
+flushed and shows the figure rising by at least their size while the table
+bytes stay zero; after a flush it shows a table written and the live log
+smaller. It does not show the total falling, and it need not: Pebble's figure
+also counts a closed log (`WAL.ObsoletePhysicalSize`) until Pebble reuses it
+for a new log or deletes it, so a flush moves log bytes into the tables without
+freeing the old log at once. A node that writes a lot of small records
+therefore shows `pebble` climbing while memtables fill, and levelling only once
+closed logs are reused or deleted. That is the reading of both soaks below, and
+why the round-1 test is not enough for it on its own (see the verdicts); the
+soak does not yet report the log and the tables separately, so it is inferred,
+not measured.
+
+### The soak
+
+`loadgen soak` seeds the quick plan (20 accounts of 25 messages, the same plan
+as `make bench`), stops the server, and starts a copy of that data with
+`storage.blob_gc = "on"`. It then runs rounds, each over IMAP, in every account
+in round 1 and in half of them (rotating) after that:
+
+1. move every second message of INBOX to a folder;
+2. mark every fourth message of INBOX deleted and expunge it;
+3. empty that folder completely;
+4. append fresh messages to INBOX until it holds its original count, and to the
+   folder until it holds half that.
+
+It waits for the server to deliver and index, waits four garbage collection
+intervals (three ticks are the chain: expunge, then the orphan metadata, then
+the blob, each pass needing the one before), and then waits for a disk sample
+the server took after that. Every message is new text, so it is a new blob. A
+component is **bounded** when its final size is at most 1.10 times its size
+after round 1 and at most 1.05 times its size one round earlier. The report also
+says whether a component is **levelled**: its last three rounds within 10% of
+each other. Only ratios are used.
+
+The soak needs a server built with the `soakhooks` tag, which makes the blob
+garbage collector's interval and minimum age (a constant 15 minutes and 1 hour
+in a release) and the disk sample's interval come from the environment:
+`BONGO_SOAK_GC_INTERVAL`, `BONGO_SOAK_GC_MIN_AGE`, `BONGO_SOAK_DISK_INTERVAL`.
+`make soak` builds that binary into a scratch directory and never as part of
+`make build` or `make dist`. Tests pin 15 minutes, 1 hour, 30 seconds and 10
+minutes in the default build and fail if the tag appears in the Makefile
+outside the `soak` target, a Dockerfile, a workflow or a release script. The
+whole chain at production timings, with a short grace, is also run in-process
+(`TestExpungeToBlobDeletionChain`): a message with no mailbox entry loses its
+metadata on the second sighting, its blob is a candidate on the next pass and
+deleted on the one after, and `Stats` bytes fall.
+
+Commands, from the repository root:
+
+```sh
+make soak SCALE=quick ROUNDS=8 OUT=soak-quick.json
+make soak SCALE=medium ROUNDS=6 SOAKFLAGS="--soak-raft-threshold 0 --soak-raft-trailing 0" OUT=soak-medium.json
+make soak SCALE=quick ROUNDS=6 SOAKFLAGS="--soak-max-open-indexes 2" OUT=soak-few-indexes.json
+```
+
+The first two use the garbage collector at 30 seconds and a minimum age of 1
+minute, Raft `snapshot_threshold` 1,024 and `trailing_logs` 512 with a 10
+second check (the first), and the server defaults (the second, 40 accounts of
+100 messages). A round is about 2.5 minutes at the quick scale. The reports
+(JSON and Markdown) are not committed.
+
+**Quick, 8 rounds** (MiB; the numbers in the "start" row are the seeded data,
+before any round):
+
+| round | pebble | blobs | sqlite | search | raft_log | raft_snapshots | raft log entries |
+|---|---|---|---|---|---|---|---|
+| start | 0.11 | 65.32 | 1.07 | 104.79 | 0.17 | 0.00 | 654 |
+| 1 | 1.01 | 16.85 | 7.09 | 108.07 | 0.17 | 0.61 | 1,410 |
+| 2 | 1.54 | 13.28 | 6.82 | 73.52 | 0.17 | 1.91 | 1,217 |
+| 3 | 2.08 | 12.09 | 6.72 | 57.53 | 0.17 | 3.27 | 1,049 |
+| 4 | 2.74 | 10.77 | 6.48 | 35.96 | 0.27 | 2.83 | 845 |
+| 5 | 3.27 | 10.19 | 6.48 | 27.15 | 0.27 | 2.36 | 705 |
+| 6 | 3.80 | 10.17 | 6.47 | 25.11 | 0.27 | 3.55 | 568 |
+| 7 | 4.33 | 10.18 | 6.46 | 24.46 | 0.27 | 3.55 | 1,461 |
+| 8 | 4.87 | 10.17 | 6.45 | 23.33 | 0.27 | 4.77 | 1,278 |
+
+**Medium, 6 rounds, server defaults for Raft** (MiB):
+
+| round | pebble | blobs | sqlite | search | raft_log | raft_snapshots | raft log entries |
+|---|---|---|---|---|---|---|---|
+| start | 0.85 | 549.13 | 4.64 | 846.61 | 1.26 | 0.00 | 4,294 |
+| 1 | 8.23 | 120.77 | 18.18 | 882.54 | 2.17 | 4.54 | 15,392 |
+| 2 | 10.99 | 89.54 | 18.16 | 601.26 | 2.74 | 10.40 | 13,175 |
+| 3 | 11.61 | 73.80 | 18.20 | 451.96 | 1.07 | 14.06 | 11,991 |
+| 4 | 11.91 | 55.04 | 18.12 | 266.89 | 1.63 | 14.65 | 10,240 |
+| 5 | 11.55 | 48.29 | 18.07 | 154.18 | 1.30 | 14.65 | 17,671 |
+| 6 | 11.87 | 46.60 | 18.05 | 135.34 | 1.84 | 13.08 | 12,066 |
+
+The spool was empty (under a block) at every sample in every run.
+
+**What it shows.**
+
+- **Blobs go down through the garbage collector.** 65.3 to 10.2 MiB (quick)
+  and 549 to 46.6 MiB (medium). The seeded mail is larger than the mail the
+  soak writes back, so the fall is the deleted seed plus the refilled folders;
+  what the soak establishes is that the figure stops falling once the old
+  blobs are gone (quick: 10.19, 10.17, 10.18, 10.17 over the last four rounds)
+  and that deleting and re-adding the same amount of mail does not grow it.
+  Verdict: bounded in both runs.
+- **SQLite stays flat.** 6.45 to 7.09 MiB (quick) and 18.05 to 18.20 (medium),
+  most of it the write-ahead logs of the open databases (bounded at 200 pages
+  each by `wal_autocheckpoint`). The auto_vacuum decision below is about the
+  file shrinking when rows go; the soak's workload replaces what it deletes, so
+  it shows no growth rather than a fall. Verdict: bounded in both runs.
+- **Bleve shrinks, slowly.** 108 to 23.3 MiB (quick) and 883 to 135 MiB
+  (medium), still falling at the end of the medium run (0.88 of the round
+  before). A per-user index merges its segments while it is open, so the fall is
+  the account being worked on again each round, a few rounds after the delete.
+  Verdict: bounded (final / round 1 is 0.22 and 0.15), but the medium run had
+  not finished settling; it does not show where the index stops.
+- **Pebble and the snapshots climb and then level, and fail the round-1 test.**
+  Quick: pebble 1.01 to 4.87 MiB over eight rounds, still climbing about 0.5 MiB
+  a round at the end; medium: 8.23, 10.99, 11.61, 11.91, 11.55, 11.87, levelled
+  within 3% over the last four rounds. `raft_snapshots` tracks `pebble` (14.65 against 11.91 at the
+  largest), as it should: each snapshot is a tarred copy of a Pebble
+  checkpoint, write-ahead log included; one finished snapshot was on disk at every sample, and raft
+  keeps two. Neither is read as a leak: the reading is the write-ahead log
+  filling to a flush (see above), inferred and not measured. The quick run's eight rounds did not reach that point, so
+  its Pebble figure was still rising when it stopped, and the verdict for
+  `pebble` and `raft_snapshots` is **not bounded by the stated test** in both
+  runs: round 1 was taken while the log was filling, so the final is 1.44 to
+  4.8 times it. The medium series is the evidence that it levels; a longer run
+  at the quick scale would be needed to show the same there, and none was run.
+- **Raft log bytes** are an sstable estimate that steps with each compaction
+  (1.07 to 2.74 MiB at the defaults) and fails the "still growing" test in the
+  medium run's last round (1.84 against 1.30). The bound that matters is the
+  entry count, below.
+
+### Raft log and snapshots on one node
+
+The log shares the data Pebble under `_raft/log/`; `compactLogs` in raft
+v1.8.0 removes entries up to the lesser of the snapshot index and the last
+index less `TrailingLogs` at each snapshot, and a snapshot fires when
+`snapshot_threshold` entries have been added, checked every `snapshot_interval`.
+So the log should hold between `trailing_logs` and `trailing_logs +
+snapshot_threshold` entries. Measured, with the entry count read from
+`bongo_raft_log_entries` after every round:
+
+| Run | Bound | Entries seen | Snapshots on disk |
+|---|---|---|---|
+| `snapshot_threshold` 1,024, `trailing_logs` 512 (quick, 8 rounds) | 512 to 1,536 | 568 to 1,461 | 1 |
+| server defaults, 8,192 and 10,240 (medium, 6 rounds) | 10,240 to 18,432 | 10,240 to 17,671 | 1 |
+
+Both stay inside the bound (each run's minimum is its `trailing_logs`: 10,240
+is exactly raft's own default), and the log bytes (the sstable estimate) stayed
+between 0.17 and 0.27 MiB for the small retention and between 1.07 and 2.74 MiB
+at the defaults. The estimate fell back between rounds (2.74 to 1.07 MiB
+between rounds 2 and 3 of the medium run) without any manual compaction: the
+deleted range is dropped by Pebble's own compactions, so no manual `Compact` was
+added. The snapshot directory held at most one finished snapshot at each sample
+and was at most 14.7 MiB (medium).
+
+So the log is bounded at the defaults, as `compactLogs` says. The comment on
+`TrailingLogs` in `internal/config` and the startup warning in `applyRaftTuning`
+had said that the log "never truncates" when `trailing_logs` is not below
+`snapshot_threshold`. That was wrong, and both now say what the code does: the
+log is never shorter than `trailing_logs` entries, and holds up to
+`trailing_logs + snapshot_threshold`. The refusal of a file that sets
+`trailing_logs` at or above `snapshot_threshold` stays (it is almost certainly
+a mistake), with its message corrected. No behaviour changed.
+
+### SQLite: auto_vacuum=FULL for new files
+
+A SQLite file never shrinks when rows are deleted unless it is told to. The
+choices were `auto_vacuum=FULL`, which moves freed pages to the end and cuts
+the file at each commit that frees any; `INCREMENTAL`, which needs a sweep that
+calls `PRAGMA incremental_vacuum` on each database (the per-user databases are
+opened a few at a time, and a pass over 20,000 of them is already a problem
+elsewhere in this tree); and a periodic `VACUUM`, which rewrites the whole file
+and needs up to twice its size free. **FULL is set when a per-user or system
+database is created** (`PRAGMA auto_vacuum=FULL` in `initSQLiteFile`, before the
+first table and before the WAL header is written; tests read the pragma back,
+check a delete shrinks `page_count` and check a file made without it still
+reports 0). Cost: one pointer-map page per about 200 pages (about 0.5% at the
+1 KiB page size), and page-moving work on the commits that free pages. FULL does
+not defragment.
+
+**Existing files keep `auto_vacuum=NONE`** and nothing converts them: there are
+no users yet whose files would need it. To convert one, with the server stopped:
+
+```sh
+sqlite3 /path/to/metadata/users/ab/USER.db 'PRAGMA auto_vacuum=FULL; VACUUM;'
+```
+
+`VACUUM` rewrites the whole file, needs up to twice its size free, and holds an
+exclusive lock while it runs. The other route is to delete `metadata/users` and
+`search` and start the server: both are derived from Pebble and the blobs and
+are rebuilt at startup, at the cost of a full rebuild of every account.
+
+Measured on this machine, three runs of each (`go test -run xxx -bench
+SQLiteAutoVacuum -benchtime 300x -count 3 ./internal/store/`, a batch of 200
+rows of 300 bytes per operation, the "none" file built as an older install's
+was):
+
+| Operation | auto_vacuum=FULL | NONE | Ratio |
+|---|---|---|---|
+| Insert 200 rows in one commit | 1.073 ms (1.047, 1.094, 1.078) | 1.037 ms (1.047, 1.031, 1.034) | 1.03 |
+| Delete 200 rows in one commit | 0.165 ms (0.167, 0.165, 0.165) | 0.368 ms (0.372, 0.368, 0.366) | 0.45 |
+
+Insert is 3% slower and delete is faster (a file that does not truncate takes
+the freed pages onto its free list, which writes more), well inside the 10%
+read-cost budget, and the file is cut back by the commit that frees the pages,
+which is what the soak needs. The whole-server `make bench` was also run once
+per build (`make bench BONGO=... RUNS=2`, two builds that differ only in this
+pragma). Delivery rate (8.89 against 8.74 messages a second), disk per message
+(386,203 against 385,873 bytes) and the SQLite size agreed within 2%. Its
+report-compare flagged 13 figures worse than 10% and 4 better, all of them
+latency percentiles of a few milliseconds, idle memory (34% *better*) and
+start-up time (23% better), and the runs of one binary did not agree with each
+other on most of them ("runs do not agree on" for both builds). The machine was
+shared with other measuring jobs. The flagged operations are reads and logins,
+which a pragma that only changes how commits free pages cannot slow, so this is
+recorded as noise on this machine rather than a cost, but **the figures were
+not clean, and the comparison should be repeated on a quiet Linux machine** (the
+decision rule was to switch to INCREMENTAL if any figure was more than 10%
+worse). The operator kept `FULL` on 2026-12-03, with that repeat to be done
+before the release. If it is repeated and a real cost shows, `INCREMENTAL` is
+the fall-back.
+
+### Bleve: a deleted document stays until the index is reopened and merges
+
+Bleve's scorch index merges segments in a background goroutine that lives as
+long as the index is open (a reading of the library, not something measured
+here). The server keeps a bounded number of per-user indexes open
+(`storage.max_open_search_indexes`), so an account whose index was evicted
+keeps its deleted documents on disk until its index is opened again, by a new
+message, a search or a start. The run with two indexes open
+(`make soak SCALE=quick ROUNDS=6 SOAKFLAGS="--soak-max-open-indexes 2"`) followed
+the default run round by round to within 1% (107.4, 73.5, 57.5, 35.7, 27.0 and
+24.95 MiB of `search` after rounds 1 to 6, against 108.1, 73.5, 57.5, 36.0, 27.2
+and 25.1). That is not evidence that eviction is harmless: every account the
+soak works on is opened by that work, which is when it merges. **What is not
+measured** is an account that is deleted from and then never touched again;
+its index would be expected to stay at its size, and the soak does not
+exercise that case. A forced merge on close was not added: it would put work on
+the path that closes an index, and without a measured need it is left as a
+candidate in the 1.0 criteria document (section 8.2).
+
+### Sizing
+
+From the two end states above (all accounts and all messages in the data
+directory, per message after the soak's own mail replaced the seed):
+
+| Run | Accounts | Messages | Disk, all components | Per message | Per account |
+|---|---|---|---|---|---|
+| Quick, round 8 | 20 | 718 | 49.85 MiB | 71.1 KiB | 2.49 MiB |
+| Medium, round 6 | 40 | 5,902 | 226.78 MiB | 39.3 KiB | 5.67 MiB |
+
+The messages the soak writes are 2 to 9 KiB of text, 5.5 KiB on average, so
+these are about 13 and 7 times the raw mail: at this size the fixed cost of an
+account with mail dominates (SQLite and Bleve together were 1.5 MiB an account
+in the quick run). The medium run's search index was still falling when it
+stopped (0.88 of the round before), so its figure is an upper bound for this
+mail. For other mail, use the bulk-load
+figures above (disk per message and per account for large messages, taken
+before the index stopped storing text) or run `make storage-report` on your own
+mix, and add the following to a figure from either.
+
+| Headroom for | How much | Basis |
+|---|---|---|
+| Garbage collection lag | the mail you expect to delete in one go, for up to the minimum age (1 hour, counted from the message's arrival) plus three 15-minute ticks (45 minutes) | a deleted message's metadata is removed on the second tick after it is old enough and its blob on the tick after that (`TestExpungeToBlobDeletionChain`; the soak at 30 seconds and 1 minute); emptying a 20 GiB mailbox needs the 20 GiB for that long |
+| Pebble and its write-ahead log | about 12 MiB at 6,000 messages with the defaults (11.9 MiB at the largest); it scales with writes between flushes, not with mail | `pebble` in the medium run |
+| Raft log | at most about 3 MiB at the defaults (2.74 MiB as an sstable estimate at 13,175 entries); more as an unflushed log, which is in `pebble` | `raft_log` and `bongo_raft_log_entries` |
+| Raft snapshots | up to two, each about the size of `pebble` (14.7 MiB with one on disk in the medium run) | `raft_snapshots` |
+| Per-user SQLite write-ahead logs | up to about 200 KiB for each open database (`wal_autocheckpoint`), with at most `storage.max_open_user_dbs` open | the WAL figures above and the soak's `sqlite` |
+| Search index after a large delete | it falls over several rounds of use, not at once, and an account that is not touched again does not fall | the soak, and the Bleve section above |
+| Converting an old SQLite file | up to twice that file, temporarily | `VACUUM` |
+| Spool | the mail in flight (empty after every load) | `spool` |
+
+These add to the free-space floor (`storage.min_free_mb`), which is the line the
+server refuses writes at.
+
+### Per-component disk in the dev role
+
+The dev role has in-memory snapshots, so `raft_snapshots` reads 0 there; its
+Raft log is in the Pebble in the scratch directory and is counted as on any
+other node.
+## Message bodies are stored compactly (US-S5)
+
+**Outcome: built, measured, and off by default.** Compression saves 54% of the
+blob bytes in blocks on the storage mix, but it makes fetching a large message
+slower by more than the 10% budget, so it fails the rule (below). The operator
+decided on 2026-12-03 to keep the code with `storage.compress_blobs` defaulting
+to `false`: turning it on slows large fetches, and a node that has written
+compressed blobs cannot be rolled back to v0.18 or earlier without losing them.
+Nothing changes for a node that does not turn it on.
+
+### The format
+
+With `storage.compress_blobs = true` a new blob is written compressed when it is
+at least 4,096 and at most 65 MiB raw bytes and its zstd form (header
+included) is at most 7/8 of the raw size; anything else is written raw, so random attachments, images and
+small messages are untouched. A compressed file is a 56-byte header and one
+standard zstd frame (the encoder default, CRC on):
+
+| Offset | Size | |
+|---|---|---|
+| 0 | 4 | `0x184D2A5B` little-endian, a zstd skippable frame |
+| 4 | 4 | 48, little-endian, the length of the rest of the header |
+| 8 | 8 | `BONGOZ01` |
+| 16 | 32 | SHA-256 of the raw content, binary (equal to the file name) |
+| 48 | 8 | raw size, little-endian |
+| 56 | | the zstd frame |
+
+A file is compressed if and only if its first 56 bytes parse as this header and
+the embedded hash equals the hash being read. A plain check for the zstd magic
+number would be wrong: an attachment is extracted into its own blob and stored
+raw, and a user can attach a `.zst` file. A raw blob would have to contain its
+own SHA-256 near its start to be mistaken for a compressed one, which is not
+feasible, so a read never hashes to decide. The content address stays the SHA-256
+of the raw message, so deduplication, blob sync and the GC are unchanged. An
+existing raw blob is never rewritten, and a dedup hit on one leaves it raw.
+`internal/store/blobcompress.go` is the only code that knows the format; it
+decodes through a pool of decoders bounded to 65 MiB (the 64 MiB a peer may
+send in one blob sync, plus slack; a header may not claim more), every read
+streams and stops one byte past the recorded raw size, so a damaged or hostile
+frame that expands further is cut off rather than decoded in full, and a read
+that does not end at exactly the recorded raw size is an error, never a short
+message. The zstd frame checksum is checked only when a reader reads to the end
+of the frame; the length check and the content hash (`Verify`, and the re-hash
+of every blob a peer receives) are the integrity controls.
+
+### Raw size or stored size
+
+| Reads | Gives |
+|---|---|
+| `Get`, `Size`, `Verify`; `raw_message.size`; quota and usage; IMAP `RFC822.SIZE`; POP3 `LIST`; bounce `RET=FULL` sizing; the backup's "already copied" check | the **raw** size and bytes (`Size` reads the 56-byte header, not the frame) |
+| `Stat`, `Walk` and `BlobInfo.Size`, `Stats`, `WalkTotals`; the admin page and `/metrics` blob figures; the GC's "bytes reclaimed" log line | the **on-disk** size |
+
+A user's quota must not depend on a node's compression setting or on whether a
+blob was written before or after it, so quota stays on the raw size. Disk figures
+are on-disk. `PutReader` returns the raw size, because callers store it as
+`raw_message.size`, while `Stats` grows by the stored size.
+
+### Mixed versions and downgrade
+
+**An older binary cannot read a compressed blob.** It opens the file as raw and
+would serve the header and the zstd bytes as the message over IMAP, POP3 and the
+web, fail `Verify` and index the bytes, all silently. Upgrade every node before
+turning the switch on, and do not run an older binary on a data directory that
+holds compressed blobs. There is no tool that rewrites them raw; the way back is
+a backup (which holds raw blobs) taken before, or never turning it on. Turning it
+off later affects only new blobs: this version still reads the compressed ones.
+Blob sync is safe between versions, because the peer endpoint serves `Get`
+output (raw) and the receiver stores it in its own format. No Raft command, key
+or proto field was added (the node-local file format only), so no test applier
+changes and an older node agrees on every Pebble key. Details:
+docs/design/keyspace.md, "Compressed blobs".
+
+### The rule
+
+Open question 6 asked what saving makes compression worth the read cost. The
+operator set the rule on 2026-12-03 (PRD decision 12): compression pays if it saves **at least 20% of blob bytes in blocks on the
+measured mix** AND the US-P1 fetch figures (small and large message, p50 and p99,
+`report-compare`) are **no worse than 10%**. It replaces the earlier proposal in
+"Proposed targets" (at least 25% in blocks on a real corpus and a 1 MiB message
+decompressing in under 5 ms); the two are not both kept. The 5 ms bound is met
+many times over (below), but it was not the same question as the 10% budget.
+
+The measured mix is synthetic text, which saves 54% already, so the saving half
+of the rule passes easily and says little about real mail. **A real-corpus
+figure is still to come.**
+
+### Figures
+
+All figures: `v0.18.0-33-g47077a1b-dirty` (the v0.19 tree with this change), Go
+1.27.4, Apple M3 Max (16 CPUs, 64 GiB), macOS 27.2.1, **APFS** with 4,096-byte
+blocks. **Linux ext4 figures are still to come**, and other jobs ran on the
+machine during every run (three other measuring jobs shared it), so latencies are
+indicative; the figures that matter agreed between repeats.
+
+**Saving**, the storage mix, quick scale, blobs written compressed by the loader
+(the stored files, not an estimate):
+
+```sh
+go run ./scripts/loadgen storage --target-allow 127.0.0.1 --test-domain bongo.test \
+  --storage-scale quick --storage-compress-blobs --storage-out storage-quick-compress.json
+```
+
+| Shape | Blob files (compressed) | Raw | On disk | Allocated, as stored | Allocated, if raw | Saved in blocks |
+|---|---|---|---|---|---|---|
+| single (100 x 1) | 108 (63) | 10.14 MiB | 4.63 MiB | 4.83 MiB | 10.34 MiB | 53.3% |
+| small (200 x 10) | 2,008 (1,252) | 130.62 MiB | 58.24 MiB | 61.96 MiB | 134.42 MiB | 53.9% |
+| large (5 x 200) | 1,008 (626) | 72.87 MiB | 32.49 MiB | 34.37 MiB | 74.75 MiB | 54.0% |
+
+The files that stay raw are the messages under 4 KiB and the random attachments.
+This agrees with the estimate above (54.1% in blocks).
+
+The bench's own mix (`loadgen seed` default bodies, SMTP load of 2 KiB messages)
+is less compressible: the blob store is 78,680,064 bytes allocated raw and
+65,748,992 compressed, **16.4% saved in blocks**, under 20% on its own. The rule
+names the storage mix; the two together show how much the saving depends on what
+the mail is.
+
+**Fetch latency**, `loadgen bench` (20 x 25 messages, 4 KiB and 1 MiB targets,
+500 fetches each, two runs per report, medians), the same binary with the key
+off and on. Off, on, off, on, so that two pairs show the spread:
+
+```sh
+loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+  --bench-bongo-bin ./bongo --bench-dir DIR --bench-label compress-off \
+  --bench-compress-blobs off --bench-fetch-protocols --bench-fetch-count 500 --bench-runs 2 \
+  --bench-out report-off.json     # then the same with --bench-compress-blobs on
+loadgen report-compare --target-allow 127.0.0.1 --test-domain bongo.test \
+  --report-compare-baseline report-off.json --report-compare-candidate report-on.json
+```
+
+| ms | off (1) | off (2) | on (1) | on (2) |
+|---|---|---|---|---|
+| IMAP small p50 / p99 | 0.118 / 0.381 | 0.110 / 0.243 | 0.108 / 0.223 | 0.117 / 0.328 |
+| IMAP large p50 / p99 | 0.922 / 2.221 | 0.768 / 1.541 | 1.206 / 1.763 | 1.129 / 2.099 |
+| POP3 small p50 / p99 | 0.086 / 0.291 | 0.072 / 0.126 | 0.103 / 0.181 | 0.096 / 0.192 |
+| POP3 large p50 / p99 | 4.307 / 5.687 | 4.142 / 5.276 | 4.400 / 5.524 | 4.376 / 5.370 |
+| Web small p50 / p99 | 0.116 / 0.307 | 0.105 / 0.219 | 0.121 / 0.235 | 0.109 / 0.296 |
+| Web large p50 / p99 | 0.830 / 1.633 | 0.725 / 1.442 | 1.295 / 1.927 | 1.283 / 1.846 |
+
+`report-compare` of off(1) against on(2), and of off(2) against on(4): large
+IMAP p50 +31% and +47%, web large p50 +56% and +77%, web large p99 +18% and +28%.
+Every small-message figure is a few tens of microseconds either way and swings
+by more than 10% between repeats of the same setting (0.126 against 0.291 ms for
+POP3 small p99, both off). POP3 large is dominated by the protocol (4 ms) and
+agrees. **The large-message p50 is worse by more than 10% in both pairs, and by
+more than the spread between repeats**, so the latency half of the rule fails.
+These runs are warm: the file is in the page cache, so what they measure is the
+extra decompression pass with nothing saved on I/O; a cold read of a compressed
+blob reads fewer bytes, and that case is not measured.
+
+**The read cost on its own**, `go test -run XXX -bench BlobGet -benchmem -count 3
+./internal/store/` (compressible text, file in cache; the 2 KiB blob is under the
+4 KiB threshold, so it is raw both ways):
+
+| Message | Raw | Compressed | Extra |
+|---|---|---|---|
+| 2 KiB | 15.5 to 16.2 us | 15.5 to 15.9 us | none (stored raw) |
+| 64 KiB | 20.7 to 21.2 us | 35.4 to 36.2 us | about 15 us |
+| 1 MiB | 103 to 104 us | 241 to 242 us | about 138 us |
+
+A 1 MiB message decompresses in about 0.14 ms more than it reads, far under the
+5 ms the earlier proposal asked for; the extra pass is also what the large
+fetch p50 shows. Compressed reads allocate two more objects and about 1 KiB more
+(the pooled decoder is reused).
+
+### What stays open
+
+- Under the rule the answer is "does not pay": the saving is 54% on text but
+  the large-message fetch costs about 0.3 to 0.5 ms more on a warm cache,
+  against a 10% budget on a figure of 0.8 to 1.2 ms. A real corpus (HTML,
+  embedded images) will save less than 54%. A faster decode for large messages,
+  or a higher size threshold, comes before the default is reconsidered.
+- A real-corpus saving figure, a medium-scale run (not done; only the quick
+  scale was measured), a cold-cache fetch figure, and every figure above on
+  Linux ext4.
+- If it is turned on: the on-disk size of a message is its stored size, so the
+  `disk.ratio_to_raw` figure of the bench falls from 5.45x to 5.08x with it on
+  (193,425,408 to 180,445,184 bytes allocated in total).
+
 ## Proposed targets
 
 The targets below come from the medium run on APFS; the full scale has not
@@ -1213,8 +1717,8 @@ keeping the 264 KiB fixed cost of an index, and the blobs by the 54.1% of zstd.
 | Account with no mail | 0.74 KiB compacted (1.44 as left), no per-user file | already met | at most 4 KiB, and no SQLite file or Bleve index until its first message, pinned by a test |
 | Fixed cost of an account that has mail (SQLite plus Bleve, before its mail) | about 390 KiB (128 + 264), 4 files and 2 directories | | at most 100 KiB |
 | Per-user SQLite WAL while open | about 227 KiB after 10 messages, 4.5 MiB after 1,000 | | at most 1 MiB, and none after close |
-| Raft log on one node | at most about 10.6 MiB with the default `snapshot_threshold` and `trailing_logs` (a reading of the code, to be confirmed by the US-S4 soak) | | at most 16 MiB at the defaults, measured by a soak; snapshots measured separately |
-| Blob compression (open question 6) | zstd saves 54% in blocks on synthetic text and decompresses at 876 MiB/s | after the index work the blobs are about 45% to 65% of the disk, so this is a 25% to 35% cut of it | adopt when the saving in blocks on a real corpus is at least 25% of blob bytes and a 1 MiB message still decompresses in under 5 ms; otherwise record the figures and close |
+| Raft log on one node | between `trailing_logs` and `trailing_logs + snapshot_threshold` entries (10,240 to 18,432 at the defaults); measured 10,240 to 17,671 entries and at most 2.74 MiB as an sstable estimate at the defaults; at most one snapshot on disk, 14.7 MiB | | at most 16 MiB at the defaults for the log, measured by a soak; snapshots measured separately (met on APFS; ext4 to come) |
+| Blob compression (open question 6) | zstd saves 54% in blocks on synthetic text and decompresses at 876 MiB/s | after the index work the blobs are about 45% to 65% of the disk, so this is a 25% to 35% cut of it | adopt when it saves at least 20% of blob bytes in blocks on the measured mix and fetch p50 and p99 (small and large, IMAP, POP3 and web) are no worse than 10% by `report-compare`; this replaces the earlier proposal (25% on a real corpus and 1 MiB under 5 ms) and was set by the operator (PRD decision 12). Measured: 54% saved, large-fetch p50 worse by 31% to 77%, so the code is kept and off by default ("Message bodies are stored compactly") |
 | Inodes | 1.63 a message (small), 1.03 (large), 7.3 for an active account | | at most 2 a message and 8 for an active account, whatever layout is chosen |
 
 Reasoning, by story:
@@ -1232,12 +1736,15 @@ Reasoning, by story:
   which is 54% of the raw mail of an account of 10 messages. The WAL of an open
   database is unbounded today and is the largest part of the open-state disk (227
   of 329 MiB for 1,000 databases).
-- **Bounded storage.** The Raft log is small per entry (about 0.6 KiB) and
-  bounded by the retention; what is missing is a soak to confirm the bound and a
-  measurement of snapshots.
-- **Compression.** The saving is large on text, nil on attachments, and zstd
-  decompresses fast enough that the read cost is small next to a disk read. It
-  needs a real corpus before it is decided. Blobs under 4 KiB save nothing in
+- **Bounded storage.** Done by the soak above: the Raft log and the snapshots are
+  bounded by the retention, blobs, SQLite and Bleve return towards a steady size
+  after deletes, and Pebble and its snapshots level once the write-ahead log has
+  reached a flush (shown by the medium run; the quick run stopped before that).
+  The per-component figures are published on `/admin` and `/metrics`.
+- **Compression.** The saving is large on text and nil on attachments, but the
+  extra decode pass made large fetches 31% to 77% slower on a warm cache, so it
+  fails the rule and is off by default ("Message bodies are stored compactly");
+  a real corpus is still to be measured. Blobs under 4 KiB save nothing in
   blocks whatever the compressor.
 - **The file layout.** Bytes run out before inodes at these sizes. The medium run
   held 349 KiB of disk for every inode used in the small shape and 461 KiB in the
@@ -1270,8 +1777,18 @@ Reasoning, by story:
   mover's time on a large store and its effect on foreground latency have not been
   measured. The medium run was not repeated after the layout change; the quick run
   above is the only run with it.
-- **A real mail corpus**, for the text, compression and index figures.
-- **Raft snapshots and the soak**: the size of a snapshot (a Pebble checkpoint),
-  how many are kept, and the log's bound over time.
+- **A real mail corpus**, for the text, compression and index figures. The
+  compression saving (54% on synthetic text) is the figure most in need of it.
+- **The soak on Linux ext4 and over a longer time**: it ran on APFS for 6 to 8
+  rounds of about 2.5 minutes at the quick scale and 6 at the medium scale. The
+  quick run did not run long enough for Pebble to reach a flush, an account that
+  is deleted from and never touched again was not exercised (see "Bleve"), and
+  the whole-server `make bench` comparison for `auto_vacuum=FULL` was too noisy to
+  read on a shared machine and is to be repeated.
+- **A forced Bleve merge** for an index that is evicted: not measured and not
+  added.
+- **Compressed blobs on Linux ext4, with a cold cache and at medium scale**:
+  the fetch figures of "Message bodies are stored compactly" are warm-cache
+  figures from APFS at the quick scale.
 - **Memory and open files** of a node holding this data. This tool measures disk.
 - **Real concurrent load**: this is the state after a load, not under traffic.

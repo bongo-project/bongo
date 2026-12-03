@@ -30,7 +30,8 @@
 //	5  report-compare: a measured result or an error rate is outside the
 //	   threshold, or a measured result is missing (with --report-compare-gate
 //	   regression: one is worse, missing or a higher error rate); bench: the
-//	   runs do not agree on every gated figure
+//	   runs do not agree on every gated figure; soak: a component's disk use
+//	   did not stay bounded
 //	6  clients: no operation succeeded because of the configuration or
 //	   reachability (authentication, TLS verification, connection refused, a
 //	   refused redirect); the server was not measured

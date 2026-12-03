@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/bongo-project/bongo/internal/store"
 )
 
 // The blob store holds one file per content hash. This file measures what it
@@ -76,10 +78,24 @@ type compressSet struct {
 	RawAllocated int64       `json:"raw_allocated_bytes"`
 	Flate        algoFigures `json:"flate"`
 	Zstd         algoFigures `json:"zstd"`
+
+	// What the files really are on disk. A blob the server stored compressed
+	// is decoded before it is estimated, so Raw and the estimates above are
+	// always about the raw message; these fields say how much of that the
+	// store already saves.
+	StoredCompressedFiles int64 `json:"stored_compressed_files"`
+	StoredBytes           int64 `json:"stored_bytes"`
+	StoredAllocated       int64 `json:"stored_allocated_bytes"`
+	// StoredSavingPercent is raw against what is on disk; the allocated
+	// figure rounds both to blocks.
+	StoredSavingPercent          *float64 `json:"stored_saving_percent"`
+	StoredSavingAllocatedPercent *float64 `json:"stored_saving_allocated_percent"`
 }
 
 // finish fills the derived percentages and rates.
 func (c *compressSet) finish() {
+	c.StoredSavingPercent = savingPercent(c.Raw, c.StoredBytes)
+	c.StoredSavingAllocatedPercent = savingPercent(c.RawAllocated, c.StoredAllocated)
 	for _, a := range []*algoFigures{&c.Flate, &c.Zstd} {
 		a.SavingPercent = savingPercent(c.Raw, a.Compressed)
 		a.SavingAllocatedPercent = savingPercent(c.RawAllocated, a.CompressedAllocated)
@@ -225,6 +241,15 @@ func (c *compressSet) add(r blobResult, allocated, block int64) {
 	c.Zstd.decompressNanos += r.zstdDecNanos
 }
 
+// noteStored counts what one blob file takes on disk, as stored.
+func (c *compressSet) noteStored(size, allocated int64, compressed bool) {
+	c.StoredBytes += size
+	c.StoredAllocated += allocated
+	if compressed {
+		c.StoredCompressedFiles++
+	}
+}
+
 // measureBlobs walks dataDir/blobs, reports the per-file and fan-out
 // overhead and the size histogram, and estimates compression, split by what
 // kinds says each blob is. block is the file system block size.
@@ -238,6 +263,7 @@ func measureBlobs(dataDir string, kinds blobKinds, block int64) (*blobReport, er
 		path      string
 		kind      string
 		allocated int64
+		size      int64
 	}
 	var jobs []job
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -270,7 +296,7 @@ func measureBlobs(dataDir string, kinds blobKinds, block int64) (*blobReport, er
 		rep.Histogram[i].Files++
 		rep.Histogram[i].Apparent += info.Size()
 		rep.Histogram[i].Allocated += alloc
-		jobs = append(jobs, job{path, kinds.kindOf(filepath.Base(path)), alloc})
+		jobs = append(jobs, job{path, kinds.kindOf(filepath.Base(path)), alloc, info.Size()})
 		return nil
 	})
 	if err != nil {
@@ -306,13 +332,25 @@ func measureBlobs(dataDir string, kinds blobKinds, block int64) (*blobReport, er
 				j := jobs[i]
 				data, err := os.ReadFile(j.path)
 				var res blobResult
+				var stored bool
+				if err == nil {
+					// The store's own parser decides whether the file is
+					// compressed; a copy of it here could drift.
+					data, stored, err = store.DecodeBlobFile(data, filepath.Base(j.path))
+				}
 				if err == nil {
 					res, err = cs.estimate(data)
 				}
 				if err == nil {
+					rawAllocated := j.allocated
+					if stored {
+						rawAllocated = roundUp(int64(len(data)), block)
+					}
 					mu.Lock()
-					rep.Compression["all"].add(res, j.allocated, block)
-					rep.Compression[j.kind].add(res, j.allocated, block)
+					for _, set := range []*compressSet{rep.Compression["all"], rep.Compression[j.kind]} {
+						set.add(res, rawAllocated, block)
+						set.noteStored(j.size, j.allocated, stored)
+					}
 					mu.Unlock()
 				}
 				if err != nil {

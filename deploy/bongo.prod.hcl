@@ -60,9 +60,9 @@ cluster {
     # an ever-growing log on every restart.
     #
     # trailing_logs MUST stay below snapshot_threshold: it is how many entries
-    # survive a snapshot, so a value at or above the threshold means each
-    # snapshot reclaims nothing and the log never truncates. Config load rejects
-    # an inverted pair.
+    # survive a snapshot, so a value at or above the threshold means a snapshot
+    # never removes the entries that triggered it and the log stays long. Config
+    # load rejects an inverted pair.
     #
     # A busier deployment should raise both, keeping the same ordering --
     # trailing_logs is the catch-up window for a lagging follower, and a

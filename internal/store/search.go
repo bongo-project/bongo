@@ -149,7 +149,11 @@ func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to
 	}
 	defer release()
 
-	return idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore))
+	if err := idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore)); err != nil {
+		return err
+	}
+	observability.CountIndexBleveBatch()
+	return nil
 }
 
 // newMailDocument builds the indexed document. The per-message path and the
@@ -719,7 +723,11 @@ type BorrowedMailIndex struct {
 // IndexMail indexes a mail message, with the same document as
 // SearchManager.IndexMail.
 func (b *BorrowedMailIndex) IndexMail(guid, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
-	return b.idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore))
+	if err := b.idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore)); err != nil {
+		return err
+	}
+	observability.CountIndexBleveBatch()
+	return nil
 }
 
 // BorrowMail returns the user's index for background work (a rebuild) without

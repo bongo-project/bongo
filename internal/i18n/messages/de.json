@@ -1963,5 +1963,16 @@
   "flash.clientCertInvalid": "Dieser Browser hat kein gültiges Zertifikat der vertrauenswürdigen Stelle vorgelegt",
   "flash.clientCertDuplicate": "Dieses Zertifikat ist bereits registriert",
   "flash.clientCertLimit": "Die Höchstzahl registrierter Zertifikate ist erreicht",
-  "flash.clientCertNotFound": "Zertifikat nicht gefunden"
+  "flash.clientCertNotFound": "Zertifikat nicht gefunden",
+  "admin.disk.title": "Speicherplatz nach Komponente",
+  "admin.disk.pebble": "Pebble (Metadaten)",
+  "admin.disk.blobs": "Blobs (wie gespeichert)",
+  "admin.disk.sqlite": "SQLite-Indizes",
+  "admin.disk.search": "Suchindex",
+  "admin.disk.raftLog": "Raft-Log (Einträge)",
+  "admin.disk.raftSnapshots": "Raft-Snapshots",
+  "admin.disk.spool": "Spool",
+  "admin.disk.sampledAgo": "Vor %d Minuten gemessen",
+  "admin.disk.sampledRecently": "Vor weniger als zwei Minuten gemessen",
+  "admin.disk.notYetMeasured": "Noch nicht gemessen"
 }

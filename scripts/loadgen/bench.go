@@ -130,6 +130,8 @@ func benchMain(ctx context.Context, cfg Config, stdout, stderr io.Writer) (*benc
 		return nil, refuse(stderr, "--bench-duration must be between 5s and 1h")
 	case o.Rate <= 0 || o.Workers < 1 || o.FetchCount < 10 || o.IMAPActive < 0 || o.DAV < 0:
 		return nil, refuse(stderr, "--bench-rate, --bench-smtp-workers, --bench-fetch-count, --bench-imap-active and --bench-dav need positive values (fetch count at least 10)")
+	case o.CostMessages < 0 || o.CostRecipients < 1:
+		return nil, refuse(stderr, "--bench-cost-messages must not be negative and --bench-cost-recipients must be at least 1")
 	case o.Threshold < 0 || o.Settle < 0:
 		return nil, refuse(stderr, "--bench-threshold and --bench-settle must not be negative")
 	}
@@ -144,6 +146,9 @@ func benchMain(ctx context.Context, cfg Config, stdout, stderr io.Writer) (*benc
 	if spec.Users < 4 {
 		return nil, refuse(stderr, "--users must be at least 4: the probe and the fetch pass each need an account of their own")
 	}
+	if o.CostRecipients > spec.Users-2 {
+		return nil, refuse(stderr, "--bench-cost-recipients %d needs that many seeded accounts besides the probe and the fetch account; --users is %d", o.CostRecipients, spec.Users)
+	}
 	if spec.needsIMAP() {
 		return nil, refuse(stderr, "--folder-mix must be INBOX only: the benchmark delivers over SMTP")
 	}
@@ -153,6 +158,11 @@ func benchMain(ctx context.Context, cfg Config, stdout, stderr io.Writer) (*benc
 	}
 	if st, err := os.Stat(bin); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
 		return nil, refuse(stderr, "--bench-bongo-bin %s is not an executable file", o.Bin)
+	}
+	switch o.CompressBlobs {
+	case "", "on", "off":
+	default:
+		return nil, refuse(stderr, "--bench-compress-blobs must be on, off or empty, not %q", o.CompressBlobs)
 	}
 	if err := refuseInsideRepo(o.Dir); err != nil {
 		return nil, refuse(stderr, "%v", err)
@@ -203,11 +213,23 @@ func (e *benchEnv) sub(name string, args ...string) (Config, error) {
 
 func (e *benchEnv) addr(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
 
+// hclOptions maps the flags that change the server configuration.
+func (e *benchEnv) hclOptions() benchHCLOptions {
+	o := benchHCLOptions{POP3: e.o.FetchProtocols}
+	switch e.o.CompressBlobs {
+	case "on":
+		o.CompressBlobs = "true"
+	case "off":
+		o.CompressBlobs = "false"
+	}
+	return o
+}
+
 func (e *benchEnv) hclPath(runDir string) string { return filepath.Join(runDir, "bongo.hcl") }
 
 // writeConfig writes the server configuration for a data directory.
 func (e *benchEnv) writeConfig(runDir, dataDir string) error {
-	return os.WriteFile(e.hclPath(runDir), []byte(benchHCL(dataDir, e.cert, e.key, e.ports)), 0o600)
+	return os.WriteFile(e.hclPath(runDir), []byte(benchHCL(dataDir, e.cert, e.key, e.ports, e.hclOptions())), 0o600)
 }
 
 func (e *benchEnv) start(runDir string) (*benchServer, error) {

@@ -202,6 +202,7 @@ func TestDiff(t *testing.T) {
 		{name: "log level", mutate: func(c *Config) { c.Telemetry.Log.Level = "debug-x" }, hot: []string{"telemetry.log.level"}},
 		{name: "smtp submissions port", mutate: func(c *Config) { c.SMTP.SubmissionsPort++ }, restart: []string{"smtp.submissions_port"}},
 		{name: "storage min free", mutate: func(c *Config) { c.Storage.MinFreeMB++ }, restart: []string{"storage.min_free_mb"}},
+		{name: "storage compress blobs", mutate: func(c *Config) { c.Storage.CompressBlobs = !c.Storage.CompressBlobs }, restart: []string{"storage.compress_blobs"}},
 		{name: "storage min free inodes", mutate: func(c *Config) { c.Storage.MinFreeInodes++ }, restart: []string{"storage.min_free_inodes"}},
 		{name: "smtp port", mutate: func(c *Config) { c.SMTP.Port++ }, restart: []string{"smtp.port"}},
 		{name: "bind addr", mutate: func(c *Config) { c.Server.BindAddr = "127.0.0.1" }, restart: []string{"server.bind_addr"}},

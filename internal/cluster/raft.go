@@ -304,13 +304,15 @@ func applyRaftTuning(raftCfg *raft.Config, rc *config.RaftConfig, logger *slog.L
 		raftCfg.TrailingLogs = uint64(rc.TrailingLogs)
 	}
 
-	// Warn rather than fail when the pairing comes from the defaults: raft's
-	// own TrailingLogs default (10240) exceeds our snapshot_threshold default
-	// (8192), so a node that leaves trailing_logs unset retains everything the
-	// snapshot was meant to reclaim. Changing those defaults would alter
-	// behaviour for existing deployments, so this says so loudly instead.
+	// Say so when the pairing comes from the defaults: raft's own TrailingLogs
+	// default (10240) exceeds our snapshot_threshold default (8192). The log is
+	// still bounded (each snapshot trims it to TrailingLogs entries, and it
+	// grows by at most snapshot_threshold before the next), but it is never
+	// shorter than TrailingLogs, which is what a node that leaves
+	// trailing_logs unset keeps. Changing those defaults would alter behaviour
+	// for existing deployments, so this reports it instead.
 	if raftCfg.TrailingLogs >= raftCfg.SnapshotThreshold {
-		logger.Warn("raft: trailing_logs is not below snapshot_threshold, so snapshots will not truncate the log; set cluster.raft.trailing_logs below cluster.raft.snapshot_threshold",
+		logger.Warn("raft: trailing_logs is not below snapshot_threshold, so the log never gets shorter than trailing_logs entries and holds up to trailing_logs plus snapshot_threshold; set cluster.raft.trailing_logs below cluster.raft.snapshot_threshold to keep less",
 			"trailing_logs", raftCfg.TrailingLogs,
 			"snapshot_threshold", raftCfg.SnapshotThreshold)
 	}

@@ -49,6 +49,8 @@ const (
 	metricSearchBacklog = "bongo_search_index_backlog"
 	metricRaftApply     = "bongo_raft_apply_seconds"
 	metricFSMApply      = "bongo_raft_fsm_apply_seconds"
+	metricSQLiteCommits = "bongo_index_sqlite_commits_total"
+	metricBleveBatches  = "bongo_index_bleve_batches_total"
 )
 
 func addSampleFlags(fs *flag.FlagSet, cfg *Config) {
@@ -126,6 +128,10 @@ type sampleRecord struct {
 	SearchBacklog  *float64 `json:"bongo_search_index_backlog,omitempty"`
 	RaftApplyCount *float64 `json:"bongo_raft_apply_count,omitempty"`
 	FSMApplyCount  *float64 `json:"bongo_raft_fsm_apply_count,omitempty"`
+	// Commits of the derived indexes (each syncs under the engine's default
+	// settings; the server does not count the fsyncs).
+	SQLiteCommits *float64 `json:"bongo_index_sqlite_commits,omitempty"`
+	BleveBatches  *float64 `json:"bongo_index_bleve_batches,omitempty"`
 
 	// RawSkipped is set when the raw file reached its size cap.
 	RawSkipped bool `json:"raw_skipped,omitempty"`
@@ -464,6 +470,8 @@ func parseScrape(body []byte, rec *sampleRecord) error {
 	rec.SearchBacklog = scalar(fams[metricSearchBacklog])
 	rec.RaftApplyCount = histCount(fams[metricRaftApply])
 	rec.FSMApplyCount = histCount(fams[metricFSMApply])
+	rec.SQLiteCommits = scalar(fams[metricSQLiteCommits])
+	rec.BleveBatches = scalar(fams[metricBleveBatches])
 	if f := fams[metricFsync]; f != nil && len(f.Metric) > 0 && f.Metric[0].Histogram != nil {
 		h := f.Metric[0].Histogram
 		fs := &fsyncSample{Count: h.GetSampleCount(), SumSeconds: h.GetSampleSum()}

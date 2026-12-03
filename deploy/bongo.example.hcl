@@ -179,6 +179,15 @@ storage {
   # deduplicated blob (identical attachments are stored once). "0" disables it.
   # attachment_dedup_min_size = "32KB"
 
+  # Store new message blobs of at least 4 KiB as zstd when that saves at least
+  # an eighth. Off by default: it saves disk (about half of the message bytes on
+  # text) but fetching a large message costs more than the 10% latency budget.
+  # Reading handles both formats whatever this says, quotas and message sizes
+  # stay the raw size, and existing blobs are not rewritten. A data directory
+  # with compressed blobs cannot be opened by an older version: upgrade every
+  # node before turning this on (docs/storage.md).
+  # compress_blobs = false
+
   # Free space, in MiB, on the data directory below which new work is refused:
   # SMTP MAIL (452 4.3.1), IMAP APPEND, web compose/import and CalDAV/CardDAV
   # PUT. Raft apply, the queue worker, blob GC and reads are never refused.

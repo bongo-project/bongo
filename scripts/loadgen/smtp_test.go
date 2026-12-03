@@ -31,6 +31,7 @@ type recvMsg struct {
 	id, mid  string
 	sent     string
 	rcptHead string
+	rcpts    []string
 }
 
 // testServer is an in-process go-smtp server on loopback. The recipient's
@@ -67,9 +68,10 @@ func (b testBackend) NewSession(*smtp.Conn) (smtp.Session, error) {
 type testSession struct {
 	s     *testServer
 	local string
+	rcpts []string
 }
 
-func (t *testSession) Reset()        { t.local = "" }
+func (t *testSession) Reset()        { t.local, t.rcpts = "", nil }
 func (t *testSession) Logout() error { return nil }
 func (t *testSession) Mail(string, *smtp.MailOptions) error {
 	return nil
@@ -77,6 +79,7 @@ func (t *testSession) Mail(string, *smtp.MailOptions) error {
 
 func (t *testSession) Rcpt(to string, _ *smtp.RcptOptions) error {
 	t.local, _, _ = strings.Cut(to, "@")
+	t.rcpts = append(t.rcpts, to)
 	switch t.local {
 	case "defer":
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "try later"}
@@ -103,10 +106,11 @@ func (t *testSession) Data(r io.Reader) error {
 	}
 	t.s.mu.Lock()
 	t.s.msgs = append(t.s.msgs, recvMsg{
-		at:   time.Now(),
-		id:   m.Header.Get("X-Loadgen-Id"),
-		mid:  m.Header.Get("Message-ID"),
-		sent: m.Header.Get("X-Loadgen-Sent"),
+		at:    time.Now(),
+		id:    m.Header.Get("X-Loadgen-Id"),
+		mid:   m.Header.Get("Message-ID"),
+		sent:  m.Header.Get("X-Loadgen-Sent"),
+		rcpts: slices.Clone(t.rcpts),
 	})
 	t.s.mu.Unlock()
 	return nil

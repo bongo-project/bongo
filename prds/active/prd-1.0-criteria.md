@@ -177,6 +177,17 @@ S: a day or two. M: about a week. L: two weeks or more. As in the v0.17 PRD.
 - [ ] If compression does not pay, the story records the figures and closes
       without a change.
 
+**Outcome (2026-12-03):** compression does not pay under decision 12. It saves
+53% to 54% of blob bytes in blocks on the synthetic storage mix, but the large
+message fetch p50 is 31% to 77% worse (quick scale, warm cache, a shared
+machine, APFS; `docs/storage.md`, "Message bodies are stored compactly"). The
+operator kept the code, with `storage.compress_blobs` off by default: turning
+it on slows large fetches, and a node that has written compressed blobs cannot
+be rolled back to v0.18 or earlier without losing those blobs. The
+medium-scale run was not done. So the first and third criteria have their
+figures, the second is built but not switched on, and the fourth is met in
+spirit with a change that is off by default.
+
 #### US-S6: The file layout holds at scale
 **Size:** M to L. **Needs:** US-S1.
 
@@ -222,12 +233,16 @@ million entries in one metadata directory.
       that is emptied and refilled) shows disk returning towards the
       steady state: blobs through the GC, Pebble through compaction, Bleve
       through merges, SQLite through `VACUUM` or `auto_vacuum` (decided in
-      the story).
-- [ ] The Raft log and snapshots on one node are bounded by the configured
-      retention, measured.
-- [ ] `/admin` (global admins) and `/metrics` show disk used per component,
+      the story). Not met as stated: blobs, SQLite (`auto_vacuum=FULL`) and
+      Bleve return, but `pebble` and `raft_snapshots` fail the soak's 1.10x
+      test in both runs and level only in the medium run (8.2).
+- [x] The Raft log and snapshots on one node are bounded by the configured
+      retention, measured. The log stayed between `trailing_logs` and
+      `trailing_logs + snapshot_threshold` entries in both runs; at most one
+      finished snapshot was on disk (raft keeps two).
+- [x] `/admin` (global admins) and `/metrics` show disk used per component,
       so an operator can see which part grows.
-- [ ] `docs/storage.md` gives sizing guidance: disk per message, per account
+- [x] `docs/storage.md` gives sizing guidance: disk per message, per account
       and headroom, from the measured figures.
 
 ### Phase P: Performance
@@ -316,9 +331,10 @@ in Phase S its effect on speed, measured by US-P1.
 - [ ] An accepted message logs at most one INFO line; SPF result and
       message enqueued move to DEBUG; the indexer queue-full warning is rate
       limited.
-- [ ] US-P1 reports the Raft writes and fsyncs per delivered message; any
+- [x] US-P1 reports the Raft writes and fsyncs per delivered message; any
       write that can be folded into an existing composite command is, or the
-      story records why not.
+      story records why not. Nothing was folded; the reasons are in
+      `docs/performance.md` ("Writes that were not folded").
 
 ### Phase R: Reliability on one node
 
@@ -561,6 +577,13 @@ Not planned:
     and US-P1 fetch latency (small and large, p50 and p99) is not worse by
     more than 10% (`report-compare`). Otherwise US-S5 records the figures
     and closes without a change.
+    Measured (US-S5): it saves 53% to 54% in blocks on the synthetic mix,
+    and large fetch p50 is 31% to 77% worse (quick scale, warm cache, shared
+    machine, APFS), so it does not pay. The medium-scale run was not done.
+    The operator kept the code with `storage.compress_blobs` off by default
+    (2026-12-03): turning it on slows large fetches, and a node that wrote
+    compressed blobs cannot be rolled back to v0.18 or earlier without
+    losing those blobs.
 13. (operator, 2026-12-03) If per-user Bleve cannot meet the targets, the
     replacement studied (a separate research PRD) is SQLite FTS5 in the
     per-user database.
@@ -579,10 +602,6 @@ Not planned:
 - (US-S1) Run the full-scale storage report (5,000 x 10, 50 x 2,000) on
   Linux ext4 with at least 72 GiB free; the targets so far come from the
   medium run on APFS.
-- (US-S1) The `TrailingLogs` comment in internal/config and the startup
-  warning in `applyRaftTuning` say the Raft log never truncates; hashicorp/raft
-  truncates it at the trailing count (10,240 by default). Correct both once
-  the US-S4 soak confirms.
 - (US-S1) govulncheck reports GO-2026-5543 in github.com/Azure/go-ntlmssp
   v0.1.0 (not called); bump to v0.1.1.
 - (US-S2) The tag handlers re-index the message themselves, and the FSM
@@ -602,3 +621,34 @@ Not planned:
   agree within 10% on a busy machine. Rerun `make bench` on a quiet machine
   and on Linux ext4 until two runs agree, and replace the figures; until then
   the agreement criterion of US-P1 is not met.
+- (US-P6) Several recipients and copy mailboxes in one Raft entry: k entries
+  become 1 and about 3k synced writes become about 3, and a retry after a
+  partial failure would stop duplicating delivered recipients. An additive
+  field on `/__mailbox_deliver__/` would be ignored by an older binary, which
+  would then deliver only the first recipient and silently lose the rest, so
+  a safe fold needs a new command prefix (upgrade every node first), and it
+  changes the deliver stage's retry, delivery reports, the new-mail notice
+  and the order against forwarding and resource booking.
+- (US-P6) The applied-index watermark is the third synced write per entry.
+  Making it unsynced is unsafe (a lost watermark replays the delivery and
+  duplicates the message under a new UID); writing it in the FSM's own batch
+  removes the sync (3 to 2 per entry) but needs the log index passed to every
+  apply path. The largest fsync candidate.
+- (US-P6) `RaftStore.StoreLogs` syncs each entry separately; one batch with one
+  sync would help under concurrent load, where entries arrive together.
+- (US-P6) Durability observation: the pipeline spool and the blob store do
+  not fsync at all. Not changed by US-P6.
+- (US-S4) The soak should report Pebble's WAL bytes and table bytes
+  separately (`pebble.Metrics`: `WAL.PhysicalSize` and
+  `WAL.ObsoletePhysicalSize` against `Total().Size`), so the reading that the
+  `pebble` climb is the write-ahead log is measured, or run the quick soak
+  past a flush.
+- (US-S4) Repeat the `auto_vacuum` `make bench` comparison on a quiet Linux
+  machine before the release: on the busy machine `report-compare` flagged 13
+  figures worse than 10% and the runs of each build disagreed with each other.
+- (US-S4) An account that is deleted from and then never touched again, whose
+  Bleve index is evicted before it merges, was not exercised by the soak.
+- (US-S5) Compression decode speed on large messages (a faster decode path or
+  a higher size threshold) before the default is reconsidered.
+- (US-S5) Measure compression on a real mail corpus and at medium scale; the
+  54% is synthetic text, and the bench's own mix saved 16.4%.

@@ -1963,5 +1963,16 @@
   "flash.clientCertInvalid": "Este navegador no presentó un certificado válido de la autoridad de confianza",
   "flash.clientCertDuplicate": "Este certificado ya está registrado",
   "flash.clientCertLimit": "Se alcanzó el límite de certificados registrados",
-  "flash.clientCertNotFound": "Certificado no encontrado"
+  "flash.clientCertNotFound": "Certificado no encontrado",
+  "admin.disk.title": "Disco por componente",
+  "admin.disk.pebble": "Pebble (metadatos)",
+  "admin.disk.blobs": "Blobs (tal como se almacenan)",
+  "admin.disk.sqlite": "Índices SQLite",
+  "admin.disk.search": "Índice de búsqueda",
+  "admin.disk.raftLog": "Registro de Raft (entradas)",
+  "admin.disk.raftSnapshots": "Instantáneas de Raft",
+  "admin.disk.spool": "Cola de spool",
+  "admin.disk.sampledAgo": "Medido hace %d minutos",
+  "admin.disk.sampledRecently": "Medido hace menos de dos minutos",
+  "admin.disk.notYetMeasured": "Aún sin medir"
 }

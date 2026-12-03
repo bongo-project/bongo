@@ -28,6 +28,17 @@ type benchOptions struct {
 	ReadyTimeout time.Duration
 	DrainTimeout time.Duration
 	Keep         bool
+	// CostMessages and CostRecipients shape the delivery cost pass: how many
+	// messages each of its two passes sends, and how many distinct recipients
+	// each message of the second pass has.
+	CostMessages   int
+	CostRecipients int
+	// CompressBlobs is "", "on" or "off": whether the server under test is
+	// configured with storage.compress_blobs. Empty leaves the key out, so a
+	// release without it can still be measured.
+	CompressBlobs string
+	// FetchProtocols adds POP3 RETR and web message download to the fetch pass.
+	FetchProtocols bool
 }
 
 func init() {
@@ -67,6 +78,10 @@ func addBenchFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.DurationVar(&o.Settle, "bench-settle", 5*time.Second, "bench: idle wait after a server is ready, before the load and before the idle reading")
 	fs.DurationVar(&o.ReadyTimeout, "bench-ready-timeout", 15*time.Minute, "bench: how long a server may take to become ready (the rebuild start re-indexes all mail and takes minutes)")
 	fs.DurationVar(&o.DrainTimeout, "bench-drain-timeout", 10*time.Minute, "bench: how long the server may take to deliver and index what it accepted")
+	fs.IntVar(&o.CostMessages, "bench-cost-messages", 20, "bench: messages each pass of the delivery cost pass sends, one at a time on a quiet server (0 skips the pass)")
+	fs.IntVar(&o.CostRecipients, "bench-cost-recipients", 4, "bench: distinct recipients on each message of the second cost pass (the first pass has one); at most --users minus 2")
+	fs.StringVar(&o.CompressBlobs, "bench-compress-blobs", "", "bench: \"on\" or \"off\" writes storage.compress_blobs into the server configuration (the seed and the load then store blobs that way); empty leaves the key out, as a release before it needs")
+	fs.BoolVar(&o.FetchProtocols, "bench-fetch-protocols", false, "bench: also time POP3 RETR and the web message download of the small and large message (figures fetch.pop3_* and fetch.web_*); turns the POP3 listeners on")
 	fs.BoolVar(&o.Keep, "bench-keep", false, "bench: keep the scratch directory afterwards (it holds the seeded mail and the generated certificate)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), benchHelp)
@@ -115,6 +130,16 @@ Figures and how each is computed (docs/performance.md has the long form):
                                 bongo_pebble_wal_fsync_seconds_count over the
                                 same window / accepted messages; not measured
                                 when a counter went backwards
+  Raft writes, FSM applies,     a quiet pass after the rebuild start: --bench-cost-messages
+  WAL fsyncs and index commits  messages sent one at a time with one recipient, then
+  per delivered message         again with --bench-cost-recipients distinct recipients,
+  (raft_cost.single and .multi) the same counters read before and after each pass plus
+                                bongo_index_sqlite_commits_total and
+                                bongo_index_bleve_batches_total; sequential on
+                                purpose, because concurrent load merges WAL fsyncs.
+                                Index figures are UserIndex.IndexMail commits (header
+                                and preview writes not counted) and Bleve Index
+                                calls, not measured fsyncs
   disk                          a walk of the data directory after the clean
                                 stop, by component, per message and against
                                 the raw seeded bytes
