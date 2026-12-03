@@ -31,7 +31,7 @@ func (e *benchEnv) once(ctx context.Context, n int, rawBytes, msgs int64, source
 		return nil, err
 	}
 	r := &benchRun{Index: n, Valid: true, NotMeasured: map[string]string{}}
-	x := &benchExtras{Startup: &startupFigures{}, Raft: &raftFigures{}}
+	x := &benchExtras{Startup: &startupFigures{Count: 1}, Raft: &raftFigures{}}
 	pr := newBenchProbe(e.cfg, e.ports)
 
 	// 1. Clean start, timed from exec to ready.
@@ -46,7 +46,7 @@ func (e *benchEnv) once(ctx context.Context, n int, rawBytes, msgs int64, source
 	}
 	x.Startup.CleanMs = ptr(millis(d))
 	time.Sleep(e.o.Settle)
-	x.Idle = &idleFigures{}
+	x.Idle = &idleFigures{Count: 1}
 	x.Idle.CleanResidentMemoryBytes, x.Idle.CleanOpenFDs = e.idleReading(ctx, pr, srv, "clean_", r, sources)
 
 	// 2. The load, with everything that watches it.
@@ -249,6 +249,7 @@ func (e *benchEnv) load(ctx context.Context, runDir string, pr *benchProbe, srv 
 	}
 	r.DrainedIn = x.Delivery.DrainSeconds
 	var why string
+	x.Raft.Messages = accepted
 	x.Raft.WritesPerMessage, why = perMessage(s0.RaftApplyCount, s1.RaftApplyCount, accepted)
 	r.reason("raft.writes_per_message", why)
 	x.Raft.FSMAppliesPerMessage, why = perMessage(s0.FSMApplyCount, s1.FSMApplyCount, accepted)
@@ -317,7 +318,10 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 
 // fetchPass fetches the small and the large message over and over on one
 // connection, timing each whole UID FETCH BODY.PEEK[]. The first few of each
-// are discarded as warm-up.
+// are discarded as warm-up; the rest are benchFetchBlocks blocks of
+// --bench-fetch-count, and each figure is the median of the blocks'.
+// It starts after the settle wait, so the server's work after the drain
+// (flushes, merges, a collection) has had time to finish.
 func (e *benchEnv) fetchPass(ctx context.Context, pr *benchProbe, x *benchExtras) error {
 	var t fetchTargets
 	raw, err := os.ReadFile(filepath.Join(e.dir, "fetch-targets.json"))
@@ -340,6 +344,7 @@ func (e *benchEnv) fetchPass(ctx context.Context, pr *benchProbe, x *benchExtras
 	if err := step(func() error { _, err := c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); return err }); err != nil {
 		return fmt.Errorf("fetch pass select: %s", classNames[classifyIMAP(err, false)])
 	}
+	sleepCtx(ctx, e.o.Settle)
 	x.Fetch = map[string]*fetchFigures{}
 	for _, m := range []struct {
 		name string
@@ -347,7 +352,7 @@ func (e *benchEnv) fetchPass(ctx context.Context, pr *benchProbe, x *benchExtras
 		want int
 	}{{"small", t.Small, benchSmallBytes}, {"large", t.Large, benchLargeBytes}} {
 		var ms []float64
-		for i := range benchFetchWarm + e.o.FetchCount {
+		for i := range benchFetchWarm + benchFetchBlocks*e.o.FetchCount {
 			start := time.Now()
 			var got int
 			err := step(func() error {
@@ -375,7 +380,7 @@ func (e *benchEnv) fetchPass(ctx context.Context, pr *benchProbe, x *benchExtras
 				ms = append(ms, millis(time.Since(start)))
 			}
 		}
-		x.Fetch[m.name] = percentileFigures(ms)
+		x.Fetch[m.name] = blockPercentileFigures(ms, benchFetchBlocks)
 	}
 	if e.o.FetchProtocols {
 		return e.fetchProtocolsPass(ctx, a, t, x)

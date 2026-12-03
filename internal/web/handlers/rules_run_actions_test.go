@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -620,6 +621,83 @@ func TestRuleRunErrorClass(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := ruleRunErrorClass(tt.err); got != tt.want {
 				t.Errorf("class = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRuleRunLogsCountsWithoutFolder pins the one INFO line a run writes: it
+// carries the counts and the duration, and never the run folder's name, a
+// subject or a sender.
+func TestRuleRunLogsCountsWithoutFolder(t *testing.T) {
+	const folder = "Secret Folder"
+	tests := []struct {
+		name        string
+		preview     bool
+		wantChanged float64
+	}{
+		{"preview", true, 2},
+		{"run", false, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newActionEnv(t)
+			if err := e.env.mailboxes.CreateMailbox("u1", folder); err != nil {
+				t.Fatal(err)
+			}
+			for i, subject := range []string{"hit Confidential", "hit Confidential", "other Confidential"} {
+				raw := "From: sender@example.com\r\nSubject: " + subject + "\r\n\r\nbody\r\n"
+				hash, err := e.blobs.Put([]byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				meta := &bongov1.MailMeta{From: "sender@example.com", Subject: subject, ReceivedAt: 1700000000,
+					RawMessage: &bongov1.BlobRef{Hash: hash, Size: int64(len(raw))}}
+				e.putMeta(t, fmt.Sprintf("s%d", i), meta)
+				if _, err := e.env.mailboxes.DeliverMessage("u1", folder, meta, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			logs := &bytes.Buffer{}
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&lockedBuf{b: logs}, nil)))
+			t.Cleanup(func() { slog.SetDefault(old) })
+
+			if _, _, err := tryRunActions(e, actRule(act("flag")), folder, tc.preview); err != nil {
+				t.Fatal(err)
+			}
+			out := logs.String()
+			var line map[string]any
+			n := 0
+			for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+				var rec map[string]any
+				if err := json.Unmarshal([]byte(l), &rec); err != nil {
+					t.Fatalf("log line %q: %v", l, err)
+				}
+				if rec["msg"] == "rules: run" {
+					line = rec
+					n++
+				}
+			}
+			if n != 1 {
+				t.Fatalf("%d 'rules: run' lines, want 1: %s", n, out)
+			}
+			want := map[string]any{
+				"level": "INFO", "user_id": "u1", "rule_id": "r", "preview": tc.preview,
+				"checked": float64(3), "matched": float64(2), "changed": tc.wantChanged, "failed": float64(0),
+			}
+			for k, v := range want {
+				if line[k] != v {
+					t.Errorf("%s = %v, want %v", k, line[k], v)
+				}
+			}
+			if _, ok := line["duration"].(float64); !ok {
+				t.Errorf("duration missing or not a number: %v", line["duration"])
+			}
+			for _, leak := range []string{"Secret", "Folder", "Confidential", "sender@example.com", "folder"} {
+				if strings.Contains(out, leak) {
+					t.Errorf("log carries %q: %s", leak, out)
+				}
 			}
 		})
 	}

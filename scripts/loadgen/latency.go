@@ -58,6 +58,15 @@ func (h *latHist) add(d time.Duration) {
 	storeMax(&h.max, us)
 }
 
+// count is the number of samples, summed from the buckets.
+func (h *latHist) count() int64 {
+	var n int64
+	for i := range h.b {
+		n += h.b[i].Load()
+	}
+	return n
+}
+
 // snapshot copies the histogram into its serialisable form. Count is summed
 // from the buckets read, so the two always agree even during writes.
 func (h *latHist) snapshot() latencyHist {

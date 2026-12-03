@@ -106,14 +106,6 @@ func folderTreeFixture() []templates.FolderShareFolder {
 // never downloads one.
 func folderTreeBrowser(t *testing.T) *rod.Page {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("browser test skipped in short mode")
-	}
-	bin, ok := launcher.LookPath()
-	if !ok {
-		t.Skip("no Chrome/Chromium binary found; the folder tree browser test needs one (it never downloads a browser)")
-	}
-
 	folders := folderTreeFixture()
 	page := templates.FolderSharePage(templates.FolderSharePageData{
 		Folders: folders,
@@ -128,6 +120,26 @@ func folderTreeBrowser(t *testing.T) *rod.Page {
 			t.Errorf("render: %v", err)
 		}
 	})
+	return openBrowserPage(t, mux, "/", folderTreeReadyJS)
+}
+
+// openBrowserPage serves pages and the static files behind the real security
+// headers, opens path in a locally installed headless Chrome and waits until
+// readyJS returns true. Any JavaScript exception on the page fails the test.
+// It skips in short mode or when no Chrome is installed, and never downloads
+// one.
+func openBrowserPage(t *testing.T, pages http.Handler, path, readyJS string) *rod.Page {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("browser test skipped in short mode")
+	}
+	bin, ok := launcher.LookPath()
+	if !ok {
+		t.Skip("no Chrome/Chromium binary found; this browser test needs one (it never downloads a browser)")
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/", pages)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static.Files)))
 	srv := httptest.NewServer(middleware.SecurityHeaders()(mux))
 	t.Cleanup(srv.Close)
@@ -172,14 +184,14 @@ func folderTreeBrowser(t *testing.T) *rod.Page {
 		}
 	})
 
-	if err := p.Navigate(srv.URL + "/"); err != nil {
+	if err := p.Navigate(srv.URL + path); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 	if err := p.WaitLoad(); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if err := p.Wait(rod.Eval(folderTreeReadyJS)); err != nil {
-		t.Fatalf("alpine did not initialise the folder tree: %v", err)
+	if err := p.Wait(rod.Eval(readyJS)); err != nil {
+		t.Fatalf("alpine did not initialise the page: %v", err)
 	}
 	return p
 }

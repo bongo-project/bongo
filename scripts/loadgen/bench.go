@@ -36,6 +36,10 @@ const (
 	benchSmallBytes = 4 << 10
 	benchLargeBytes = 1 << 20
 	benchFetchWarm  = 10
+	// benchFetchBlocks is how many blocks of --bench-fetch-count fetches the
+	// fetch pass times per message size; each figure is the median of the
+	// blocks' figures (blockPercentileFigures).
+	benchFetchBlocks = 5
 )
 
 // benchEnv is what every step of one benchmark shares.
@@ -134,6 +138,9 @@ func benchMain(ctx context.Context, cfg Config, stdout, stderr io.Writer) (*benc
 		return nil, refuse(stderr, "--bench-cost-messages must not be negative and --bench-cost-recipients must be at least 1")
 	case o.Threshold < 0 || o.Settle < 0:
 		return nil, refuse(stderr, "--bench-threshold and --bench-settle must not be negative")
+	}
+	if err := o.Rule.check(); err != nil {
+		return nil, refuse(stderr, "%v", err)
 	}
 	domain, err := checkTestDomain(cfg.TestDomain)
 	if err != nil {
@@ -290,7 +297,7 @@ func (e *benchEnv) run(ctx context.Context) (*benchDoc, int, error) {
 	med, partial := medianFlat(flats)
 	doc.Figures = nestFlat(med)
 	doc.Partial = partial
-	doc.Agreement = checkAgreement(flats, e.o.Threshold)
+	doc.Agreement = checkAgreement(flats, e.o.Threshold, e.o.Rule)
 	doc.NotMeas = map[string]string{}
 	for _, r := range doc.Runs {
 		for k, v := range r.NotMeasured {

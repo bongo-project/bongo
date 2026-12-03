@@ -145,3 +145,39 @@ func mapKeys(m map[int]int64) []int {
 	slices.Sort(k)
 	return k
 }
+
+// TestClientOpQuantileResolution pins the clients summary to the log-linear
+// histogram: a run of 1.1 ms operations must read about 1.1 ms, not the 2.048
+// ms upper edge of a log2 bucket.
+func TestClientOpQuantileResolution(t *testing.T) {
+	tests := []struct {
+		name string
+		d    time.Duration
+	}{
+		{"just above a power of two", 1100 * time.Microsecond},
+		{"just below a power of two", 2000 * time.Microsecond},
+		{"tens of milliseconds", 65 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &clientsRunner{st: newClientStats()}
+			for range 100 {
+				r.st.ok(opLogin, tt.d)
+			}
+			sum := r.summary("x", time.Now(), time.Now(), false)
+			op := sum.Ops[opLogin]
+			want := float64(tt.d) / float64(time.Millisecond)
+			for name, got := range map[string]float64{"p50": op.P50Ms, "p99": op.P99Ms} {
+				if got < want || got > want*1.0625 {
+					t.Errorf("%s = %v ms, want within 6.25%% above %v", name, got, want)
+				}
+			}
+			if op.Count != 100 {
+				t.Errorf("count = %d, want 100", op.Count)
+			}
+			if okN, _ := r.st.totals(); okN != 100 {
+				t.Errorf("totals = %d, want 100", okN)
+			}
+		})
+	}
+}

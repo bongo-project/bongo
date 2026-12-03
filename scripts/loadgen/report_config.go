@@ -63,4 +63,7 @@ type compareOptions struct {
 	Threshold float64
 	// Gate is "agree" or "regression".
 	Gate string
+	// Rule is which measured results may set exit 5 (--gate-min-samples,
+	// --gate-min-latency-ms).
+	Rule gateRule
 }

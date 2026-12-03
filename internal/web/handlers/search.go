@@ -11,6 +11,7 @@ import (
 	"github.com/a-h/templ"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	"github.com/bongo-project/bongo/internal/web/templates"
@@ -88,9 +89,10 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * searchResultsPerPage
 	end := min(offset+searchResultsPerPage, total)
+	locale := middleware.LocaleFromContext(r.Context())
 	if offset < total {
 		for _, hit := range located[offset:end] {
-			if result := h.buildSearchResult(userID, hit); result != nil {
+			if result := h.buildSearchResult(locale, userID, hit); result != nil {
 				results = append(results, *result)
 			}
 		}
@@ -114,7 +116,8 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 // result, not a failure; failed is set when the index refused the query.
 // capped is set when the index returned the limit's worth of hits, counted
 // before the hits are located, so a capped list whose unlocatable hits were
-// dropped is still marked as cut off.
+// dropped is still marked as cut off. A failure to find the hits' folders is a
+// failure too (class locate), never an empty list.
 func (h *SearchHandler) results(userID, query string) (located []locatedHit, capped, failed bool) {
 	if len(store.PlainSearchWords(query)) == 0 || h.search == nil {
 		return nil, false, false
@@ -130,7 +133,13 @@ func (h *SearchHandler) results(userID, query string) (located []locatedHit, cap
 		slog.Warn("web: search failed", "user_id", userID, "error_class", class)
 		return nil, false, true
 	}
-	return h.locateHits(userID, hits), len(hits) >= searchResultLimit, false
+	located, err = h.locateHits(userID, hits)
+	if err != nil {
+		// The error text is not logged: only that locating failed.
+		slog.Warn("web: search failed", "user_id", userID, "error_class", "locate")
+		return nil, false, true
+	}
+	return located, len(hits) >= searchResultLimit, false
 }
 
 // moveTargets are the real folders of the user a result can be moved to, in
@@ -165,11 +174,11 @@ type locatedHit struct {
 // locateHits keeps the hits that are in a folder of the user, in relevance
 // order, each with its folder and uid. A guid in no folder (expunged) is
 // dropped. A guid in several folders takes the first row ListGUIDMessages
-// returns, which is a stable order. Without a locator, or on an error, there
-// are no results: a hit is never given a guessed folder.
-func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) []locatedHit {
+// returns, which is a stable order. Without a locator there are no results,
+// and a lookup error is returned: a hit is never given a guessed folder.
+func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) ([]locatedHit, error) {
 	if h.locator == nil || len(hits) == 0 {
-		return nil
+		return nil, nil
 	}
 	guidSet := make(map[string]bool, len(hits))
 	for _, hit := range hits {
@@ -177,7 +186,7 @@ func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) []l
 	}
 	msgs, names, _, err := h.locator.ListGUIDMessages(userID, guidSet, nil, nil, 0, maxMessagePageLimit)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("locating search hits: %w", err)
 	}
 	type where struct {
 		mailbox string
@@ -196,10 +205,12 @@ func (h *SearchHandler) locateHits(userID string, hits []store.SearchResult) []l
 			located = append(located, locatedHit{hit.GUID, w.mailbox, w.uid, w.msg})
 		}
 	}
-	return located
+	return located, nil
 }
 
-func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templates.MessageSummary {
+// buildSearchResult reads one hit's display fields from Pebble. A message with
+// no subject shows the locale's placeholder.
+func (h *SearchHandler) buildSearchResult(locale, userID string, hit locatedHit) *templates.MessageSummary {
 	key := fmt.Sprintf("/user/%s/mail/%s", userID, hit.guid)
 	data, err := h.pebble.Get([]byte(key))
 	if err != nil {
@@ -219,7 +230,7 @@ func (h *SearchHandler) buildSearchResult(userID string, hit locatedHit) *templa
 		Date:     time.Unix(meta.ReceivedAt, 0),
 	}
 	if summary.Subject == "" {
-		summary.Subject = "(no subject)"
+		summary.Subject = i18n.T(locale, "quarantine.noSubject")
 	}
 	if hit.msg != nil {
 		summary.Seen = hit.msg.Flags&store.FlagSeen != 0

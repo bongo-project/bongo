@@ -150,9 +150,12 @@ func classifyTransport(err error) errClass {
 	return classOther
 }
 
-// opStat is one operation's latency histogram and error tally.
+// opStat is one operation's latency histogram and error tally. The histogram
+// is the log-linear one (about 6% resolution): with log2 buckets a percentile
+// near a bucket edge jumped by 2x between two runs of the same build, which no
+// agreement check within 10% can absorb.
 type opStat struct {
-	h    hist
+	h    latHist
 	errs [numClasses]atomic.Int64
 }
 
@@ -192,7 +195,7 @@ func (s *clientStats) idleDown() { s.idleOpen.Add(-1) }
 // totals returns the successes and errors over every operation.
 func (s *clientStats) totals() (okN, errN int64) {
 	for _, o := range s.ops {
-		okN += o.h.n.Load()
+		okN += o.h.count()
 		for c := range o.errs {
 			errN += o.errs[c].Load()
 		}

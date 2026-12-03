@@ -53,7 +53,11 @@ func newSearchFixture(t *testing.T) *searchFixture {
 			if user == "" {
 				user = "user1"
 			}
-			next.ServeHTTP(w, req.WithContext(middleware.WithUserContext(req.Context(), user, user+"@example.com")))
+			ctx := middleware.WithUserContext(req.Context(), user, user+"@example.com")
+			if loc := req.Header.Get("X-Test-Locale"); loc != "" {
+				ctx = middleware.WithLocale(ctx, loc)
+			}
+			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	})
 	r.Get("/search", sh.Search)

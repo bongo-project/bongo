@@ -333,9 +333,8 @@ takes a Pebble checkpoint into a temporary directory under `os.TempDir`, and
 `fsmSnapshot.Persist` writes that checkpoint as one tar file,
 `raft-snapshots/<id>/state.bin`, write-ahead log included, then removes the
 temporary directory. The loader writes none, so the figures above do not
-include them. The soak measured them:
-at most one finished snapshot on disk at each sample, at most 14.7 MiB in the
-medium run.
+include them. The soak measured them: two finished snapshots on disk (raft
+keeps two), 13.1 MiB for the two at most in the medium run.
 
 The spool holds mail only while it is in flight (accepted and not yet
 delivered). It is empty after every load, and reads zero.
@@ -1194,10 +1193,11 @@ expunged, and what a node should be sized for beyond the mail it holds. The
 answer is in three parts: a soak that drives deletes through the whole
 chain, a decision on how SQLite returns pages, and a per-component disk figure
 the server publishes. Every figure below is from a run on the machine in
-"Machine and version" (Apple M3 Max, macOS, **APFS**), on a build of
-`v0.18.0-33-g47077a1b` with this change, and from the command shown. **Linux
-ext4 figures are still to come**: block rounding, `fsync` cost and the time
-Pebble and Bleve take to settle may all differ there.
+"Machine and version" (Apple M3 Max, macOS 27.2.1, **APFS**), from the command
+shown; the soak tables are from a build of `742959d4` (v0.18.0-42) with the
+Pebble split described below, the SQLite figures from `v0.18.0-33-g47077a1b`.
+**Linux ext4 figures are still to come**: block rounding, `fsync` cost and the
+time Pebble and Bleve take to settle may all differ there.
 
 ### What the server reports
 
@@ -1217,7 +1217,7 @@ overlap:
 
 | Component | How it is measured | Notes |
 |---|---|---|
-| `pebble` | Pebble's own disk counter (tables, write-ahead log, manifests, obsolete files not yet deleted), minus `raft_log` | includes the write-ahead log, live and closed-but-not-yet-reused, so it climbs while memtables fill and need not fall at a flush |
+| `pebble` | Pebble's own disk counter (tables, write-ahead log, manifests, obsolete files not yet deleted), minus `raft_log` | includes the write-ahead log, live and closed-but-kept-for-reuse, so it climbs while memtables fill and need not fall at a flush. `bongo_pebble_disk_bytes{part}` splits the whole data Pebble into `tables`, `tables_obsolete`, `wal`, `wal_obsolete` and `other` from Pebble's counters at scrape time, with `bongo_pebble_wal_files` and `bongo_pebble_flushes_total` beside it (docs/load-testing.md) |
 | `raft_log` | Pebble's estimate for the `_raft/log/` key range | sstable bytes only: not the memtable or the log, so an under-estimate that moves in steps |
 | `raft_snapshots` | a walk of `raft-snapshots/` | each snapshot is a Pebble checkpoint tarred into one file, `raft-snapshots/<id>/state.bin`: a full copy of Pebble, write-ahead log included, sharing nothing with `pebble/` on disk, so it is about the size of `pebble` and moves with it. Zero in the dev role (snapshots are in memory) |
 | `blobs` | the blob store's own incremental counters | absent until they are seeded, never a walk of the tree. File sizes as stored (after compression, if it is on), not blocks, so a little under the allocated figure |
@@ -1234,20 +1234,46 @@ against 16.85 MiB in round 1 of the quick run, 134.1 against 120.8 in the
 medium run), because the server's counters are file sizes and the walk counts
 blocks.
 
-### Pebble's figure includes the write-ahead log
+### Pebble's figure includes the write-ahead log, measured
 
 `TestPebbleDiskSpaceUsage` (`internal/store`) writes 40 small keys with nothing
 flushed and shows the figure rising by at least their size while the table
 bytes stay zero; after a flush it shows a table written and the live log
-smaller. It does not show the total falling, and it need not: Pebble's figure
-also counts a closed log (`WAL.ObsoletePhysicalSize`) until Pebble reuses it
-for a new log or deletes it, so a flush moves log bytes into the tables without
-freeing the old log at once. A node that writes a lot of small records
-therefore shows `pebble` climbing while memtables fill, and levelling only once
-closed logs are reused or deleted. That is the reading of both soaks below, and
-why the round-1 test is not enough for it on its own (see the verdicts); the
-soak does not yet report the log and the tables separately, so it is inferred,
-not measured.
+smaller. Pebble's figure also counts a closed log (`WAL.ObsoletePhysicalSize`)
+until Pebble reuses it for a new log or deletes it, so a flush moves log bytes
+into the tables without freeing the old log.
+
+The server now publishes the split, from Pebble's in-memory counters at each
+scrape (`bongo_pebble_disk_bytes{part}`: `tables`, `tables_obsolete`, `wal`,
+`wal_obsolete`, `other`; `bongo_pebble_wal_files{state}`;
+`bongo_pebble_flushes_total`), and the soak records it every round. The parts
+add up to Pebble's own figure (`TestPebbleDiskParts`,
+`TestPebbleDiskPartsRealDatabase` in `internal/observability`). The quick soak
+below shows what the `pebble` climb is (MiB, whole data Pebble):
+
+| round | tables | live log | closed logs kept | log files live / kept | flushes |
+|---|---|---|---|---|---|
+| 1 | 0.28 | 0.90 | 0.00 | 2 / 0 | 0 |
+| 3 | 0.28 | 1.96 | 0.00 | 2 / 0 | 0 |
+| 4 | 0.49 | 0.50 | 1.99 | 1 / 2 | 1 |
+| 9 | 0.49 | 3.17 | 1.99 | 1 / 2 | 1 |
+| 10 | 0.25 | 0.22 | 5.32 | 1 / 2 | 2 |
+| 16 | 0.25 | 3.36 | 5.32 | 1 / 2 | 2 |
+
+The tables stay between 0.25 and 0.49 MiB for all sixteen rounds; the climb is
+the log, about 0.53 MiB a round, which a flush moves into a table (round 4: the
+live log falls to 0.50 and the closed 1.99 MiB log is kept; round 10: the same
+with 5.32 MiB kept) without the total falling. The `other` part (manifest and
+options file) stayed under 0.01 MiB. So the reading in the earlier soaks, that
+the climb is the write-ahead log filling to a flush, is now measured.
+
+The log is bounded by Pebble's configuration, not by the mail: a memtable
+rotates to a new log at `MemTableSize` (4 MiB, Pebble v1's default; Bongo sets
+neither option), at most `MemTableStopWritesThreshold` (2) memtables wait for a
+flush before writes stall, and a flushed log is kept for reuse by the log
+recycler (at most `MemTableStopWritesThreshold + 1` = 3) or deleted. That is at
+most 6 log files of about 4 MiB: about 26 MiB with 10% for framing. The soaks
+peaked at 3 files and 8.68 MiB (quick) and 10.65 MiB (medium).
 
 ### The soak
 
@@ -1271,6 +1297,40 @@ after round 1 and at most 1.05 times its size one round earlier. The report also
 says whether a component is **levelled**: its last three rounds within 10% of
 each other. Only ratios are used.
 
+`pebble` and `raft_snapshots` are judged on their parts when the server
+publishes them (`soakPebbleVerdict`, `scripts/loadgen/soak_verdict.go`). Their
+total holds the write-ahead log, which climbs until a flush and does not fall
+after it, so a round 1 taken before a flush is no baseline, and the total
+failed the test in every earlier run without anything growing. The parts are
+judged separately, and neither test is looser than the plain one on what it
+judges:
+
+- **The log** (live plus closed logs kept) must stay within its configured
+  bound in every round: at most 6 files and about 26 MiB (above). A log that is
+  not recycled or deleted exceeds it within a few memtables.
+- **The data** (tables, tables awaiting deletion and the manifest, less
+  `raft_log`, which the entry count bounds) takes the 1.10x test against the
+  first round with more flushes than round 1, when what the soak wrote has
+  reached the tables. Its "still growing" test asks whether the final round is
+  a new high, more than 1.05 times every round from that baseline on, rather
+  than more than the round before: a flush adds a level 0 table and a later
+  compaction folds it away, so the data saws (medium run: 1.31, 1.28, 1.24,
+  0.89, 1.21 MiB), and a fall followed by the next rise is not growth. A climb
+  makes every round a new high and fails as before. A run with no flush after
+  round 1, or with fewer than three rounds from that baseline, is not judged
+  and does not pass: run more rounds.
+- **Snapshots** are judged the same way per snapshot from the tar headers of
+  each `state.bin` (`.sst` tables, `.log` logs, the rest): the copied log
+  against the same bound, the tables and manifest by the ratio test from the
+  same baseline, and at most 2 finished snapshots on disk, which is what raft
+  keeps.
+
+`TestSoakPebbleVerdict` and `TestSoakSnapshotVerdict` hold the cases: the quick
+run's shape passes on its parts and fails the plain test on its total; data
+growing after a flush, a new high at the end, a log above its file or byte
+bound, a third snapshot and growing snapshot tables all fail; a run with no
+flush after round 1 is not judged.
+
 The soak needs a server built with the `soakhooks` tag, which makes the blob
 garbage collector's interval and minimum age (a constant 15 minutes and 1 hour
 in a release) and the disk sample's interval come from the environment:
@@ -1287,7 +1347,7 @@ deleted on the one after, and `Stats` bytes fall.
 Commands, from the repository root:
 
 ```sh
-make soak SCALE=quick ROUNDS=8 OUT=soak-quick.json
+make soak SCALE=quick ROUNDS=16 OUT=soak-quick.json
 make soak SCALE=medium ROUNDS=6 SOAKFLAGS="--soak-raft-threshold 0 --soak-raft-trailing 0" OUT=soak-medium.json
 make soak SCALE=quick ROUNDS=6 SOAKFLAGS="--soak-max-open-indexes 2" OUT=soak-few-indexes.json
 ```
@@ -1295,75 +1355,98 @@ make soak SCALE=quick ROUNDS=6 SOAKFLAGS="--soak-max-open-indexes 2" OUT=soak-fe
 The first two use the garbage collector at 30 seconds and a minimum age of 1
 minute, Raft `snapshot_threshold` 1,024 and `trailing_logs` 512 with a 10
 second check (the first), and the server defaults (the second, 40 accounts of
-100 messages). A round is about 2.5 minutes at the quick scale. The reports
-(JSON and Markdown) are not committed.
+100 messages). A round is about 3 minutes at the quick scale (16 rounds: 47
+minutes) and 7 to 8 at the medium scale (46 minutes). Both ran on
+`742959d4` with the Pebble split, on 2026-12-03, with other jobs on the machine
+(sizes do not depend on it). The reports (JSON and Markdown) are not
+committed.
 
-**Quick, 8 rounds** (MiB; the numbers in the "start" row are the seeded data,
-before any round):
+The numbers in the "start" row are the seeded data, before any round. The
+"of which log" column is `wal` plus `wal_obsolete` from the Pebble split
+(the whole data Pebble's log, which `pebble` holds because `raft_log` is
+only sstable bytes).
 
-| round | pebble | blobs | sqlite | search | raft_log | raft_snapshots | raft log entries |
-|---|---|---|---|---|---|---|---|
-| start | 0.11 | 65.32 | 1.07 | 104.79 | 0.17 | 0.00 | 654 |
-| 1 | 1.01 | 16.85 | 7.09 | 108.07 | 0.17 | 0.61 | 1,410 |
-| 2 | 1.54 | 13.28 | 6.82 | 73.52 | 0.17 | 1.91 | 1,217 |
-| 3 | 2.08 | 12.09 | 6.72 | 57.53 | 0.17 | 3.27 | 1,049 |
-| 4 | 2.74 | 10.77 | 6.48 | 35.96 | 0.27 | 2.83 | 845 |
-| 5 | 3.27 | 10.19 | 6.48 | 27.15 | 0.27 | 2.36 | 705 |
-| 6 | 3.80 | 10.17 | 6.47 | 25.11 | 0.27 | 3.55 | 568 |
-| 7 | 4.33 | 10.18 | 6.46 | 24.46 | 0.27 | 3.55 | 1,461 |
-| 8 | 4.87 | 10.17 | 6.45 | 23.33 | 0.27 | 4.77 | 1,278 |
+**Quick, 16 rounds** (MiB):
+
+| round | pebble | of which log (live + kept) | blobs | sqlite | search | raft_log | raft_snapshots | snapshots on disk | raft log entries |
+|---|---|---|---|---|---|---|---|---|---|
+| start | 0.11 | 0.00 | 65.32 | 1.07 | 105.23 | 0.17 | 0.00 | 0 | 652 |
+| 1 | 1.01 | 0.90 | 18.90 | 6.65 | 107.63 | 0.17 | 0.59 | 1 | 1,462 |
+| 2 | 1.54 | 1.43 | 15.33 | 6.51 | 73.08 | 0.17 | 1.97 | 2 | 1,124 |
+| 3 | 2.07 | 1.96 | 14.13 | 6.54 | 57.09 | 0.17 | 3.43 | 2 | 916 |
+| 4 | 2.73 | 2.50 | 10.75 | 6.37 | 41.81 | 0.26 | 2.98 | 2 | 764 |
+| 5 | 3.27 | 3.03 | 10.19 | 6.37 | 26.62 | 0.26 | 2.44 | 2 | 596 |
+| 6 | 3.80 | 3.56 | 10.17 | 6.42 | 24.57 | 0.26 | 2.44 | 2 | 1,487 |
+| 7 | 4.33 | 4.09 | 10.18 | 6.41 | 23.93 | 0.26 | 3.68 | 2 | 1,274 |
+| 8 | 4.86 | 4.63 | 10.17 | 6.40 | 22.89 | 0.26 | 5.14 | 2 | 854 |
+| 9 | 5.40 | 5.16 | 10.18 | 6.37 | 22.89 | 0.26 | 6.61 | 2 | 649 |
+| 10 | 5.67 | 5.54 | 10.17 | 6.37 | 22.88 | 0.12 | 4.11 | 2 | 512 |
+| 11 | 6.14 | 6.01 | 10.18 | 6.36 | 22.87 | 0.12 | 4.11 | 2 | 1,405 |
+| 12 | 6.68 | 6.54 | 10.17 | 6.34 | 22.86 | 0.12 | 1.64 | 2 | 1,100 |
+| 13 | 7.21 | 7.07 | 10.18 | 6.34 | 22.86 | 0.12 | 3.08 | 2 | 777 |
+| 14 | 7.75 | 7.61 | 10.17 | 6.32 | 22.86 | 0.12 | 4.44 | 2 | 626 |
+| 15 | 8.28 | 8.14 | 10.18 | 6.33 | 22.85 | 0.12 | 4.44 | 2 | 1,517 |
+| 16 | 8.81 | 8.68 | 10.17 | 6.34 | 22.85 | 0.12 | 5.77 | 2 | 1,168 |
 
 **Medium, 6 rounds, server defaults for Raft** (MiB):
 
-| round | pebble | blobs | sqlite | search | raft_log | raft_snapshots | raft log entries |
-|---|---|---|---|---|---|---|---|
-| start | 0.85 | 549.13 | 4.64 | 846.61 | 1.26 | 0.00 | 4,294 |
-| 1 | 8.23 | 120.77 | 18.18 | 882.54 | 2.17 | 4.54 | 15,392 |
-| 2 | 10.99 | 89.54 | 18.16 | 601.26 | 2.74 | 10.40 | 13,175 |
-| 3 | 11.61 | 73.80 | 18.20 | 451.96 | 1.07 | 14.06 | 11,991 |
-| 4 | 11.91 | 55.04 | 18.12 | 266.89 | 1.63 | 14.65 | 10,240 |
-| 5 | 11.55 | 48.29 | 18.07 | 154.18 | 1.30 | 14.65 | 17,671 |
-| 6 | 11.87 | 46.60 | 18.05 | 135.34 | 1.84 | 13.08 | 12,066 |
+| round | pebble | of which log (live + kept) | blobs | sqlite | search | raft_log | raft_snapshots | snapshots on disk | raft log entries |
+|---|---|---|---|---|---|---|---|---|---|
+| start | 0.84 | 0.00 | 549.13 | 4.64 | 846.93 | 1.25 | 0.00 | 0 | 4,294 |
+| 1 | 8.23 | 7.25 | 121.74 | 18.02 | 880.16 | 2.17 | 3.75 | 1 | 12,327 |
+| 2 | 11.30 | 9.98 | 90.82 | 18.08 | 599.77 | 2.76 | 10.72 | 2 | 10,240 |
+| 3 | 11.61 | 10.65 | 73.04 | 18.00 | 453.62 | 1.65 | 10.72 | 2 | 17,671 |
+| 4 | 11.91 | 10.65 | 54.34 | 18.05 | 259.48 | 2.22 | 13.14 | 2 | 13,809 |
+| 5 | 11.56 | 10.65 | 47.75 | 18.01 | 150.59 | 1.63 | 13.14 | 2 | 21,240 |
+| 6 | 11.87 | 10.65 | 46.09 | 18.01 | 129.90 | 2.18 | 12.28 | 2 | 17,451 |
 
 The spool was empty (under a block) at every sample in every run.
 
 **What it shows.**
 
 - **Blobs go down through the garbage collector.** 65.3 to 10.2 MiB (quick)
-  and 549 to 46.6 MiB (medium). The seeded mail is larger than the mail the
+  and 549 to 46.1 MiB (medium). The seeded mail is larger than the mail the
   soak writes back, so the fall is the deleted seed plus the refilled folders;
   what the soak establishes is that the figure stops falling once the old
-  blobs are gone (quick: 10.19, 10.17, 10.18, 10.17 over the last four rounds)
-  and that deleting and re-adding the same amount of mail does not grow it.
+  blobs are gone (quick: 10.17 or 10.18 MiB in every round from 6 to 16) and
+  that deleting and re-adding the same amount of mail does not grow it.
   Verdict: bounded in both runs.
-- **SQLite stays flat.** 6.45 to 7.09 MiB (quick) and 18.05 to 18.20 (medium),
+- **SQLite stays flat.** 6.32 to 6.65 MiB (quick) and 18.00 to 18.08 (medium),
   most of it the write-ahead logs of the open databases (bounded at 200 pages
   each by `wal_autocheckpoint`). The auto_vacuum decision below is about the
   file shrinking when rows go; the soak's workload replaces what it deletes, so
   it shows no growth rather than a fall. Verdict: bounded in both runs.
-- **Bleve shrinks, slowly.** 108 to 23.3 MiB (quick) and 883 to 135 MiB
-  (medium), still falling at the end of the medium run (0.88 of the round
-  before). A per-user index merges its segments while it is open, so the fall is
-  the account being worked on again each round, a few rounds after the delete.
-  Verdict: bounded (final / round 1 is 0.22 and 0.15), but the medium run had
-  not finished settling; it does not show where the index stops.
-- **Pebble and the snapshots climb and then level, and fail the round-1 test.**
-  Quick: pebble 1.01 to 4.87 MiB over eight rounds, still climbing about 0.5 MiB
-  a round at the end; medium: 8.23, 10.99, 11.61, 11.91, 11.55, 11.87, levelled
-  within 3% over the last four rounds. `raft_snapshots` tracks `pebble` (14.65 against 11.91 at the
-  largest), as it should: each snapshot is a tarred copy of a Pebble
-  checkpoint, write-ahead log included; one finished snapshot was on disk at every sample, and raft
-  keeps two. Neither is read as a leak: the reading is the write-ahead log
-  filling to a flush (see above), inferred and not measured. The quick run's eight rounds did not reach that point, so
-  its Pebble figure was still rising when it stopped, and the verdict for
-  `pebble` and `raft_snapshots` is **not bounded by the stated test** in both
-  runs: round 1 was taken while the log was filling, so the final is 1.44 to
-  4.8 times it. The medium series is the evidence that it levels; a longer run
-  at the quick scale would be needed to show the same there, and none was run.
+- **Bleve shrinks, slowly.** 108 to 22.9 MiB (quick, level from round 8) and
+  880 to 130 MiB (medium), still falling at the end of the medium run (0.86 of
+  the round before). A per-user index merges its segments while it is open, so
+  the fall is the account being worked on again each round, a few rounds after
+  the delete. Verdict: bounded (final / round 1 is 0.21 and 0.15), but the
+  medium run had not finished settling; it does not show where the index stops.
+- **Pebble: the data is flat, the climb is the log, and both are bounded.**
+  The total climbs (quick: 1.01 to 8.81 MiB over sixteen rounds, about 0.53 MiB
+  a round; medium: 8.23 to 11.87, level from round 2) and would fail the plain
+  test, as it did in every earlier run. The split shows why: the log is 8.68 of
+  the 8.81 MiB at the end of the quick run and 10.65 of 11.87 in the medium run,
+  in at most 3 files (bound: 6 files, about 26 MiB). The data (tables less the
+  Raft log) is 0.24 MiB after round 4 and 0.14 MiB at the end (quick), and 1.33
+  MiB after round 2 and 1.22 MiB at the end (medium), sawing between 0.89 and
+  1.33 MiB as flushes add level 0 tables and compactions fold them away.
+  Verdict on the parts: **bounded in both runs** (data final over baseline 0.57
+  and 0.92; final over the earlier high 0.57 and 0.92).
+- **Snapshots: two on disk, bounded.** Raft keeps two finished snapshots, and
+  two were on disk from round 2 on in both runs. (The soak used to count the
+  snapshot store's `snapshots` directory itself, so earlier runs read one
+  snapshot whatever was there; it now counts the snapshots in it.) Each is a
+  tarred Pebble checkpoint: tables, the live log copied, and the manifest. The
+  copied log is what moved `raft_snapshots` (quick: 1.64 to 6.61 MiB, with up
+  to 5.59 MiB of log); the tables and manifest per snapshot were 0.25 MiB at
+  the end against 0.39 after round 4 (quick) and 2.58 against 3.62 after round
+  2 (medium). Verdict on the parts: **bounded in both runs**.
 - **Raft log bytes** are an sstable estimate that steps with each compaction
-  (1.07 to 2.74 MiB at the defaults) and fails the "still growing" test in the
-  medium run's last round (1.84 against 1.30). The bound that matters is the
-  entry count, below.
+  (1.63 to 2.76 MiB at the defaults) and fail the plain "still growing" test in
+  the medium run's last round (2.18 against 1.63), so `make soak` at the
+  medium scale still exits 5 on `raft_log` alone. The bound that matters is
+  the entry count, below.
 
 ### Raft log and snapshots on one node
 
@@ -1372,22 +1455,36 @@ v1.8.0 removes entries up to the lesser of the snapshot index and the last
 index less `TrailingLogs` at each snapshot, and a snapshot fires when
 `snapshot_threshold` entries have been added, checked every `snapshot_interval`.
 So the log should hold between `trailing_logs` and `trailing_logs +
-snapshot_threshold` entries. Measured, with the entry count read from
-`bongo_raft_log_entries` after every round:
+snapshot_threshold` entries, plus whatever is written between two checks of the
+threshold (one `snapshot_interval`, 120 seconds by default). Measured, with the
+entry count read from `bongo_raft_log_entries` after every round:
 
-| Run | Bound | Entries seen | Snapshots on disk |
+| Run | Bound without the interval | Entries seen | Snapshots on disk |
 |---|---|---|---|
-| `snapshot_threshold` 1,024, `trailing_logs` 512 (quick, 8 rounds) | 512 to 1,536 | 568 to 1,461 | 1 |
-| server defaults, 8,192 and 10,240 (medium, 6 rounds) | 10,240 to 18,432 | 10,240 to 17,671 | 1 |
+| `snapshot_threshold` 1,024, `trailing_logs` 512, 10 s check (quick, 8 rounds, v0.18.0-33) | 512 to 1,536 | 568 to 1,461 | not measured (see below) |
+| server defaults, 8,192 and 10,240, 120 s check (medium, 6 rounds, v0.18.0-33) | 10,240 to 18,432 | 10,240 to 17,671 | not measured |
+| quick, 16 rounds (`742959d4`) | 512 to 1,536 | 512 to 1,517 | 2 from round 2 |
+| medium, 6 rounds (`742959d4`) | 10,240 to 18,432 | 10,240 to **21,240** | 2 from round 2 |
 
-Both stay inside the bound (each run's minimum is its `trailing_logs`: 10,240
-is exactly raft's own default), and the log bytes (the sstable estimate) stayed
-between 0.17 and 0.27 MiB for the small retention and between 1.07 and 2.74 MiB
-at the defaults. The estimate fell back between rounds (2.74 to 1.07 MiB
-between rounds 2 and 3 of the medium run) without any manual compaction: the
-deleted range is dropped by Pebble's own compactions, so no manual `Compact` was
-added. The snapshot directory held at most one finished snapshot at each sample
-and was at most 14.7 MiB (medium).
+The minimum is each run's `trailing_logs` (10,240 is exactly raft's own
+default). The second medium run went 2,808 entries above `trailing_logs +
+snapshot_threshold` in round 5: the threshold is checked every 120 seconds at
+the defaults, and the soak's writes in that interval landed on top. So the
+bound is `trailing_logs + snapshot_threshold` plus one interval's writes, not
+the sum alone; it stays a bound (the next check snapshots and truncates; round
+6 read 17,451). The log bytes (the sstable estimate) stayed between 0.12 and
+0.27 MiB for the small retention and between 1.07 and 2.76 MiB at the
+defaults, and fell back between rounds without any manual compaction: the
+deleted range is dropped by Pebble's own compactions, so no manual `Compact`
+was added.
+
+Snapshots on disk: raft keeps two finished snapshots, and the `742959d4` runs
+saw two from round 2 on, 13.1 MiB for both at most (medium). The earlier runs
+recorded one at every sample, but the soak then counted the store's
+`snapshots` directory (raft's file store keeps its snapshots one level down,
+`raft-snapshots/snapshots/<id>/`), so it read one whatever was there;
+`TestSnapshotStoreLayout` now writes snapshots with raft's own store and checks
+the count.
 
 So the log is bounded at the defaults, as `compactLogs` says. The comment on
 `TrailingLogs` in `internal/config` and the startup warning in `applyRaftTuning`
@@ -1498,9 +1595,10 @@ mix, and add the following to a figure from either.
 | Headroom for | How much | Basis |
 |---|---|---|
 | Garbage collection lag | the mail you expect to delete in one go, for up to the minimum age (1 hour, counted from the message's arrival) plus three 15-minute ticks (45 minutes) | a deleted message's metadata is removed on the second tick after it is old enough and its blob on the tick after that (`TestExpungeToBlobDeletionChain`; the soak at 30 seconds and 1 minute); emptying a 20 GiB mailbox needs the 20 GiB for that long |
-| Pebble and its write-ahead log | about 12 MiB at 6,000 messages with the defaults (11.9 MiB at the largest); it scales with writes between flushes, not with mail | `pebble` in the medium run |
+| Pebble's write-ahead log | up to about 26 MiB whatever the mail (6 log files of a 4 MiB memtable, live and kept for reuse); 10.65 MiB in 3 files in the medium run | `bongo_pebble_disk_bytes{part="wal"}` and `{part="wal_obsolete"}`; the soak |
+| Pebble's tables | small next to the mail: 1.2 to 1.3 MiB at 6,000 messages, less the Raft log | the same, `part="tables"` |
 | Raft log | at most about 3 MiB at the defaults (2.74 MiB as an sstable estimate at 13,175 entries); more as an unflushed log, which is in `pebble` | `raft_log` and `bongo_raft_log_entries` |
-| Raft snapshots | up to two, each about the size of `pebble` (14.7 MiB with one on disk in the medium run) | `raft_snapshots` |
+| Raft snapshots | two, each Pebble's tables plus its live log at the time (13.1 MiB for both in the medium run, up to 7.1 MiB of it copied log) | `raft_snapshots`; the soak's tar headers |
 | Per-user SQLite write-ahead logs | up to about 200 KiB for each open database (`wal_autocheckpoint`), with at most `storage.max_open_user_dbs` open | the WAL figures above and the soak's `sqlite` |
 | Search index after a large delete | it falls over several rounds of use, not at once, and an account that is not touched again does not fall | the soak, and the Bleve section above |
 | Converting an old SQLite file | up to twice that file, temporarily | `VACUUM` |
@@ -1717,7 +1815,7 @@ keeping the 264 KiB fixed cost of an index, and the blobs by the 54.1% of zstd.
 | Account with no mail | 0.74 KiB compacted (1.44 as left), no per-user file | already met | at most 4 KiB, and no SQLite file or Bleve index until its first message, pinned by a test |
 | Fixed cost of an account that has mail (SQLite plus Bleve, before its mail) | about 390 KiB (128 + 264), 4 files and 2 directories | | at most 100 KiB |
 | Per-user SQLite WAL while open | about 227 KiB after 10 messages, 4.5 MiB after 1,000 | | at most 1 MiB, and none after close |
-| Raft log on one node | between `trailing_logs` and `trailing_logs + snapshot_threshold` entries (10,240 to 18,432 at the defaults); measured 10,240 to 17,671 entries and at most 2.74 MiB as an sstable estimate at the defaults; at most one snapshot on disk, 14.7 MiB | | at most 16 MiB at the defaults for the log, measured by a soak; snapshots measured separately (met on APFS; ext4 to come) |
+| Raft log on one node | between `trailing_logs` and `trailing_logs + snapshot_threshold` entries (10,240 to 18,432 at the defaults); measured 10,240 to 17,671 entries, and 21,240 once when the 120-second threshold check let one interval's writes land on top, and at most 2.76 MiB as an sstable estimate at the defaults; two snapshots on disk, 13.1 MiB for both | | at most 16 MiB at the defaults for the log, measured by a soak; snapshots measured separately (met on APFS; ext4 to come) |
 | Blob compression (open question 6) | zstd saves 54% in blocks on synthetic text and decompresses at 876 MiB/s | after the index work the blobs are about 45% to 65% of the disk, so this is a 25% to 35% cut of it | adopt when it saves at least 20% of blob bytes in blocks on the measured mix and fetch p50 and p99 (small and large, IMAP, POP3 and web) are no worse than 10% by `report-compare`; this replaces the earlier proposal (25% on a real corpus and 1 MiB under 5 ms) and was set by the operator (PRD decision 12). Measured: 54% saved, large-fetch p50 worse by 31% to 77%, so the code is kept and off by default ("Message bodies are stored compactly") |
 | Inodes | 1.63 a message (small), 1.03 (large), 7.3 for an active account | | at most 2 a message and 8 for an active account, whatever layout is chosen |
 
@@ -1738,8 +1836,9 @@ Reasoning, by story:
   of 329 MiB for 1,000 databases).
 - **Bounded storage.** Done by the soak above: the Raft log and the snapshots are
   bounded by the retention, blobs, SQLite and Bleve return towards a steady size
-  after deletes, and Pebble and its snapshots level once the write-ahead log has
-  reached a flush (shown by the medium run; the quick run stopped before that).
+  after deletes, and Pebble's data and its snapshots' tables stay level while
+  its write-ahead log stays within the bound its configuration sets (measured
+  by part in both soaks; the quick soak passes two flushes in 16 rounds).
   The per-component figures are published on `/admin` and `/metrics`.
 - **Compression.** The saving is large on text and nil on attachments, but the
   extra decode pass made large fetches 31% to 77% slower on a warm cache, so it
@@ -1779,10 +1878,10 @@ Reasoning, by story:
   above is the only run with it.
 - **A real mail corpus**, for the text, compression and index figures. The
   compression saving (54% on synthetic text) is the figure most in need of it.
-- **The soak on Linux ext4 and over a longer time**: it ran on APFS for 6 to 8
-  rounds of about 2.5 minutes at the quick scale and 6 at the medium scale. The
-  quick run did not run long enough for Pebble to reach a flush, an account that
-  is deleted from and never touched again was not exercised (see "Bleve"), and
+- **The soak on Linux ext4 and over a longer time**: it ran on APFS for up to
+  16 rounds of about 3 minutes at the quick scale (two Pebble flushes) and 6 at
+  the medium scale. An account that is deleted from and never touched again was
+  not exercised (see "Bleve"), and
   the whole-server `make bench` comparison for `auto_vacuum=FULL` was too noisy to
   read on a shared machine and is to be repeated.
 - **A forced Bleve merge** for an index that is evicted: not measured and not

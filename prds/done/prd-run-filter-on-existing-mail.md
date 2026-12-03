@@ -1,6 +1,6 @@
 # PRD: Run a mail filter on existing mail
 
-Status: draft (research).
+Status: done (v0.19.0, verified 2026-12-03; prds/verification.md).
 Release: **v0.19.0**, with the web search PRD (decided 2026-12-02).
 Checked against `main` at `f571545f` on 2026-12-02.
 
@@ -50,25 +50,25 @@ Decisions taken with the operator (2026-12-02):
 seeing what it will match, so that I can tidy existing mail safely.
 
 **Acceptance Criteria:**
-- [ ] The filter edit page (`/settings/rules/{id}`) has a "Run on existing
+- [x] The filter edit page (`/settings/rules/{id}`) has a "Run on existing
       mail" section with a folder picker (own folders; default INBOX) and a
       "Preview" button. Labels are localised (`rules.runNow`, `rules.runFolder`,
       `rules.runPreview`, `rules.runConfirm`).
-- [ ] Preview (`POST /settings/rules/{id}/run?folder={name}&preview=1`) shows
+- [x] Preview (`POST /settings/rules/{id}/run?folder={name}&preview=1`) shows
       the number of messages that match out of the number checked, up to 10
       samples (subject, sender, date) and the list of actions that will be
       applied, and changes nothing (test: Pebble keys under `/user/{id}/` are
       byte-identical before and after).
-- [ ] The preview has a "Run on {n} messages" button that posts the same
+- [x] The preview has a "Run on {n} messages" button that posts the same
       request without `preview`.
-- [ ] With 16 DMARC reports and 47 other messages in INBOX and the filter
+- [x] With 16 DMARC reports and 47 other messages in INBOX and the filter
       "Subject contains `Report Domain:` -> move to `DMARC`", Run moves exactly
       the 16 reports to `DMARC` and leaves the other 47 in INBOX.
-- [ ] Afterwards the page shows "{n} messages changed" (`rules.runDone`) and,
+- [x] Afterwards the page shows "{n} messages changed" (`rules.runDone`) and,
       when any message failed, "{f} could not be changed" (`rules.runFailed`).
-- [ ] A disabled filter can be run (the user may want to tidy without turning
+- [x] A disabled filter can be run (the user may want to tidy without turning
       it on); the run does not change `enabled`.
-- [ ] The route is in the authenticated, CSRF-protected `rulesGate` group and
+- [x] The route is in the authenticated, CSRF-protected `rulesGate` group and
       is listed in the CSRF router test. The `rules` feature switch
       (`disabled_features`) blocks it as it blocks the rest of the page.
 
@@ -77,17 +77,17 @@ seeing what it will match, so that I can tidy existing mail safely.
 that I am not confused by two buttons that answer differently.
 
 **Acceptance Criteria:**
-- [ ] The "Test" button and `POST /settings/rules/{id}/test`
+- [x] The "Test" button and `POST /settings/rules/{id}/test`
       (`RulesHandler.TestRule`) are removed; the route answers 404 (or 405).
       Its tests are rewritten against Preview, not deleted: every assertion
       they make (match count, samples, actions listed, blob read from raw
       bytes) holds for Preview with folder INBOX.
-- [ ] Preview is offered on the rule list wherever Test was (if anywhere), and
+- [x] Preview is offered on the rule list wherever Test was (if anywhere), and
       on the edit page.
-- [ ] Unused translation keys of the Test UI are removed from every locale
+- [x] Unused translation keys of the Test UI are removed from every locale
       (the i18n completeness test passes); `templates.RuleTestResults` is
       removed or renamed for Preview.
-- [ ] Preview checks the same bounded set Run would (US-004), so its count
+- [x] Preview checks the same bounded set Run would (US-004), so its count
       equals what Run changes on an unchanged folder (test).
 
 ### US-002: Matching is the delivery matching
@@ -95,17 +95,17 @@ that I am not confused by two buttons that answer differently.
 would, so that the filter behaves the same for old and new mail.
 
 **Acceptance Criteria:**
-- [ ] Each message is evaluated with `rules.ParseMessage(store.RawMessageBytes(...))`
+- [x] Each message is evaluated with `rules.ParseMessage(store.RawMessageBytes(...))`
       and `Engine.Matches(rule, ...)` (the single-rule form of the delivery
       matching, which ignores `enabled`), never MailMeta fields; `runRule`
       (`internal/web/handlers/rules_run.go`) is the one loop Preview and Run
       share; `testRuleAgainstMail` is removed with Test (US-005).
-- [ ] `match: any` and `match: all` rules behave as at delivery (table test
+- [x] `match: any` and `match: all` rules behave as at delivery (table test
       with one rule of each kind and two messages).
-- [ ] `stop_processing` has no effect on a run (only one rule is run).
-- [ ] A message whose blob cannot be read is skipped and counted as failed, not
+- [x] `stop_processing` has no effect on a run (only one rule is run).
+- [x] A message whose blob cannot be read is skipped and counted as failed, not
       as a non-match.
-- [ ] Split-attachment and journal-layout messages are matched on their full
+- [x] Split-attachment and journal-layout messages are matched on their full
       raw bytes (`RawMessageBytes` already handles this; pinned by a test with a
       split message whose attachment name is the condition).
 
@@ -114,10 +114,10 @@ would, so that the filter behaves the same for old and new mail.
 existing message.
 
 **Acceptance Criteria (one test each):**
-- [ ] `move`: `MailboxStore.MoveMessage` to the target. A target that does not
+- [x] `move`: `MailboxStore.MoveMessage` to the target. A target that does not
       exist is created first, as delivery does. Moving to the folder the message
       is already in does nothing.
-- [ ] `copy`: copies into the target, creating it if missing, and skips a
+- [x] `copy`: copies into the target, creating it if missing, and skips a
       message already in the target. A same-owner copy keeps the mail guid
       (`applyMailboxCopy`, `internal/store/mailbox.go:387`, sets
       `MailGuid: srcMsg.MailGuid`), so "already there" means the target folder
@@ -125,23 +125,23 @@ existing message.
       once (one listing per target folder per run, not per message). Test: run
       a copy rule twice; the target holds each matched message once and the
       second run reports 0 changed.
-- [ ] A copy into the folder being run over is refused at preview (422,
+- [x] A copy into the folder being run over is refused at preview (422,
       `rules.runCopySelf`), since it would match its own copies on the next run.
-- [ ] `flag`: adds `\Flagged`. `mark_read`: adds `\Seen`.
-- [ ] `tag`: adds the tags through the same path as web tagging, so the
+- [x] `flag`: adds `\Flagged`. `mark_read`: adds `\Seen`.
+- [x] `tag`: adds the tags through the same path as web tagging, so the
       per-user (`MaxTagsPerUser`) and per-message caps apply; a cap failure
       counts the message as failed.
-- [ ] `delete`: moves to Trash, as the web delete does; in Trash itself it does
+- [x] `delete`: moves to Trash, as the web delete does; in Trash itself it does
       nothing (never expunges). Delivery's `delete` rejects new mail; deleting
       stored mail permanently from a filter is out of scope.
-- [ ] `forward`: **never applied.** The preview says "Forward actions are not
+- [x] `forward`: **never applied.** The preview says "Forward actions are not
       run on existing mail" (`rules.runNoForward`) when the rule has one; a
       test asserts the outbound queue is empty after a run of a forward rule.
-- [ ] Several actions apply in the rule's order; a `move` or `delete` is
+- [x] Several actions apply in the rule's order; a `move` or `delete` is
       applied last for each message, so flags and tags land on the message in
       its new folder by guid (test: rule `tag:dmarc` then `move:DMARC` leaves the
       moved message tagged).
-- [ ] The antispam rule that only Junk or Trash targets can override Junk does
+- [x] The antispam rule that only Junk or Trash targets can override Junk does
       not apply: the user picked the folder.
 
 ### US-004: Bounded runs
@@ -149,20 +149,20 @@ existing message.
 cannot hold a node busy.
 
 **Acceptance Criteria:**
-- [ ] A run checks at most `rules.MaxRunMessages` (5000) messages, newest first;
+- [x] A run checks at most `rules.MaxRunMessages` (5000) messages, newest first;
       when the folder holds more, the result says "Checked the newest 5000
       messages" (`rules.runCapped`) and the user can run again (moved messages
       have left the folder).
-- [ ] A run changes at most 1000 messages per request; beyond that it stops and
+- [x] A run changes at most 1000 messages per request; beyond that it stops and
       says how many are left.
-- [ ] One run at a time per user per node: a second request while one is
+- [x] One run at a time per user per node: a second request while one is
       running answers 409 with `rules.runBusy`.
-- [ ] Runs are charged to a per-user budget of 10 an hour (`mail.RateLimiter`,
+- [x] Runs are charged to a per-user budget of 10 an hour (`mail.RateLimiter`,
       in memory, per node), preview included; over it 429 with Retry-After.
-- [ ] The request extends its write deadline (`http.NewResponseController`) to
+- [x] The request extends its write deadline (`http.NewResponseController`) to
       five minutes, as contact import does, and stops cleanly at the deadline,
       reporting the count done.
-- [ ] Logs carry user id, rule id, folder-free counts (checked, matched,
+- [x] Logs carry user id, rule id, folder-free counts (checked, matched,
       changed, failed) and duration; never a subject, sender or folder name.
 
 ## 4. Functional Requirements

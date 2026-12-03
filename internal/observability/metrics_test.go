@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -73,6 +74,9 @@ func TestLoadTestMetricsExported(t *testing.T) {
 		{"bongo_pebble_compactions_in_progress", "gauge"},
 		{"bongo_pebble_l0_sublevels", "gauge"},
 		{"bongo_pebble_wal_fsync_seconds", "histogram"},
+		{"bongo_pebble_disk_bytes", "gauge"},
+		{"bongo_pebble_wal_files", "gauge"},
+		{"bongo_pebble_flushes_total", "counter"},
 		{"bongo_pebble_write_stalls_total", "counter"},
 		{"bongo_pebble_write_stall_seconds_total", "counter"},
 		{"bongo_blobs", "gauge"},
@@ -230,4 +234,143 @@ func TestPebbleSourceClearIsCompareAndSwap(t *testing.T) {
 		}
 	}
 	t.Fatal("bongo_pebble_compactions_total not gathered")
+}
+
+func TestPebbleDiskParts(t *testing.T) {
+	withLevels := func(sizes ...int64) *pebble.Metrics {
+		m := &pebble.Metrics{}
+		for i, sz := range sizes {
+			m.Levels[i].Size = sz
+		}
+		return m
+	}
+	tests := []struct {
+		name string
+		m    func() *pebble.Metrics
+		want map[string]uint64
+	}{
+		{"empty", func() *pebble.Metrics { return &pebble.Metrics{} },
+			map[string]uint64{"tables": 0, "tables_obsolete": 0, "wal": 0, "wal_obsolete": 0, "other": 0}},
+		{"tables over levels", func() *pebble.Metrics { return withLevels(100, 0, 0, 0, 0, 0, 2000) },
+			map[string]uint64{"tables": 2100, "tables_obsolete": 0, "wal": 0, "wal_obsolete": 0, "other": 0}},
+		{"every part", func() *pebble.Metrics {
+			m := withLevels(300, 0, 0, 0, 0, 0, 700)
+			m.Table.ObsoleteSize = 50
+			m.Table.ZombieSize = 5
+			m.WAL.PhysicalSize = 4 << 20
+			m.WAL.Size = 1 << 20 // live data in a recycled log: not what is on disk
+			m.WAL.ObsoletePhysicalSize = 8 << 20
+			m.Compact.InProgressBytes = 42
+			return m
+		}, map[string]uint64{"tables": 1000, "tables_obsolete": 55, "wal": 4 << 20, "wal_obsolete": 8 << 20, "other": 42}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := tt.m()
+			got := pebbleDiskParts(m)
+			var sum uint64
+			for _, p := range PebbleDiskParts {
+				if got[p] != tt.want[p] {
+					t.Errorf("%s = %d, want %d", p, got[p], tt.want[p])
+				}
+				sum += got[p]
+			}
+			if len(got) != len(PebbleDiskParts) {
+				t.Errorf("parts = %v, want exactly %v", got, PebbleDiskParts)
+			}
+			if total := m.DiskSpaceUsage(); sum != total {
+				t.Errorf("parts add up to %d, DiskSpaceUsage is %d", sum, total)
+			}
+		})
+	}
+}
+
+func TestPebbleDiskBytesCollected(t *testing.T) {
+	m := &pebble.Metrics{}
+	m.Levels[0].Size = 3000
+	m.WAL.PhysicalSize = 1000
+	m.WAL.ObsoletePhysicalSize = 2000
+	m.WAL.Files = 1
+	m.WAL.ObsoleteFiles = 2
+	m.Flush.Count = 4
+	unhook := SetPebbleMetricsSource(func() *pebble.Metrics { return m })
+	defer unhook()
+
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(newPebbleCollector())
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	got := map[string]float64{}
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "bongo_pebble_disk_bytes", "bongo_pebble_wal_files":
+			for _, s := range mf.GetMetric() {
+				got[mf.GetName()+"/"+s.GetLabel()[0].GetValue()] = s.GetGauge().GetValue()
+			}
+		case "bongo_pebble_flushes_total":
+			got[mf.GetName()] = mf.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	want := map[string]float64{
+		"bongo_pebble_disk_bytes/tables":          3000,
+		"bongo_pebble_disk_bytes/tables_obsolete": 0,
+		"bongo_pebble_disk_bytes/wal":             1000,
+		"bongo_pebble_disk_bytes/wal_obsolete":    2000,
+		"bongo_pebble_disk_bytes/other":           0,
+		"bongo_pebble_wal_files/live":             1,
+		"bongo_pebble_wal_files/obsolete":         2,
+		"bongo_pebble_flushes_total":              4,
+	}
+	for k, v := range want {
+		if g, ok := got[k]; !ok || g != v {
+			t.Errorf("%s = %v (present %v), want %v", k, g, ok, v)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("gathered %v, want exactly %v", got, want)
+	}
+}
+
+// TestPebbleDiskPartsRealDatabase checks the split against a real database:
+// before a flush the writes are in the log and no table exists; after it a
+// table does; at both points the parts add up to Pebble's own figure.
+func TestPebbleDiskPartsRealDatabase(t *testing.T) {
+	db, err := pebble.Open(t.TempDir(), &pebble.Options{})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	check := func(stage string) map[string]uint64 {
+		t.Helper()
+		m := db.Metrics()
+		parts := pebbleDiskParts(m)
+		var sum uint64
+		for _, p := range PebbleDiskParts {
+			sum += parts[p]
+		}
+		if total := m.DiskSpaceUsage(); sum != total {
+			t.Errorf("%s: parts %v add up to %d, DiskSpaceUsage is %d", stage, parts, sum, total)
+		}
+		if parts["other"] == 0 {
+			t.Errorf("%s: other = 0, want the manifest and options file", stage)
+		}
+		return parts
+	}
+	for i := range 200 {
+		if err := db.Set([]byte("key-"+strconv.Itoa(i)), make([]byte, 512), pebble.Sync); err != nil {
+			t.Fatalf("set: %v", err)
+		}
+	}
+	before := check("before flush")
+	if before["tables"] != 0 || before["wal"] < 200*512 {
+		t.Errorf("before flush: tables %d, wal %d; want no table and at least %d log bytes", before["tables"], before["wal"], 200*512)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if after := check("after flush"); after["tables"] == 0 {
+		t.Errorf("after flush: tables = 0, want the flushed table")
+	}
 }

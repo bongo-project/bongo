@@ -237,8 +237,8 @@ and is removed afterwards unless `--bench-keep` is given or the run failed.
 | Delivered messages a second, index keeping up | Messages the SMTP generator got accepted, over the time from the first send until the pipeline spool (every file under `spool/` except `quarantine/` and `error/`), `bongo_queue_depth` and `bongo_search_index_backlog` were all empty on four looks 250 ms apart. The backlog gauge alone is not enough: when the indexer queue is full the server indexes inline and the gauge stays low. |
 | Drain | The part of that window after the last message was accepted. |
 | Search lag, delivery delay | The delivery probe: one message every 2 s to its own account, timed until visible over IMAP and until found by SEARCH. Under this burst the lag is the index backlog. |
-| IMAP login and command latency, DAV latency | The `clients` summary (p50, p95, p99). Its histogram buckets are powers of two, so a quantile can read up to 2x high and moves in steps of 2x. DAV uses Basic auth with a password check on every request, so its login is the first authenticated request of each DAV client (`dav_login`); the other DAV operations are its commands. |
-| Fetch small, large | 200 repeats of `UID FETCH BODY.PEEK[]` of the 4 KiB and the 1 MiB message on one connection after 10 discarded warm-ups; exact p50 and p99 from the raw samples. |
+| IMAP login and command latency, DAV latency | The `clients` summary (p50, p95, p99), from a log-linear histogram with about 6% resolution (log2 buckets, which read up to 2x high and moved in steps of 2x, before v0.19). DAV uses Basic auth with a password check on every request, so its login is the first authenticated request of each DAV client (`dav_login`); the other DAV operations are its commands. |
+| Fetch small, large | After the settle wait (5 s), 10 discarded warm-ups and then 5 blocks of 200 `UID FETCH BODY.PEEK[]` of the 4 KiB and the 1 MiB message on one connection; p50 and p99 are the median of the 5 blocks' exact p50 and p99, so one block disturbed by the server's background work does not set the figure. Before v0.19 it was one block of 200, straight after the drain. |
 | Startup, clean and rebuild | Time from exec to ready (above). The rebuild start re-indexes all mail before it listens, so it grows with the store. |
 | Resident memory, open files | During the load from the sampler (avg and max), and idle after each start, from `process_resident_memory_bytes` and `process_open_fds`. If the server did not expose them the benchmark reads the process from the operating system and the report names the source. |
 | Raft writes, FSM applies, WAL fsyncs per message | Growth of `bongo_raft_apply_seconds_count`, `bongo_raft_fsm_apply_seconds_count` and `bongo_pebble_wal_fsync_seconds_count` between a scrape before the SMTP load and one after the drain (one process lifetime), over accepted messages. The window also holds the probe's and the clients' writes. A counter that went backwards, or no accepted message, gives "not measured" with the reason, never a number. |
@@ -254,11 +254,134 @@ pair of runs with the report-compare rule (within `--bench-threshold` percent,
 10 by default; 0 against 0 agrees, 0 against anything else does not, a figure
 one run lacks does not). The report lists every figure that disagrees under
 `agreement.disagree`, sets `runs_agree`, and the summary says "runs do not
-agree on: ...". The command then exits 5. There is no noise floor and nothing is
-tuned to make runs agree. Other work on the machine, and the 2x steps of the
-clients' latency buckets, make runs disagree; run the benchmark when the
-machine is quiet, and read an agreeing run as evidence, not a disagreeing one as
-a verdict.
+agree on: ...". The command then exits 5. Nothing is tuned to make runs agree.
+Other work on the machine makes runs disagree; run the benchmark when the
+machine is quiet, and read an agreeing run as evidence, not a disagreeing one
+as a verdict.
+
+Since 2026-12-03 a figure is gated only when it rests on at least
+`--gate-min-samples` samples in both runs (default 100) and, for a latency,
+when the two runs are at least `--gate-min-latency-ms` apart (default 0.1 ms).
+`report-compare` applies the same rule with the same flags. Every figure
+carries its count in the report: a percentile its samples, throughput,
+delivery, Raft and disk figures their messages (`raft.messages` is new), CPU,
+memory and open files during the load the sampler's samples, and the start
+times and idle readings 1 (`startup.count` and `idle.count`, new), because
+each run starts the server once of each kind. The figures below either limit
+are listed under `agreement.informational`, and in the Markdown summary under
+"Figures not gated (informational)", with the reason and whether the runs were
+within the threshold anyway; they never set exit 5. `--gate-min-samples 1`
+gates the single-reading figures again. With the default plan these are 55 of
+115 figures: the client operations (1 to 60 samples a run), the delivery probe
+(7), the quiet-pass cost figures (19 messages a pass of 20 sent), CPU, memory, open
+files and the worst 2-second WAL fsync p99 during the load (38 to 44 sampler
+readings), the start times and the idle readings. The Raft, delivery, SMTP,
+fetch, WAL fsync percentile and disk figures stay gated.
+
+The SMTP p99 under the overload burst stays gated: it rests on 999 samples a
+run (about 10 above the p99), so the rule has no grounds to exclude it, and in
+the reruns below it agreed (118.8 against 122.9 ms and 110.6 against 114.7 ms).
+
+#### Measured on 2026-12-03 with the minimum-sample rule
+
+Commands, from this worktree (main `742959d4` with the uncommitted v0.19
+verify-gap changes, which touch the web search and filter handlers and the
+Pebble metrics, not the delivery path), on the Apple M3 Max (16 CPUs, macOS
+27.2.1, APFS, Go 1.27.4):
+
+```sh
+go build -ldflags "-X github.com/bongo-project/bongo/internal/version.Version=dev \
+  -X github.com/bongo-project/bongo/internal/version.Commit=742959d481bd" -o BIN ./cmd/bongo
+TMPDIR=SCRATCH make bench BONGO=BIN LABEL=main-742959d4 OUT=SCRATCH/bench-main-a.json
+TMPDIR=SCRATCH make bench BONGO=BIN LABEL=main-742959d4 OUT=SCRATCH/bench-main-b.json
+loadgen report-compare --target-allow 127.0.0.1 --test-domain bongo.test \
+  --report-compare-baseline bench-main-a.json --report-compare-candidate bench-main-b.json
+```
+
+Before and after each invocation `top` showed the Docker virtual machine at
+about one core throughout; during the second invocation another session's Go
+test binary (84% of a core, not ours to stop) and a background indexer (66%
+to 84%) also ran, and the one-minute load average reached 9.4.
+
+| | First invocation | Second invocation | Between the two |
+|---|---|---|---|
+| Gated figures that disagree | 0 of 60 (exit 0) | 2 of 60 (exit 5) | 0 of 60 (exit 0) |
+| Informational figures outside 10% | 16 of 55 | 22 of 55 | 14 of 55 |
+
+The second invocation's runs disagreed on delivered messages a second (12.08
+against 14.10, 16.7%) and on the drain (72.6 against 60.8 s), both from 999
+accepted messages, so both stay gated; its first run is the slow one and ran
+while the other session's tests were busy. The other runs gave 13.44, 14.04
+and 14.10 messages a second. Gated figures in the four runs, for reference:
+fetch 1 MiB p50 0.766 to 0.848 ms and p99 1.514 to 1.572 ms, fetch 4 KiB p50
+0.091 to 0.101 ms, SMTP p99 110.6 to 122.9 ms. Informational: the 4 KiB fetch
+p99 (0.210 to 0.311 ms, under the latency floor), clean start 1,590 to 1,959
+ms, rebuild start 57.6 to 65.4 s.
+
+The agreement criterion is therefore **still not met**: three of the four
+comparisons agree on every gated figure, one does not, and on a shared machine
+that cannot be told apart from the server. The recorded baselines below were
+not replaced, and v0.17.0 was not rerun (it was to be rerun only if main
+agreed). Reports: kept outside the repository.
+
+#### Measured on 2026-12-03: the runs still do not agree
+
+Two changes to the harness removed sources of disagreement that were in the
+harness, not the server:
+
+- The clients' latencies came from a log2 histogram: a percentile was the upper
+  edge of a power-of-two bucket and jumped by 2x when the samples sat near an
+  edge (IMAP header fetch p50 16.4 against 8.2 ms in two runs of one build). They now use the
+  log-linear histogram of the SMTP figures, about 6% resolution
+  (`TestClientOpQuantileResolution`).
+- The fetch pass ran straight after the drain, while the server was still
+  flushing and merging, and its p99 of 200 samples was the second-largest
+  sample (9.9 against 2.5 ms for the 1 MiB fetch p99 in two runs of one build). It
+  now settles first and takes 5 blocks of 200, each figure the median of the
+  blocks' (`TestBlockPercentileFigures`).
+
+Then `make bench BONGO=... LABEL=...` (two runs each, the defaults) was run on
+the same machine (Apple M3 Max, 16 CPUs, macOS 27.2.1, APFS, Go 1.27.4) with no
+other test, benchmark or Bongo process running, but with a Docker virtual
+machine using 90% to 175% of a core throughout (sampled with `top` before and
+after each run; it is not ours to stop). Gated figures that disagreed between
+the two runs of one invocation, and between two invocations with
+`report-compare` (default gate, the second against the first):
+
+| Build | Harness | Within each invocation | Between the two invocations |
+|---|---|---|---|
+| main `742959d4` | clients histogram fixed, old fetch pass | 10 and 23 | 14 of 115 |
+| main `742959d4` | both changes | 13 and 18 | 10 of 115 |
+| v0.17.0 `517e6b56` | both changes | 21 and 16 | 13 of 111 |
+
+For comparison, the recorded runs below disagreed on 28 (main) and 38
+(v0.17.0) figures. The agreement criterion is still **not met**. What remains,
+over the four runs with both changes:
+
+- **Percentiles from a handful of samples.** In the 13 seconds of load the
+  clients make 1 whole-message fetch, 5 DAV PUTs and logins, 30 IMAP logins,
+  header fetches and REPORTs and 60 PROPFINDs; the probe sends 7 messages. A
+  p95 or p99 of 5 or 30 samples is the largest sample, and a p50 of 1 is that
+  sample. These are most of the disagreements (DAV PUT p95 and p99 in all four
+  runs, the whole-message fetch in three).
+- **Sub-millisecond fetches.** The 4 KiB fetch p50 was 0.129 against 0.093 ms
+  in the two runs of one invocation, with 1,000 samples each: a difference
+  between server processes (which cores the scheduler gave them), not sampling.
+- **One sample per run**: the clean start (1,228 to 2,142 ms for main) and the
+  idle memory after the rebuild start (1.46 to 3.21 GB for main, 3.18 to 4.99
+  for v0.17.0: it depends on when the Go runtime returns the rebuild's heap to
+  the system).
+- **The SMTP p99 and the worst 2-second WAL fsync p99** under the overload
+  burst (SMTP p99 119 to 139 ms for main, 139 to 188 for v0.17.0; fsync 27.5
+  against 51.2 ms, two adjacent histogram buckets).
+
+The next steps, not taken here: a longer load or more clients so that each
+gated percentile rests on enough samples (or gate a percentile only when
+enough samples lie above it, which changes what `report-compare` gates and is a
+decision for the story), several clean starts per run, and the rerun on a
+quiet Linux machine. The operator then chose the minimum-sample rule; its
+rerun is above. Until then the table below remains an indication, not a
+baseline, and it was not replaced. Reports: kept outside the repository.
 
 ### Checking a change against a baseline
 
@@ -268,7 +391,10 @@ more than the threshold, a figure one report lacks, or a higher error rate.
 Each figure carries a direction (lower is better for latency, memory, open
 files, disk and per-message counts; higher for throughput); a figure with no
 direction counts as worse. The default gate, `agree`, is unchanged: any
-difference outside the threshold, better or worse, exits 5.
+difference outside the threshold, better or worse, exits 5. Both gates
+apply the minimum-sample rule above (`--gate-min-samples`,
+`--gate-min-latency-ms`) and print the figures it does not gate in their own
+table, "not gated (informational)".
 
 ### v0.17.0 against main
 

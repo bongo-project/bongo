@@ -124,6 +124,9 @@ var metricClasses = []struct {
 	{"fetch.*.p99_ms", kindMeasured, dirLower},
 	{"fetch.*.max_ms", kindShown, dirNone},
 	{"fetch.*.count", kindBookkeeping, dirNone},
+	{"startup.count", kindBookkeeping, dirNone},
+	{"idle.count", kindBookkeeping, dirNone},
+	{"raft.messages", kindBookkeeping, dirNone},
 	{"startup.clean_ms", kindMeasured, dirLower},
 	{"startup.rebuild_ms", kindMeasured, dirLower},
 	{"idle.resident_memory_bytes", kindMeasured, dirLower},
@@ -207,11 +210,15 @@ type errorRow struct {
 }
 
 type reportComparison struct {
-	Measured    []metricRow
-	Errors      []errorRow
-	Bookkeeping int
-	BadMeasured int
-	BadErrors   int
+	Measured []metricRow
+	// Informational are the measured results the gate rule does not gate:
+	// too few samples, or a latency difference under the floor. They never
+	// count below.
+	Informational []metricRow
+	Errors        []errorRow
+	Bookkeeping   int
+	BadMeasured   int
+	BadErrors     int
 	// Worse and Better count measured results outside the threshold by
 	// direction. Regressions is what --report-compare-gate regression fails
 	// on: worse results, missing results and error rates that rose.
@@ -258,11 +265,18 @@ func rateOf(key string, flat map[string]float64) (rate, count float64, ok bool) 
 	return rate, count, true
 }
 
-// compareReports splits two flattened reports by metricClasses and judges
+// compareReports is compareReportsRule with the zero rule: every measured
+// result is gated.
+func compareReports(base, cand map[string]float64, threshold float64) reportComparison {
+	return compareReportsRule(base, cand, threshold, gateRule{})
+}
+
+// compareReportsRule splits two flattened reports by metricClasses and judges
 // each part by its own rule. threshold is a percent, and for error rates a
 // number of percentage points: a relative change would fail 3 against 4
-// errors in a million.
-func compareReports(base, cand map[string]float64, threshold float64) reportComparison {
+// errors in a million. A measured result the gate rule does not gate goes to
+// Informational with the reason.
+func compareReportsRule(base, cand map[string]float64, threshold float64, rule gateRule) reportComparison {
 	var out reportComparison
 	measuredBase, measuredCand := map[string]float64{}, map[string]float64{}
 	shown := map[string]bool{}
@@ -287,6 +301,22 @@ func compareReports(base, cand map[string]float64, threshold float64) reportComp
 	out.Bookkeeping = len(bookkeeping)
 
 	for _, r := range compareMetrics(measuredBase, measuredCand, threshold) {
+		if !shown[r.Name] {
+			if n, ok := sampleCountOf(r.Name, base); ok {
+				r.BaseN = &n
+			}
+			if n, ok := sampleCountOf(r.Name, cand); ok {
+				r.CandN = &n
+			}
+			if why := rule.informational(r); why != "" {
+				r.Informational = why
+				if !r.Agree {
+					r.Change = changeOf(r)
+				}
+				out.Informational = append(out.Informational, r)
+				continue
+			}
+		}
 		if shown[r.Name] {
 			r.Agree, r.Verdict = true, "not gated"
 		} else if !r.Agree {

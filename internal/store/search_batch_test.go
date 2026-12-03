@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,15 +117,76 @@ func groupByUser(ops []mailOp) []mailOp {
 var mailFields = []string{"subject", "body", "from", "to", "date", "has_attachment", "spam_score", "tags"}
 
 // indexShape is everything compared between two indexes: the document count,
-// every mapped field's terms with their document counts, and the sorted hit
-// IDs of a set of queries. Scores are left out; they are not content. Term
-// dictionaries keep the terms and counts of deleted and overwritten documents
-// until Scorch merges, and when it merges is timing, so they are compared only
-// for users that saw neither (u3 does).
+// every mapped field's terms with their live document and occurrence counts,
+// and the sorted hit IDs of a set of queries. Scores are left out; they are not
+// content.
 type indexShape struct {
 	Count uint64
-	Terms map[string]map[string]uint64
+	Terms map[string]map[string]termCount
 	Hits  map[string][]string
+}
+
+// termCount is how many live documents hold a term and how often it occurs in
+// them in all.
+type termCount struct {
+	Docs, Freq uint64
+}
+
+// termCounts reads each term of field from its postings rather than from the
+// dictionary entry. A dictionary count sums the term's postings over segments,
+// deleted and overwritten documents included until Scorch merges them away,
+// and when it merges is timing. The postings reader skips those documents, and
+// it reports the term frequency, which the index keeps without term vectors
+// (vectors are positions). A term held only by deleted documents is left out.
+func termCounts(t *testing.T, idx bleve.Index, field string) map[string]termCount {
+	t.Helper()
+	adv, err := idx.Advanced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := adv.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	d, err := idx.FieldDict(field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	out := map[string]termCount{}
+	for {
+		e, err := d.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e == nil {
+			break
+		}
+		tfr, err := r.TermFieldReader(context.Background(), []byte(e.Term), field, true, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c termCount
+		for {
+			doc, err := tfr.Next(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc == nil {
+				break
+			}
+			c.Docs++
+			c.Freq += doc.Freq
+		}
+		if err := tfr.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if c.Docs > 0 {
+			out[e.Term] = c
+		}
+	}
+	return out
 }
 
 var shapeQueries = []string{
@@ -149,7 +211,7 @@ func shapeOf(t *testing.T, sm *SearchManager, user string, terms bool) indexShap
 		t.Fatal(err)
 	}
 	defer release()
-	sh := indexShape{Terms: map[string]map[string]uint64{}, Hits: map[string][]string{}}
+	sh := indexShape{Terms: map[string]map[string]termCount{}, Hits: map[string][]string{}}
 	if sh.Count, err = idx.DocCount(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,30 +219,16 @@ func shapeOf(t *testing.T, sm *SearchManager, user string, terms bool) indexShap
 		if !terms {
 			break
 		}
-		d, err := idx.FieldDict(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		terms := map[string]uint64{}
-		for {
-			e, err := d.Next()
-			if err != nil {
-				t.Fatal(err)
+		sh.Terms[f] = termCounts(t, idx, f)
+		if f == "body" || f == "subject" {
+			// Vacuity guard: without frequencies every Freq would be 0 and
+			// the counts would compare only documents.
+			for term, c := range sh.Terms[f] {
+				if c.Freq < c.Docs {
+					t.Fatalf("%s %q: frequency %d below document count %d; postings carry no frequencies", f, term, c.Freq, c.Docs)
+				}
 			}
-			if e == nil {
-				break
-			}
-			// Only the term set is compared. The count a dictionary entry
-			// reports follows the segment layout, which Scorch's merger
-			// decides by timing and which the unstored, vector-free mapping
-			// leaves to differ from run to run; the hit sets below pin which
-			// documents hold which terms.
-			terms[e.Term] = 1
 		}
-		if err := d.Close(); err != nil {
-			t.Fatal(err)
-		}
-		sh.Terms[f] = terms
 	}
 	for _, q := range shapeQueries {
 		res, err := sm.Search(user, q, 10000)
@@ -258,8 +306,7 @@ func TestMailBatcherMatchesPerMessageIndexing(t *testing.T) {
 				defer bsm.Close()
 
 				for _, user := range []string{"u1", "u2", "u3"} {
-					terms := user != "u3"
-					want, got := shapeOf(t, a, user, terms), shapeOf(t, bsm, user, terms)
+					want, got := shapeOf(t, a, user, true), shapeOf(t, bsm, user, true)
 					if want.Count == 0 {
 						t.Fatalf("%s: reference index is empty", user)
 					}
@@ -462,12 +509,12 @@ func shapeDiff(want, got indexShape) string {
 		gt := got.Terms[f]
 		for term, n := range wt {
 			if gt[term] != n {
-				out = append(out, fmt.Sprintf("field %s term %q: %d != %d", f, term, n, gt[term]))
+				out = append(out, fmt.Sprintf("field %s term %q: %+v != %+v", f, term, n, gt[term]))
 			}
 		}
 		for term, n := range gt {
 			if _, ok := wt[term]; !ok {
-				out = append(out, fmt.Sprintf("field %s term %q only in batched (%d)", f, term, n))
+				out = append(out, fmt.Sprintf("field %s term %q only in batched (%+v)", f, term, n))
 			}
 		}
 	}

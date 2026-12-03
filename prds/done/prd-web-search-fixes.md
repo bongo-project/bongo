@@ -1,6 +1,6 @@
 # PRD: Web search fixes and bulk actions on search results
 
-Status: draft (research).
+Status: done (v0.19.0, verified 2026-12-03; prds/verification.md).
 Release: **v0.19.0**, all phases (decided 2026-12-02; there is no v0.18.1,
 because `main` already holds v0.19.0 work and the fixes build on `withoutPhrases`).
 Until then, on v0.18.0, `subject:"Report Domain"` is the precise search.
@@ -92,21 +92,21 @@ Decisions already taken with the operator (2026-12-02):
 search, so that a stray colon does not silently give me nothing.
 
 **Acceptance Criteria:**
-- [ ] With a message whose subject is `Report Domain: nectvia.work Submitter: google.com`,
+- [x] With a message whose subject is `Report Domain: nectvia.work Submitter: google.com`,
       `GET /search?q=Report%20Domain%3A` lists that message (today: empty page).
-- [ ] The fallback runs when parsing fails, i.e. around `withoutPhrases`
+- [x] The fallback runs when parsing fails, i.e. around `withoutPhrases`
       (which parses first); the retried query goes through `withoutPhrases`
       again so the no-phrase rule still holds.
-- [ ] The fallback strips query-syntax characters (`: + - " ( ) ^ ~ * ? \ { } [ ] /`)
+- [x] The fallback strips query-syntax characters (`: + - " ( ) ^ ~ * ? \ { } [ ] /`)
       from the text and searches the remaining words with the US-002 rules; a
       unit test on the rewrite function covers `Report Domain:` ->
       words `report`, `domain`, and `a:b:` -> words `a`, `b`.
-- [ ] When the input still produces a search error after fallback (e.g. the
+- [x] When the input still produces a search error after fallback (e.g. the
       index is unavailable), the page shows the localised message
       `search.error` ("Search could not be run. Try different words.") and
       HTTP 200; the error is logged at WARN with user id and error class, never
       the query text.
-- [ ] Input that is empty after stripping (`q=:::`) shows the empty-query page,
+- [x] Input that is empty after stripping (`q=:::`) shows the empty-query page,
       not an error.
 
 ### US-002: Every word must match
@@ -114,21 +114,21 @@ search, so that a stray colon does not silently give me nothing.
 the results are what I asked for.
 
 **Acceptance Criteria:**
-- [ ] Index fixture (built with `mailIndexMapping()`): A subject
+- [x] Index fixture (built with `mailIndexMapping()`): A subject
       `Report Domain: nectvia.work`; B subject `Your password resets`, body
       `a report about something`; C subject `Weekly report`.
       `q=Report Domain` returns A only (today on `main`: A, B and C).
-- [ ] `q="Report Domain"` returns A only (both words; any order, see
+- [x] `q="Report Domain"` returns A only (both words; any order, see
       `docs/design/search.md`). A fixture D with body `domain ... report`
       is also returned, and the test says so, so nobody mistakes quotes for an
       exact phrase.
-- [ ] `q=subject:"Report Domain"` returns A only; with A's words moved to the
+- [x] `q=subject:"Report Domain"` returns A only; with A's words moved to the
       body instead, it returns nothing.
-- [ ] `q=report -domain` returns B and C only (`-` still excludes).
-- [ ] `q=+report` and `q=report` return the same set.
-- [ ] Stop words do not empty the result: `q=report of the domain` returns A
+- [x] `q=report -domain` returns B and C only (`-` still excludes).
+- [x] `q=+report` and `q=report` return the same set.
+- [x] Stop words do not empty the result: `q=report of the domain` returns A
       (probe on 2026-12-02 confirms Bleve's standard analyser handles `+of +the`).
-- [ ] The rewrite works on the parsed query tree next to `withoutPhrases` (turn
+- [x] The rewrite works on the parsed query tree next to `withoutPhrases` (turn
       top-level `Should` clauses of the parsed `BooleanQuery` into `Must`, or
       equivalent), not on the raw string, and is one function used by `Search`
       and the US-005 re-run. Table-driven test: bare terms and phrases become
@@ -142,21 +142,21 @@ the results are what I asked for.
 folder where it is, so that results in my own folders work.
 
 **Acceptance Criteria:**
-- [ ] A message in a user folder `DMARC` found by search renders with folder
+- [x] A message in a user folder `DMARC` found by search renders with folder
       label `DMARC` and links to `/mail/DMARC/{its uid}`; today it shows
       `INBOX` and UID 0.
-- [ ] The location comes from one call per page of hits, not a full listing of
+- [x] The location comes from one call per page of hits, not a full listing of
       five mailboxes per hit: use `MailboxStore.ListGUIDMessages` (as the
       participant view does) or an equivalent guid -> (mailbox, uid) lookup.
       A test with 3 hits asserts the mailbox store is listed at most once per
       folder per request.
-- [ ] A guid that is in no folder (expunged, MailMeta not yet swept) is left
+- [x] A guid that is in no folder (expunged, MailMeta not yet swept) is left
       out, not shown as INBOX.
-- [ ] Documents with ids starting `contact:` or `event:` are excluded from the
+- [x] Documents with ids starting `contact:` or `event:` are excluded from the
       Bleve request itself (a must-not on the id prefix, or a query restricted
       to mail fields), so a page of 50 hits shows 50 messages and the page
       count matches.
-- [ ] Junk and Trash hits are shown with their folder label (no behaviour
+- [x] Junk and Trash hits are shown with their folder label (no behaviour
       change, pinned by a test).
 
 ### US-007: IMAP SEARCH TEXT does not use query syntax
@@ -174,20 +174,20 @@ exact-phrase matching are not possible on the current index (no term vectors,
 same meaning a phrase already has.
 
 **Acceptance Criteria:**
-- [ ] `TEXT` becomes a `bleve.NewMatchQuery` with operator AND per text field
+- [x] `TEXT` becomes a `bleve.NewMatchQuery` with operator AND per text field
       (subject, body; plus from and to as keyword matches of the whole
       argument), combined as a disjunction, never a query-string query.
       `BODY` and `SUBJECT` are unchanged.
-- [ ] `docs/design/search.md` records that IMAP TEXT is all-words, not
+- [x] `docs/design/search.md` records that IMAP TEXT is all-words, not
       substring, and that this is accepted.
-- [ ] `UID SEARCH TEXT "Report Domain:"` against the US-002 fixture returns A's
+- [x] `UID SEARCH TEXT "Report Domain:"` against the US-002 fixture returns A's
       UID (and not C's) and answers OK (today: NO).
-- [ ] `UID SEARCH TEXT "report -domain"` does not exclude messages containing
+- [x] `UID SEARCH TEXT "report -domain"` does not exclude messages containing
       "domain" (a test pins that `-` is literal).
-- [ ] `UID SEARCH TEXT "nectvia.work"` returns A.
-- [ ] An integration test in `test/integration/` drives `SEARCH TEXT` with a
+- [x] `UID SEARCH TEXT "nectvia.work"` returns A.
+- [x] An integration test in `test/integration/` drives `SEARCH TEXT` with a
       colon through a real IMAP session.
-- [ ] Mixed criteria (`TEXT x SINCE d`) still combine as before (existing
+- [x] Mixed criteria (`TEXT x SINCE d`) still combine as before (existing
       tests pass unchanged).
 
 ### Phase 2: Bulk actions on results (feature, size M)
@@ -197,22 +197,22 @@ same meaning a phrase already has.
 them, so that I can tidy what I found.
 
 **Acceptance Criteria:**
-- [ ] Each result row carries `data-real-mailbox` and `data-sel-key="{uid}:{mailbox}"`
+- [x] Each result row carries `data-real-mailbox` and `data-sel-key="{uid}:{mailbox}"`
       and a checkbox, exactly as the participant view's rows do; the page has
       the same bulk bar (select page, archive, move, mark read/unread, flag,
       tag, spam, delete).
-- [ ] The bulk bar posts to `POST /search/bulk?q={query}` with
+- [x] The bulk bar posts to `POST /search/bulk?q={query}` with
       `targets={uid}:{mailbox}` pairs; a bare `uids` value is refused (400),
       as for the participant view.
-- [ ] Selecting the DMARC rows and choosing Move to `DMARC` moves exactly those
+- [x] Selecting the DMARC rows and choosing Move to `DMARC` moves exactly those
       messages; a message in another folder with the same UID is untouched
       (test with two folders sharing UID 1).
-- [ ] After the action, the page re-renders the same query and page (results
+- [x] After the action, the page re-renders the same query and page (results
       that moved stay listed under their new folder; deleted ones are gone).
-- [ ] `POST /search/bulk` without `participant` and without `q` answers 400.
-- [ ] The route is inside the authenticated, CSRF-protected group; the CSRF
+- [x] `POST /search/bulk` without `participant` and without `q` answers 400.
+- [x] The route is inside the authenticated, CSRF-protected group; the CSRF
       router test lists it.
-- [ ] Targets are resolved in the session user's own keyspace only
+- [x] Targets are resolved in the session user's own keyspace only
       (`bulkSources` as today); a target naming a folder the user does not own
       writes nothing.
 
@@ -221,22 +221,22 @@ them, so that I can tidy what I found.
 just the visible page.
 
 **Acceptance Criteria:**
-- [ ] When every row of the page is selected and the search has more results
+- [x] When every row of the page is selected and the search has more results
       than the page, the bulk bar shows "Select all {N} results" (localised,
       `search.selectAll`), N being the total (at most the 200-hit cap).
-- [ ] Choosing it sends `all=1` with `q` instead of targets; the server re-runs
+- [x] Choosing it sends `all=1` with `q` instead of targets; the server re-runs
       the same search (US-001 to US-003 rules) for the session user and acts on
       every hit, at most `searchResultLimit` (200).
-- [ ] With 120 matching messages across three pages, Move to `DMARC` with
+- [x] With 120 matching messages across three pages, Move to `DMARC` with
       `all=1` moves all 120; a test asserts no message outside the result set
       is touched.
-- [ ] When the total is 200 (the cap), the bar says "First 200 results" so the
+- [x] When the total is 200 (the cap), the bar says "First 200 results" so the
       user knows there may be more (`search.selectAllCapped`).
-- [ ] The result set is re-computed on POST, not taken from the client: a
+- [x] The result set is re-computed on POST, not taken from the client: a
       message that stopped matching between page load and POST is not acted on
       (documented; accepted race in the other direction: a message that started
       matching is included).
-- [ ] The response states how many messages were changed
+- [x] The response states how many messages were changed
       (`search.bulkDone`, "{n} messages updated").
 
 ### Phase 3: Documentation (size S)
@@ -245,17 +245,17 @@ just the visible page.
 **Description:** As a user, I want to know how to search precisely.
 
 **Acceptance Criteria:**
-- [ ] `docs/searching-mail.md` describes: every word required; quotes group
+- [x] `docs/searching-mail.md` describes: every word required; quotes group
       words for a field but do not mean "exact phrase" (words in any order);
       `-word`; `subject:`, `body:`, `from:`, `to:`, `tags:`; that `from:` and
       `to:` need the full address (until section 8 Q1 is decided); that search
       covers own folders including Junk and Trash, not shared folders; the
       200-result cap.
-- [ ] The search results page shows a one-line hint under the box
+- [x] The search results page shows a one-line hint under the box
       (`search.hint`: "All words must match. subject:"..." searches the
       subject, -word excludes") linking to the help; every locale has the key
       (the i18n completeness test passes).
-- [ ] `docs/walkthrough.md` links to the new page.
+- [x] `docs/walkthrough.md` links to the new page.
 
 ## 4. Functional Requirements
 

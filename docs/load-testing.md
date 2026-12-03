@@ -427,6 +427,7 @@ While any stage runs, watch `/metrics` (through the tunnel) for:
 | `bongo_user_dbs_open`, `bongo_user_db_evictions_total` | User database cache pressure. |
 | `bongo_blob_bytes`, `bongo_blobs` | Disk growth. |
 | `bongo_disk_bytes{component=...}` | Disk used by each component, in allocated bytes: `pebble`, `raft_log`, `raft_snapshots`, `blobs`, `sqlite`, `search` and `spool`. The components do not overlap (the Raft log lives inside the data Pebble and is taken out of `pebble`). `raft_log` is an estimate of sstable bytes only. `blobs` is the blob store's own counters, as stored on disk, and is absent until they are seeded. |
+| `bongo_pebble_disk_bytes{part=...}`, `bongo_pebble_wal_files{state=...}`, `bongo_pebble_flushes_total` | Pebble's own disk figure split into `tables` (live sstables), `tables_obsolete` (awaiting deletion), `wal` (live write-ahead logs, physical size), `wal_obsolete` (closed logs kept for reuse or awaiting deletion) and `other` (manifest, options, compaction output in progress), the live and obsolete log file counts, and the memtable flushes since start (a flush moves the log's contents into a table). The parts add up to the whole data Pebble, Raft log included (so to `pebble` plus `raft_log` above, read a moment apart). Read from Pebble's in-memory counters at scrape time, like the other `bongo_pebble_*` series; nothing is walked. |
 | `bongo_disk_usage_sampled_timestamp_seconds` | Unix time of the sample behind `bongo_disk_bytes`; 0 before the first. |
 | `bongo_raft_log_entries` | Entries in this node's Raft log, from the same sample. |
 | `bongo_smtp_messages_total` | Messages accepted. |
@@ -694,6 +695,33 @@ runs of one setup must agree. To check a build against a baseline add
 better by the direction it improves in, and only a worse figure, a missing one
 or a higher error rate exits 5.
 
+A figure is gated only when it rests on enough samples and, for a latency,
+when the difference is large enough to be more than process noise:
+
+- `--gate-min-samples` (default 100): the count the figure rests on must be at
+  least this in both reports. The count is the one the report holds beside the
+  figure: a percentile's samples (`smtp_latency.count`, `clients.ops.*.count`,
+  `fetch.*.count`, the probe's `count`), the accepted messages of throughput,
+  delivery and per-message figures, the stored messages of the disk figures,
+  `server.samples` for CPU, memory and open files during the load, and
+  `server.wal_fsync_count` for the WAL fsync percentiles. A benchmark's start
+  times and idle memory and open files are one reading per run
+  (`startup.count` and `idle.count` are 1), so they are never gated unless
+  you pass `--gate-min-samples 1`.
+- `--gate-min-latency-ms` (default 0.1): a latency figure (a key ending in
+  `_ms`) outside the threshold must also differ by at least this many
+  milliseconds. A 4 KiB fetch of 0.129 against 0.093 ms is which cores the
+  scheduler gave each process, not the server.
+
+Every other measured figure is printed after the gated table, under
+`not gated (informational)`, with both values, both sample counts, its
+verdict and the reason (`not gated: 5 samples` or `under the latency floor`).
+It never sets exit 5, and nothing is dropped. A figure whose count a report
+does not hold (a report written before the counts existed) stays gated; a
+figure that one report lacks stays gated as missing unless the other report
+holds it on fewer samples than the minimum. `--gate-min-samples 0
+--gate-min-latency-ms 0` gates every figure, as before the rule.
+
 ### A quick baseline on one machine
 
 `loadgen bench` runs a fixed short benchmark against a bongo binary on the
@@ -732,7 +760,18 @@ before it can still be measured. `--bench-fetch-protocols` also times POP3 `RETR
 and the web message download of the small and the large message (it turns the
 POP3 listeners on); the figures are `fetch.pop3_small`, `fetch.pop3_large`,
 `fetch.web_small` and `fetch.web_large`, which `report-compare` gates like the
-IMAP ones. The bulk loader and `loadgen storage` open their own blob store and
+IMAP ones.
+
+`bench` checks that its runs agree with the same rule: `--bench-threshold`
+(default 10%), `--gate-min-samples` (default 100) and `--gate-min-latency-ms`
+(default 0.1). The figures it does not gate are listed under
+`agreement.informational` in the JSON, with the reason and whether the runs
+were within the threshold anyway, and in the Markdown summary under "Figures
+not gated (informational)". With the default plan and load these are the
+client operations and the delivery probe (1 to 60 samples a run), the
+quiet-pass cost figures (19 accepted messages a pass), CPU, memory and open files
+during the load (38 to 44 sampler readings), the start times and the idle
+readings. The bulk loader and `loadgen storage` open their own blob store and
 never read a server configuration, so `--bulk-compress-blobs` and
 `--storage-compress-blobs` turn compression on for them; without it a loaded
 store is always raw.
@@ -774,7 +813,8 @@ Exit codes, shared by every subcommand unless noted:
   5  report-compare: a measured result or an error rate is outside the
      threshold, or a measured result is missing (with --report-compare-gate
      regression: one is worse, missing or a higher error rate); bench: the
-     runs do not agree on every gated figure; soak: a component's disk use
+     runs do not agree on every gated figure (in both, a figure under
+     --gate-min-samples or --gate-min-latency-ms never sets it); soak: a component's disk use
      did not stay bounded
   6  clients: no operation succeeded because of the configuration or
      reachability (authentication, TLS verification, connection refused, a

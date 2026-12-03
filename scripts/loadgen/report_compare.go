@@ -33,6 +33,7 @@ func addCompareFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.StringVar(&o.Candidate, "report-compare-candidate", "", "report-compare: the candidate report JSON (required)")
 	fs.Float64Var(&o.Threshold, "report-compare-threshold", 10, "report-compare: percent difference within which two values agree")
 	fs.StringVar(&o.Gate, "report-compare-gate", gateAgree, "report-compare: what sets exit 5. agree: any figure outside the threshold, better or worse. regression: only a figure worse by more than the threshold, a missing figure or a rise in an error rate")
+	addGateFlags(fs, &o.Rule, "report-compare")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), compareHelp)
 		fs.PrintDefaults()
@@ -62,6 +63,18 @@ and 0% against 11% does not. A different error count alone never fails.
 Warns on stderr when the machine type, disk type, file system or seed differ,
 since a difference then may be the hardware. It reads files and sends nothing,
 but needs --target-allow and --test-domain like every subcommand.
+
+A measured result is gated only when it rests on at least --gate-min-samples
+samples (default 100) in both reports and, for a latency, when the two values
+are at least --gate-min-latency-ms apart (default 0.1 ms). The count is the
+one the report holds beside the figure: a percentile's samples, the messages
+of a per-message or disk figure, the sampler's samples for CPU, memory and
+open files during the load. Start times and idle memory and open files are one
+reading per run, so they have 1 and are never gated unless --gate-min-samples
+is 1. The rest are printed in their own table, "not gated (informational)",
+with the reason, and never set exit 5. A figure whose count a report does not
+hold (an older report) is gated. A figure one report lacks stays gated as
+missing unless the other report holds it on fewer samples than the minimum.
 
 Each figure outside the threshold is also marked worse or better, by the
 direction in which that figure improves (lower latency, memory, disk and
@@ -116,6 +129,12 @@ type metricRow struct {
 	// Change is "worse" or "better" for a figure outside the threshold, by
 	// the direction its name improves in; empty otherwise.
 	Change string
+	// BaseN and CandN are the sample counts the figure rests on in each
+	// report, when the report holds them.
+	BaseN, CandN *float64
+	// Informational is why the gate rule does not gate the row; empty for a
+	// gated row.
+	Informational string
 }
 
 // compareMetrics lines up two flattened reports. threshold is a percent.
@@ -178,6 +197,10 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 	if o.Gate == "" {
 		o.Gate = gateAgree
 	}
+	if err := o.Rule.check(); err != nil {
+		fmt.Fprintf(stderr, "loadgen: refused: %v\n", err)
+		return exitRefuse
+	}
 	if o.Gate != gateAgree && o.Gate != gateRegression {
 		fmt.Fprintln(stderr, "loadgen: refused: --report-compare-gate must be agree or regression")
 		return exitRefuse
@@ -222,15 +245,16 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 		}
 	}
 
-	cmp := compareReports(base, cand, o.Threshold)
+	cmp := compareReportsRule(base, cand, o.Threshold, o.Rule)
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "metric\tbaseline\tcandidate\tdiff %\tverdict\tchange")
+	fmt.Fprintln(tw, "metric\tbaseline\tcandidate\tdiff %\tsamples\tverdict\tchange")
 	for _, r := range cmp.Measured {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, fmtVal(r.Base), fmtVal(r.Cand), fmtPct(r.DiffPct), r.Verdict, orDash(r.Change))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, fmtVal(r.Base), fmtVal(r.Cand), fmtPct(r.DiffPct), fmtSamples(r), r.Verdict, orDash(r.Change))
 	}
 	_ = tw.Flush()
 	fmt.Fprintf(stdout, "%d measured results, %d outside the %.4g%% threshold or missing (%d worse, %d better)\n",
 		len(cmp.Measured), cmp.BadMeasured, o.Threshold, cmp.Worse, cmp.Better)
+	writeInformational(stdout, cmp.Informational, o.Rule)
 	if len(cmp.Errors) > 0 {
 		fmt.Fprintln(stdout, "\nerrors (rate = errors / attempts; differs when the rate moves by more than the threshold in percentage points)")
 		tw = tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
@@ -253,6 +277,21 @@ func runReportCompare(cfg Config, stdout, stderr io.Writer) int {
 		return exitCompareDiffers
 	}
 	return exitOK
+}
+
+// writeInformational prints the measured results the gate rule does not
+// gate, in their own table, so none is dropped without a word.
+func writeInformational(w io.Writer, rows []metricRow, rule gateRule) {
+	fmt.Fprintf(w, "\nnot gated (informational): %d results; %s\n", len(rows), rule)
+	if len(rows) == 0 {
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "metric\tbaseline\tcandidate\tdiff %\tsamples\tverdict\tchange\treason")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, fmtVal(r.Base), fmtVal(r.Cand), fmtPct(r.DiffPct), fmtSamples(r), r.Verdict, orDash(r.Change), r.Informational)
+	}
+	_ = tw.Flush()
 }
 
 func orDash(s string) string {

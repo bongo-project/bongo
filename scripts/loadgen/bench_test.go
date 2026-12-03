@@ -336,7 +336,7 @@ func TestBenchMarkdown(t *testing.T) {
 		Meta:      benchMeta{Label: "v0.0.1", Runs: 2, Sources: map[string]string{"open_files": "ps"}, Aggregate: "the median of 2 run(s); with two runs, their mean"},
 		Valid:     true,
 		Figures:   nestFlat(map[string]float64{"delivery.delivered_per_second": 12.5, "disk.components.blobs.allocated_bytes": 4096, "disk.components.blobs.files": 3}),
-		Agreement: checkAgreement([]map[string]float64{{"startup.clean_ms": 100}, {"startup.clean_ms": 200}}, 10),
+		Agreement: checkAgreement([]map[string]float64{{"startup.clean_ms": 100}, {"startup.clean_ms": 200}}, 10, gateRule{}),
 		NotMeas:   map[string]string{"raft.fsyncs_per_message": "the counter went backwards (the server restarted)"},
 		Runs:      []benchRun{{Index: 1, Valid: true}, {Index: 2, Valid: false, Notes: []string{"drain timed out"}}},
 	}
@@ -348,7 +348,7 @@ func TestBenchMarkdown(t *testing.T) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
 		}
 	}
-	doc.Agreement = checkAgreement([]map[string]float64{{"startup.clean_ms": 100}, {"startup.clean_ms": 101}}, 10)
+	doc.Agreement = checkAgreement([]map[string]float64{{"startup.clean_ms": 100}, {"startup.clean_ms": 101}}, 10, gateRule{})
 	b.Reset()
 	doc.writeMarkdown(&b)
 	if strings.Contains(b.String(), "WARNING: runs do not agree") || !strings.Contains(b.String(), "agree within 10% on every gated figure") {
@@ -364,7 +364,7 @@ func TestBenchReportRoundTripsThroughCompare(t *testing.T) {
 		flats := []map[string]float64{{"delivery.delivered_per_second": perSec, "fetch.small.p99_ms": 1}, {"delivery.delivered_per_second": perSec, "fetch.small.p99_ms": 1}}
 		med, _ := medianFlat(flats)
 		doc := &benchDoc{Generated: time.Now(), Meta: benchMeta{Label: name}, Valid: true, Figures: nestFlat(med),
-			Runs: []benchRun{{Index: 1, Figures: nestFlat(flats[0])}}, Agreement: checkAgreement(flats, 10)}
+			Runs: []benchRun{{Index: 1, Figures: nestFlat(flats[0])}}, Agreement: checkAgreement(flats, 10, gateRule{})}
 		p := filepath.Join(dir, name+".json")
 		if err := writeBenchReport(p, doc); err != nil {
 			t.Fatal(err)

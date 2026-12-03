@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -38,6 +39,18 @@ type soakSample struct {
 	RaftLogEntries float64 `json:"raft_log_entries"`
 	// SnapshotsOnDisk is the number of finished Raft snapshots in the data directory.
 	SnapshotsOnDisk int `json:"snapshots_on_disk"`
+	// PebbleParts is the whole data Pebble (Raft log included) split by part,
+	// from bongo_pebble_disk_bytes in the same scrape: tables, tables_obsolete,
+	// wal, wal_obsolete and other. Absent from a server that predates it.
+	PebbleParts map[string]float64 `json:"pebble_parts,omitempty"`
+	// PebbleWALFiles is bongo_pebble_wal_files: live and obsolete log files.
+	PebbleWALFiles map[string]float64 `json:"pebble_wal_files,omitempty"`
+	// PebbleFlushes is bongo_pebble_flushes_total: memtable flushes since the
+	// server started.
+	PebbleFlushes *float64 `json:"pebble_flushes,omitempty"`
+	// SnapshotParts is the finished snapshots' contents by kind (tables, wal,
+	// other), in bytes as the tar headers give them, read by the soak itself.
+	SnapshotParts map[string]float64 `json:"snapshot_parts,omitempty"`
 }
 
 // soakVerdict is the outcome for one component.
@@ -57,6 +70,17 @@ type soakVerdict struct {
 	// taken while it was filling; the report shows both so the reader can tell.
 	Levelled bool   `json:"levelled_last_3_rounds"`
 	Reason   string `json:"reason,omitempty"`
+
+	// JudgedOn is "parts" when pebble or raft_snapshots was judged on its
+	// parts (soakPebbleVerdict): FinalRatio, LastGrowth and Levelled are then
+	// about the data, from BaselineRound, LastGrowth is over the largest
+	// earlier round from BaselineRound rather than the one before, and First
+	// and Final stay the totals.
+	JudgedOn      string  `json:"judged_on,omitempty"`
+	BaselineRound int     `json:"baseline_round,omitempty"`
+	DataFirst     float64 `json:"data_after_baseline_bytes,omitempty"`
+	DataFinal     float64 `json:"data_final_bytes,omitempty"`
+	WALPeak       float64 `json:"wal_peak_bytes,omitempty"`
 }
 
 // soakVerdicts judges every component that appears in the samples. It needs
@@ -87,6 +111,10 @@ func soakVerdicts(samples []soakSample) ([]soakVerdict, error) {
 
 	out := make([]soakVerdict, 0, len(names))
 	for _, c := range names {
+		if v, ok := soakPebbleVerdict(samples, c); ok {
+			out = append(out, v)
+			continue
+		}
 		v := soakVerdict{Component: c}
 		first, okFirst := samples[0].Components[c]
 		prev, okPrev := samples[len(samples)-2].Components[c]
@@ -123,12 +151,149 @@ func soakVerdicts(samples []soakSample) ([]soakVerdict, error) {
 // its largest figure is within soakLevelBand of its smallest. Figures below the
 // floor count as levelled.
 func levelled(rounds []soakSample, c string) bool {
-	lo, hi := -1.0, 0.0
+	vals := make([]float64, 0, len(rounds))
 	for _, s := range rounds {
 		v, ok := s.Components[c]
 		if !ok {
 			return false
 		}
+		vals = append(vals, v)
+	}
+	return levelledValues(vals)
+}
+
+// Pebble's write-ahead log is bounded by its configuration, not by the data:
+// a memtable rotates to a new log when it reaches MemTableSize, at most
+// MemTableStopWritesThreshold memtables wait for a flush before writes stall,
+// and a flushed log is kept for reuse (up to MemTableStopWritesThreshold+1 of
+// them, Pebble's log recycler) or deleted. Bongo sets neither option, so these
+// are Pebble v1's defaults (4 MiB, 2).
+const (
+	pebbleMemTableSize        = 4 << 20
+	pebbleStopWritesThreshold = 2
+	// soakMaxWALFiles is the live logs (one per memtable, the mutable one and
+	// those waiting for a flush) plus the recycled ones.
+	soakMaxWALFiles = 2 * (pebbleStopWritesThreshold + 1)
+	// soakMaxWALBytes allows each of those files a memtable plus 10% for
+	// record framing.
+	soakMaxWALBytes = soakMaxWALFiles * pebbleMemTableSize * 11 / 10
+	// soakMaxSnapshots is what raft's file snapshot store retains.
+	soakMaxSnapshots = 2
+)
+
+// soakPebbleVerdict judges pebble and raft_snapshots by their parts when the
+// server published them in every round; ok is false otherwise and the caller
+// applies the plain test.
+//
+// The plain test compares a total with its size after round 1. For Pebble that
+// total holds the write-ahead log, live and kept for reuse, which climbs with
+// every write until a memtable flush and then does not fall, because the
+// closed log is kept for reuse. A round 1 taken before a flush is therefore no
+// baseline. The parts split the two:
+//   - the log (wal + wal_obsolete) must stay within soakMaxWALFiles files and
+//     soakMaxWALBytes in every round, the bound its configuration sets;
+//   - the data (tables + tables_obsolete + other, less the Raft log, which is
+//     bounded by its entry count) takes the plain ratio test, with the first
+//     round that has more flushes than round 1 as the baseline, when what the
+//     soak wrote has reached the tables. A run with no such flush, or fewer
+//     than three rounds from that baseline, is not judged and does not pass.
+//
+// raft_snapshots is a tarred checkpoint of the same Pebble: tables, the live
+// logs (copied) and the manifest. It is judged the same way per snapshot from
+// the tar headers: its log against soakMaxWALBytes, tables and the rest by the
+// ratio test from the same baseline, and at most soakMaxSnapshots on disk.
+func soakPebbleVerdict(samples []soakSample, c string) (soakVerdict, bool) {
+	if c != "pebble" && c != "raft_snapshots" {
+		return soakVerdict{}, false
+	}
+	for _, s := range samples {
+		if s.PebbleParts == nil || s.PebbleFlushes == nil || (c == "raft_snapshots" && s.SnapshotParts == nil) {
+			return soakVerdict{}, false
+		}
+	}
+	v := soakVerdict{Component: c, JudgedOn: "parts"}
+	data := make([]float64, len(samples))
+	for i, s := range samples {
+		v.Peak = max(v.Peak, s.Components[c])
+		switch c {
+		case "pebble":
+			p := s.PebbleParts
+			data[i] = max(p["tables"]+p["tables_obsolete"]+p["other"]-s.Components["raft_log"], 0)
+			wal := p["wal"] + p["wal_obsolete"]
+			files := s.PebbleWALFiles["live"] + s.PebbleWALFiles["obsolete"]
+			v.WALPeak = max(v.WALPeak, wal)
+			if v.Reason == "" && (wal > soakMaxWALBytes || files > soakMaxWALFiles) {
+				v.Reason = fmt.Sprintf("round %d: write-ahead log %.2f MiB in %.0f files, above its bound of %.1f MiB in %d files",
+					s.Round, wal/(1<<20), files, float64(soakMaxWALBytes)/(1<<20), soakMaxWALFiles)
+			}
+		case "raft_snapshots":
+			n := float64(max(s.SnapshotsOnDisk, 1))
+			p := s.SnapshotParts
+			data[i] = (p["tables"] + p["other"]) / n
+			v.WALPeak = max(v.WALPeak, p["wal"]/n)
+			if v.Reason == "" && (p["wal"]/n > soakMaxWALBytes || s.SnapshotsOnDisk > soakMaxSnapshots) {
+				v.Reason = fmt.Sprintf("round %d: %d snapshots with %.2f MiB of log each, above %d snapshots or %.1f MiB",
+					s.Round, s.SnapshotsOnDisk, p["wal"]/n/(1<<20), soakMaxSnapshots, float64(soakMaxWALBytes)/(1<<20))
+			}
+		}
+	}
+	v.First, v.Final = samples[0].Components[c], samples[len(samples)-1].Components[c]
+	if v.Reason != "" {
+		return v, true
+	}
+
+	// The baseline is the first round with more flushes than round 1: what
+	// the soak wrote has then reached the tables. A flush during round 1 does
+	// not count, since the log may still hold most of that round's writes.
+	start := *samples[0].PebbleFlushes
+	base := -1
+	for i, s := range samples {
+		if *s.PebbleFlushes > start {
+			base = i
+			break
+		}
+	}
+	switch {
+	case base < 0:
+		v.Reason = "not judged: Pebble did not flush after round 1, so the soak's writes are still in the log; run more rounds"
+		return v, true
+	case len(samples)-base < 3:
+		v.Reason = fmt.Sprintf("not judged: Pebble first flushed after round 1 in round %d, leaving fewer than 3 rounds to judge; run more rounds", samples[base].Round)
+		return v, true
+	}
+	v.BaselineRound = samples[base].Round
+	v.DataFirst, v.DataFinal = data[base], data[len(data)-1]
+	// The data moves in steps, not smoothly: a flush adds a level 0 table and
+	// a later compaction folds it away, and the Raft log taken out is itself
+	// an estimate that steps. So "still growing" asks whether the final round
+	// is a new high, above every round from the baseline on by more than
+	// soakMaxLastGrowth, rather than above the round before: a fall and the
+	// next flush's rise is not growth, while a climb makes each round a new
+	// high and is caught as before.
+	prev := slices.Max(data[base : len(data)-1])
+	v.Levelled = levelledValues(data[len(data)-3:])
+	if max(v.DataFirst, prev, v.DataFinal) < soakFloorBytes {
+		v.Bounded = true
+		v.Reason = "below the size at which a ratio means anything"
+		return v, true
+	}
+	v.FinalRatio = soakRatio(v.DataFinal, v.DataFirst)
+	v.LastGrowth = soakRatio(v.DataFinal, prev)
+	switch {
+	case v.FinalRatio > soakMaxFinalRatio:
+		v.Reason = fmt.Sprintf("data (tables, less the Raft log) is %.2fx its size after round %d, the first after a flush (limit %.2fx)", v.FinalRatio, v.BaselineRound, soakMaxFinalRatio)
+	case v.LastGrowth > soakMaxLastGrowth:
+		v.Reason = fmt.Sprintf("data still growing: final is %.2fx the largest earlier round from round %d (limit %.2fx)", v.LastGrowth, v.BaselineRound, soakMaxLastGrowth)
+	default:
+		v.Bounded = true
+	}
+	return v, true
+}
+
+// levelledValues is levelled over plain figures.
+func levelledValues(vals []float64) bool {
+	lo, hi := -1.0, 0.0
+	for _, v := range vals {
 		if lo < 0 || v < lo {
 			lo = v
 		}

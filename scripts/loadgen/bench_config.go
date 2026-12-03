@@ -39,6 +39,9 @@ type benchOptions struct {
 	CompressBlobs string
 	// FetchProtocols adds POP3 RETR and web message download to the fetch pass.
 	FetchProtocols bool
+	// Rule is which figures the agreement check gates (--gate-min-samples,
+	// --gate-min-latency-ms).
+	Rule gateRule
 }
 
 func init() {
@@ -73,8 +76,9 @@ func addBenchFlags(fs *flag.FlagSet, cfg *Config) {
 	fs.IntVar(&o.MessageSize, "bench-message-size", 2048, "bench: body size in bytes of the SMTP load and the probe")
 	fs.IntVar(&o.IMAPActive, "bench-imap-active", 10, "bench: IMAP clients that log in and fetch on a cycle during the load")
 	fs.IntVar(&o.DAV, "bench-dav", 5, "bench: CalDAV and CardDAV clients during the load")
-	fs.IntVar(&o.FetchCount, "bench-fetch-count", 200, "bench: UID FETCH repeats per message size in the fetch pass")
+	fs.IntVar(&o.FetchCount, "bench-fetch-count", 200, "bench: UID FETCH repeats per message size in each of the 5 blocks of the fetch pass (each figure is the median of the blocks')")
 	fs.Float64Var(&o.Threshold, "bench-threshold", 10, "bench: percent within which two runs agree on a figure")
+	addGateFlags(fs, &o.Rule, "bench")
 	fs.DurationVar(&o.Settle, "bench-settle", 5*time.Second, "bench: idle wait after a server is ready, before the load and before the idle reading")
 	fs.DurationVar(&o.ReadyTimeout, "bench-ready-timeout", 15*time.Minute, "bench: how long a server may take to become ready (the rebuild start re-indexes all mail and takes minutes)")
 	fs.DurationVar(&o.DrainTimeout, "bench-drain-timeout", 10*time.Minute, "bench: how long the server may take to deliver and index what it accepted")
@@ -110,7 +114,8 @@ Order of work:
      start (timed to ready), settle, then SMTP at --bench-rate for
      --bench-duration with IMAP, DAV, the delivery probe and /metrics sampling
      beside it; wait for the server to deliver and index everything it
-     accepted; fetch the small and the large message --bench-fetch-count times;
+     accepted; settle, then fetch the small and the large message in 5 blocks of
+     --bench-fetch-count (each figure the median of the blocks');
      stop cleanly and walk the data directory; start again with the
      derived-index marker removed (the rebuild start) and read idle memory and
      open files.
@@ -147,9 +152,16 @@ Figures and how each is computed (docs/performance.md has the long form):
 The report's figures are the median of the runs. Every figure that is gated by
 report-compare is then checked between the runs: any pair differing by more
 than --bench-threshold percent is listed under "agreement", and the summary
-says "runs do not agree on: ..." with exit 5. Nothing is tuned to make runs
-agree. Other work on the machine, and an index that is still catching up, make
-them disagree; run it when the machine is quiet.
+says "runs do not agree on: ..." with exit 5. A figure is gated only when it
+rests on at least --gate-min-samples samples (default 100) in both runs and,
+for a latency, when the runs are at least --gate-min-latency-ms apart (default
+0.1 ms); every figure carries its count. The others (the client operations and
+the probe with a handful of samples, sub-millisecond differences, and the
+start times and idle readings, which are one reading per run) are listed under
+agreement.informational with the reason and never set exit 5;
+--gate-min-samples 1 gates the single-reading figures as well. Nothing is
+tuned to make runs agree. Other work on the machine, and an index that is
+still catching up, make them disagree; run it when the machine is quiet.
 
 Exit 0 ok, 1 failed, 2 refused, 3 a run was invalid (the generator saturated),
 5 the runs do not agree on every gated figure.

@@ -145,7 +145,7 @@ func TestCheckAgreement(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a := checkAgreement(tt.runs, 10)
+			a := checkAgreement(tt.runs, 10, gateRule{})
 			if a.RunsAgree != tt.agree || !reflect.DeepEqual(a.Disagree, tt.disagree) {
 				t.Fatalf("agree=%v disagree=%v, want %v %v", a.RunsAgree, a.Disagree, tt.agree, tt.disagree)
 			}
@@ -154,7 +154,7 @@ func TestCheckAgreement(t *testing.T) {
 			}
 		})
 	}
-	one := checkAgreement([]map[string]float64{base()}, 10)
+	one := checkAgreement([]map[string]float64{base()}, 10, gateRule{})
 	if !one.RunsAgree || !strings.Contains(one.Summary, "not checked") {
 		t.Errorf("one run: %+v", one)
 	}
@@ -191,5 +191,59 @@ func TestPercentileFigures(t *testing.T) {
 	}
 	if e := percentileFigures(nil); e.Count != 0 || e.P50Ms != nil || e.MaxMs != nil {
 		t.Errorf("empty: %+v", e)
+	}
+}
+
+func TestBlockPercentileFigures(t *testing.T) {
+	// block returns n samples of v, with every tenth one spiked to spike.
+	block := func(n int, v, spike float64) []float64 {
+		out := make([]float64, n)
+		for i := range out {
+			out[i] = v
+			if spike > 0 && i%10 == 9 {
+				out[i] = spike
+			}
+		}
+		return out
+	}
+	join := func(bs ...[]float64) []float64 {
+		var out []float64
+		for _, b := range bs {
+			out = append(out, b...)
+		}
+		return out
+	}
+	tests := []struct {
+		name          string
+		ms            []float64
+		blocks        int
+		p50, p99, max float64
+		count         int64
+	}{
+		{"one disturbed block does not move the figures",
+			join(block(100, 1, 0), block(100, 1, 0), block(100, 5, 40), block(100, 1, 0), block(100, 1, 0)),
+			5, 1, 1, 40, 500},
+		{"steady blocks give the plain figures",
+			join(block(100, 2, 0), block(100, 2, 0), block(100, 2, 0)), 3, 2, 2, 2, 300},
+		{"the median of the blocks, not the best",
+			join(block(100, 1, 0), block(100, 2, 0), block(100, 3, 0)), 3, 2, 2, 3, 300},
+		{"one block is the plain figure",
+			block(100, 1, 9), 1, 1, 9, 9, 100},
+		{"fewer samples than blocks falls back",
+			[]float64{1, 2, 3}, 5, 2, 3, 3, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := blockPercentileFigures(tt.ms, tt.blocks)
+			if f.Count != tt.count || *f.P50Ms != tt.p50 || *f.P99Ms != tt.p99 || *f.MaxMs != tt.max {
+				t.Errorf("got count %d p50 %v p99 %v max %v, want %d %v %v %v",
+					f.Count, *f.P50Ms, *f.P99Ms, *f.MaxMs, tt.count, tt.p50, tt.p99, tt.max)
+			}
+		})
+	}
+	// Over all samples the disturbed block would set p99.
+	plain := percentileFigures(join(block(100, 1, 0), block(100, 1, 0), block(100, 5, 40), block(100, 1, 0), block(100, 1, 0)))
+	if *plain.P99Ms == 1 {
+		t.Error("the plain p99 should see the disturbed block; the case proves nothing")
 	}
 }

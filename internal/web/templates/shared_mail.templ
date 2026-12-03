@@ -106,7 +106,7 @@ templ SharedMailboxContent(view SharedFolderView, counts ListCounts, messages []
 						</div>
 						<div class="msg-line">
 							<span class="msg-subject">
-								<a href={ templ.SafeURL(fmt.Sprintf("%s/%d", view.BaseURL(), msg.UID)) } hx-get={ fmt.Sprintf("%s/%d", view.BaseURL(), msg.UID) } hx-target="#main-content" hx-push-url="true">{ msg.Subject }</a>
+								<a href={ templ.SafeURL(fmt.Sprintf("%s/%d", view.BaseURL(), msg.UID)) } hx-get={ fmt.Sprintf("%s/%d", view.BaseURL(), msg.UID) } hx-target="#main-content" hx-push-url="true">{ subjectText(ctx, msg.Subject) }</a>
 							</span>
 							if msg.HasAttachments {
 								<span class="msg-attach" role="img" aria-label={ t(ctx, "mail.hasAttachments") } title={ t(ctx, "mail.hasAttachments") }>@Icon("paperclip", "")</span>

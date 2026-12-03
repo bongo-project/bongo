@@ -1,62 +1,81 @@
-# Verification: v0.18 (Administration PRD Phases D, E, F)
+# Verification: v0.19
 
-PRD: `prds/active/prd-administration-v0.17.md`, stories US-012 to US-017 and US-015b (Phases D,
-E and F, released as v0.18). Verified 2026-11-29 on `main` at `4d65398`, rigour `adversarial`:
-two opus verifiers per story group (implementation and tests; edge cases and constraints), one
-for the cross-cutting requirements across `v0.17.0..main`, and a completeness critic that broke
-ties. 10 agents, 0 dropped; key tests run narrowly. The v0.17 report is in git history.
+PRDs: `prds/active/prd-1.0-criteria.md` (the v0.19 stories US-S1 to US-S6, US-P1, US-P4 and
+US-P6), `prds/done/prd-web-search-fixes.md` (US-001 to US-007) and
+`prds/done/prd-run-filter-on-existing-mail.md` (US-001 to US-005). Verified 2026-12-03 on
+`main` at `742959d4`, rigour `adversarial`: two opus verifiers per story group
+(implementation and tests; edge cases and constraints), one for the cross-cutting
+requirements across `v0.18.0..main`, and a completeness critic that combined the verdicts and
+re-checked the five weakest passes. 10 agents, 0 dropped; key tests run narrowly. The v0.18
+report is in git history.
 
 ## Summary
 
-| Item | Verdict |
-|------|---------|
-| US-013, US-015, US-015b, US-016, US-017 | PASS |
-| US-012 | FAIL: an account with an empty calendar cannot be exported (fixed, see below) |
-| US-014 | PARTIAL: timing is not equalised with `auto_provision` off (recorded as decision 19) |
-| FR-csrf, FR-authz, FR-i18n, FR-config, FR-logcomp, FR-keytable, FR-mixedversion, TC-security | PASS |
-| FR-persist | PARTIAL: the same empty-calendar export failure |
-| TC-atomicity | PARTIAL: the LDAP admin-flag sync writes the whole profile from the login path (PRD 8.2) |
+| Item | Verdict at `742959d4` | After this branch |
+|------|---------|---------|
+| US-S1, US-S3, US-S5, US-S6, US-P4, US-P6 | PASS | PASS |
+| US-S2 | PARTIAL: no test pinned term vectors off; two index-equivalence tests had been weakened from per-term counts to term sets | PASS |
+| US-S4 | PARTIAL: `pebble` and `raft_snapshots` failed the soak's 1.10x test | PASS on APFS (judged on Pebble's parts) |
+| US-P1 | PARTIAL: two `make bench` runs did not agree within 10% | PARTIAL (see Gaps) |
+| Web search US-001 to US-004, US-006, US-007 | PASS | PASS |
+| Web search US-005 | PARTIAL: the select-all condition in the browser was checked only by grepping the JS | PASS |
+| Run filter US-001 to US-003, US-005 | PASS | PASS |
+| Run filter US-004 | PARTIAL: the capped message did not name the 5000; no test pinned the INFO line | PASS |
+| FR-csrf, FR-admin-gate, FR-config, FR-log-components, FR-templ, FR-third-party | PASS | PASS |
+| FR-write-fail, FR-locale, FR-no-sensitive-logs, FR-keys-docs | PASS with notes | see below |
 
-Stories: 5 PASS, 1 PARTIAL, 1 FAIL. Cross-cutting: 8 PASS, 2 PARTIAL.
+Criteria: 113 PASS and 8 PARTIAL at `742959d4`; after this branch every v0.19 criterion is met
+except US-P1 criterion 2.
 
 ## Gaps
 
-### US-012 (account export)
-- `handlers.ExportCalendarICS` passed a VCALENDAR with no components to go-ical, which refuses
-  to encode it ("calendar is empty"). Every account has an empty default and an empty tasks
-  calendar (`CalendarStore.EnsureDefault`), so the export of a typical account ended `failed`.
-  The unit tests used a fake encoder and the handler tests wired no calendars; the production
-  router test logged the failure without asserting on it.
+### US-P1 criterion 2 (bench agreement)
+- `report-compare` and the agreement check now gate only figures resting on at least 100
+  samples whose latency differs by at least 0.1 ms (operator decision, 2026-12-03); the others
+  are listed as informational, never dropped. A 2x regression on a well-sampled figure is still
+  flagged.
+- Reruns on the M3 Max (APFS): three of four comparisons agreed on every gated figure. One
+  invocation disagreed on delivered messages a second (12.08 against 14.10) while other
+  sessions' test runs loaded the machine (load average 9.4). The criterion stays unticked and
+  the main and v0.17.0 baselines are not replaced until two runs agree on a quiet Linux
+  machine (PRD 8.2). Figures and commands: `docs/performance.md`.
 
-### US-014 (LDAP authentication)
-- With `auto_provision` off (the default), a directory account with a wrong password costs a
-  directory round trip and an unknown address does not, so timing tells a directory account
-  from an unknown address. docs/ldap.md says so; the PRD did not record it.
-
-### TC-atomicity
-- `auth.LocalAuth.writeAdminFlag` (the `admin_group` sync at login) reads the profile and PUTs it
-  back with only `is_admin` changed. A profile write between the read and the PUT (an admin
-  disabling the account, a password change, a removed client certificate) is reverted, and a
-  profile deleted in between is written back. It fires only when group membership changed.
+### Recorded in PRD 8.2, not fixed here
+- Older bulk log lines in `internal/web/handlers/mail.go` still log folder names (tag names were
+  removed in v0.19).
+- The run-filter feature has no `docs/design` note, and the 404 an older node answers for
+  `POST /settings/rules/{id}/run` is not recorded.
+- New config keys (`storage.compress_blobs`, `storage.min_free_inodes`,
+  `storage.max_open_search_indexes`): the notes do not say that an older binary refuses a
+  config file that sets them.
+- Every Linux ext4 measurement (storage report at full scale, soaks, bench agreement).
 
 ### Recorded, not gaps
-- US-013: replace mode adds the composite command `/__mailbox_expunge_uids__/` although PRD 6.2
-  says no new command type (decision 20). Restore writes one message at a time rather than in
-  batches, to stay inside the blob GC grace; documented in docs/backup.md.
-- US-013: the restore CLI wrapper has no unit test; the route is tested end to end in the
-  integration suite.
-- US-012: the round trip reads the export through the importer's mbox source, not the
-  `bongo-import` binary.
+- US-S2 criterion 5: search is unavailable while an index is rebuilt to the new mapping; PRD
+  section 6 records why ("no users yet").
+- US-S5: compression is built and off by default; it failed the latency half of decision 12.
+- The S2 code landed under the unrelated commit message `test(cluster): lock the greylist
+  gossip test clock` (085b4bff); history is left as it is.
 
 ## Fixed on this branch
-- US-012: `ExportCalendarICS` writes an empty VCALENDAR itself. `TestExportCalendarICSEmpty` and
-  `TestExportAccountWithEmptyDefaultCalendars` (real calendar stores and encoder, as the agent
-  wires them) fail before the fix and pass after.
-- US-014 and US-013: decisions 19 and 20 in PRD 8.1.
-- TC-atomicity: the admin-group sync is now the conditional command `/__profile_admin__/` (task 52.2).
+- US-S2: `TestMailMappingKeepsNoTermVectors` and `TestIndexHoldsNoTermVectors` pin term vectors
+  off; the index-equivalence tests compare per-term document and frequency counts again,
+  through the postings reader.
+- US-S4: the server publishes Pebble's tables and write-ahead log separately
+  (`bongo_pebble_disk_bytes{part}`); the soak judges data on the 1.10x test and the log
+  against the bound Pebble's configuration sets. The soak counted raft's snapshot directory
+  as a snapshot; two are kept, and the figures are corrected.
+- Web search: a failed folder lookup shows the search error instead of "No messages match"; a
+  failed folder listing fails a bulk request with nothing written; "(no subject)" is
+  translated in search results, folder lists, threads and shared folders;
+  `TestSearchSelectAllBrowser` drives select-all in Chrome.
+- Run filter: the capped message names the cap; `TestRuleRunLogsCountsWithoutFolder` pins the
+  INFO line and keeps the folder name out of it.
+- Bench: client latencies use the log-linear histogram; fetch figures are the median of five
+  blocks; the minimum-sample gating rule above.
 
 ## Sweep
 
-Each batch had a code review and a security review per task, with every finding fixed before
-merge (progress.md, 2026-11-29). A mutation sweep of v0.18 was not run; it is the next step if
-the operator wants one before the release.
+Each batch had a code review and a security review per task where the story required one,
+with every finding fixed before merge, and failing-first proofs with `go test -overlay` for the
+verification fixes. A full mutation sweep of v0.19 was not run.
