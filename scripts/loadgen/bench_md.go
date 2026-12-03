@@ -62,11 +62,26 @@ func (d *benchDoc) writeMarkdown(w io.Writer) {
 		{"Open files during load, max", "server.open_fds.max"}, {"Open files, idle after clean start", "idle.clean_open_fds"}, {"Open files, idle after rebuild start", "idle.open_fds"},
 		{"Raft writes per message", "raft.writes_per_message"}, {"FSM applies per message", "raft.fsm_applies_per_message"},
 		{"WAL fsyncs per message", "raft.fsyncs_per_message"},
+		{"Quiet pass, 1 recipient: Raft writes per message", "raft_cost.single.writes_per_message"},
+		{"Quiet pass, 1 recipient: FSM applies per message", "raft_cost.single.fsm_applies_per_message"},
+		{"Quiet pass, 1 recipient: WAL fsyncs per message", "raft_cost.single.wal_fsyncs_per_message"},
+		{"Quiet pass, 1 recipient: UserIndex.IndexMail SQLite commits per message", "raft_cost.single.sqlite_commits_per_message"},
+		{"Quiet pass, 1 recipient: search index Index calls per message", "raft_cost.single.bleve_batches_per_message"},
+		{"Quiet pass, several recipients: Raft writes per message", "raft_cost.multi.writes_per_message"},
+		{"Quiet pass, several recipients: FSM applies per message", "raft_cost.multi.fsm_applies_per_message"},
+		{"Quiet pass, several recipients: WAL fsyncs per message", "raft_cost.multi.wal_fsyncs_per_message"},
+		{"Quiet pass, several recipients: UserIndex.IndexMail SQLite commits per message", "raft_cost.multi.sqlite_commits_per_message"},
+		{"Quiet pass, several recipients: search index Index calls per message", "raft_cost.multi.bleve_batches_per_message"},
+		{"Quiet pass, several recipients: recipients per message", "raft_cost.multi.recipients"},
+		{"Quiet pass, several recipients: Raft writes per recipient", "raft_cost.multi.writes_per_recipient"},
+		{"Quiet pass, several recipients: WAL fsyncs per recipient", "raft_cost.multi.wal_fsyncs_per_recipient"},
+		{"Quiet pass: messages in each pass", "raft_cost.single.messages"},
 		{"Disk, allocated bytes per message", "disk.allocated_bytes_per_message"},
 		{"Disk, allocated over raw seeded bytes", "disk.ratio_to_raw"}, {"Disk, files", "disk.files"},
 	} {
 		p("| %s | %s |\n", row[0], get(row[1]))
 	}
+	p("\nThe SQLite figure counts UserIndex.IndexMail commits only: the header and preview writes of the same delivery are further SQLite commits, not counted. The search figure counts Index calls; scorch persists them asynchronously and may batch several into one bbolt commit, and its merger commits on its own. Neither is an fsync count.\n")
 	p("\nDisk by component (allocated bytes, files):\n\n| Component | Allocated | Files |\n|---|---|---|\n")
 	for _, cls := range storageClasses {
 		a, af := g["disk.components."+cls+".allocated_bytes"], g["disk.components."+cls+".files"]

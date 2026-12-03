@@ -22,6 +22,7 @@ type benchExtras struct {
 	Startup  *startupFigures          `json:"startup,omitempty"`
 	Idle     *idleFigures             `json:"idle,omitempty"`
 	Raft     *raftFigures             `json:"raft,omitempty"`
+	RaftCost *raftCostFigures         `json:"raft_cost,omitempty"`
 	Disk     *diskFigures             `json:"disk,omitempty"`
 }
 
@@ -65,6 +66,75 @@ type raftFigures struct {
 	WritesPerMessage     *float64 `json:"writes_per_message,omitempty"`
 	FSMAppliesPerMessage *float64 `json:"fsm_applies_per_message,omitempty"`
 	FsyncsPerMessage     *float64 `json:"fsyncs_per_message,omitempty"`
+}
+
+// raftCostFigures are the cost of one delivered message on a quiet server,
+// from a pass that sends one message at a time after the main load has
+// drained. Single is one recipient; Multi is Recipients distinct recipients.
+type raftCostFigures struct {
+	Single *costFigures `json:"single,omitempty"`
+	Multi  *costFigures `json:"multi,omitempty"`
+}
+
+// costFigures are growths of cumulative counters over a pass, divided by the
+// messages the server accepted in it. The SQLite figure counts
+// UserIndex.IndexMail commits only (a delivery's header and preview writes are
+// further commits, not counted); the Bleve figure counts Index calls, which
+// scorch persists asynchronously and may batch. Neither is an fsync count.
+type costFigures struct {
+	Messages               int64    `json:"messages"`
+	Recipients             int      `json:"recipients"`
+	WritesPerMessage       *float64 `json:"writes_per_message,omitempty"`
+	FSMAppliesPerMessage   *float64 `json:"fsm_applies_per_message,omitempty"`
+	WALFsyncsPerMessage    *float64 `json:"wal_fsyncs_per_message,omitempty"`
+	SQLiteCommitsPerMsg    *float64 `json:"sqlite_commits_per_message,omitempty"`
+	BleveBatchesPerMessage *float64 `json:"bleve_batches_per_message,omitempty"`
+	WritesPerRecipient     *float64 `json:"writes_per_recipient,omitempty"`
+	WALFsyncsPerRecipient  *float64 `json:"wal_fsyncs_per_recipient,omitempty"`
+}
+
+// costFiguresOf is the arithmetic of one cost pass: the counters before and
+// after, the messages accepted and the recipients on each. A counter that went
+// backwards, a missing series or no accepted message give nil, and the reason
+// is added to why under prefix.name.
+func costFiguresOf(prefix string, s0, s1 sampleRecord, accepted int64, recipients int, why map[string]string) *costFigures {
+	c := &costFigures{Messages: accepted, Recipients: recipients}
+	note := func(name, reason string) {
+		if reason != "" {
+			why[prefix+"."+name] = reason
+		}
+	}
+	var r string
+	c.WritesPerMessage, r = perMessage(s0.RaftApplyCount, s1.RaftApplyCount, accepted)
+	note("writes_per_message", r)
+	c.FSMAppliesPerMessage, r = perMessage(s0.FSMApplyCount, s1.FSMApplyCount, accepted)
+	note("fsm_applies_per_message", r)
+	var f0, f1 *float64
+	if s0.Fsync != nil {
+		f0 = fp1(float64(s0.Fsync.Count))
+	}
+	if s1.Fsync != nil {
+		f1 = fp1(float64(s1.Fsync.Count))
+	}
+	c.WALFsyncsPerMessage, r = perMessage(f0, f1, accepted)
+	note("wal_fsyncs_per_message", r)
+	c.SQLiteCommitsPerMsg, r = perMessage(s0.SQLiteCommits, s1.SQLiteCommits, accepted)
+	note("sqlite_commits_per_message", r)
+	c.BleveBatchesPerMessage, r = perMessage(s0.BleveBatches, s1.BleveBatches, accepted)
+	note("bleve_batches_per_message", r)
+	if recipients > 0 {
+		c.WritesPerRecipient = dividedBy(c.WritesPerMessage, recipients)
+		c.WALFsyncsPerRecipient = dividedBy(c.WALFsyncsPerMessage, recipients)
+	}
+	return c
+}
+
+func dividedBy(v *float64, n int) *float64 {
+	if v == nil || n <= 0 {
+		return nil
+	}
+	r := *v / float64(n)
+	return &r
 }
 
 type diskComponent struct {

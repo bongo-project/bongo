@@ -70,7 +70,7 @@ for this note; read the note before changing the code it describes.
 /queue/bounced/{id}                  → bounced outbound message
 
 # Blob store (content-addressable, separate from Pebble)
-/data/blobs/{2 hex}/{2 hex}/{sha256-hash} → raw file content (a blob at the older one-level path /data/blobs/{2 hex}/{sha256-hash} is still read and moved by a background pass; docs/storage.md)
+/data/blobs/{2 hex}/{2 hex}/{sha256-hash} → raw file content, or a 56-byte header plus one zstd frame of it (see "Compressed blobs" below) (a blob at the older one-level path /data/blobs/{2 hex}/{sha256-hash} is still read and moved by a background pass; docs/storage.md)
 /data/metadata/users/{b}/{user_id}.db(-wal,-shm) → per-user SQLite; {b} = first byte of sha256(user_id), hex
 /data/search/users/{b}/{user_id}/    → per-user Bleve index
 ```
@@ -83,6 +83,28 @@ through their methods, and a new one must too. The mover takes the same lock as 
 conditional delete, so a hash can briefly exist at both paths and `Delete` and `DeleteIfNotModifiedSince` handle
 both. `BlobStore.Stats` is a counter, approximate between walks, for display only. An older binary cannot read
 the new layout (docs/storage.md, "Downgrade").
+
+Compressed blobs (per node, no Raft command, key or proto field): with `storage.compress_blobs` on (it is off
+by default), a new blob of at least 4096 and at most 65 MiB raw bytes (the 64 MiB blob-sync limit plus slack; a header claiming more is not a header) whose zstd form is at most 7/8 of the raw size is stored as
+a zstd skippable frame (magic `0x184D2A5B`, length 48) holding the tag `BONGOZ01`, the binary SHA-256 of the
+raw content and the raw size (u64 LE), followed by one standard zstd frame. The name stays the SHA-256 of the
+RAW message, so deduplication, the GC, blob sync and every reference are unchanged. A file is compressed if
+and only if its first 56 bytes parse as that header AND the embedded hash equals the hash asked for; anything
+else is raw. A plain zstd-magic sniff would be wrong, because an extracted attachment is stored raw and may
+itself be a `.zst` file; a raw blob would have to contain its own SHA-256 to pass the check, which is not
+feasible, so no read needs to hash to decide. Existing raw blobs are never rewritten (a dedup hit on one
+leaves it raw). Only `internal/store/blobcompress.go` and `BlobStore` know the format: `Get` returns raw
+bytes (a length other than the header's is an error, never short data), `Size` and `Verify` are on the raw
+content, and `Stat`, `Walk`, `Stats` and `WalkTotals` are on-disk sizes. Quota and `raw_message.size` are raw.
+Blob sync is safe across versions: the peer endpoint serves `Get` output, and the receiver stores it in its
+own format.
+
+Mixed versions: **an older binary cannot read a compressed blob.** It opens the file as raw and would serve
+the header and zstd bytes as the message over IMAP, POP3 and the web, fail `Verify` and index the bytes,
+silently. So upgrade every node before enabling it, and do not run an older binary on a data directory that holds
+compressed blobs. There is no tool that rewrites them raw; to go back, restore a backup (backups hold raw
+blobs) or keep `compress_blobs = false` from the start. Turning the switch off later only affects new blobs;
+the compressed ones stay readable by this version.
 
 Send log: `step` is `local/{hex16(sha256(rcpt))}`, `external` or `sent`. The value is 8 bytes of
 big-endian unix seconds plus the 32-byte content fingerprint of the submission; `send_id` is the

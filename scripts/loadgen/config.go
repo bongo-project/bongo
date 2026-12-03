@@ -38,6 +38,8 @@ type Config struct {
 	Storage storageOptions
 	// Bench holds the bench subcommand's options.
 	Bench benchOptions
+	// Soak holds the soak subcommand's options.
+	Soak soakOptions
 	// Source is the --source-addr list shared by every dialler.
 	Source sourceAddrs
 }

@@ -1,4 +1,4 @@
-.PHONY: all build dist loadtest-bundle storage-report bench bench-compare generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
+.PHONY: all build dist loadtest-bundle storage-report bench bench-compare soak generate test test-race test-integration test-all fmt fmt-check lint check-image-pins sec clean run dev ui-test ui-test-headed ui-test-setup ui-shots validate seed
 
 BINARY     := bongo
 IMPORT_BIN := bongo-import
@@ -61,6 +61,23 @@ bench-compare:
 	@test -n "$(A)" -a -n "$(B)" || { echo "usage: make bench-compare A=baseline.json B=candidate.json"; exit 2; }
 	go run ./scripts/loadgen report-compare --target-allow 127.0.0.1 --test-domain bongo.test \
 		--report-compare-baseline $(A) --report-compare-candidate $(B) --report-compare-gate regression
+
+## soak checks that disk use stays bounded under deletes, moves and expunges
+## (docs/storage.md, "Storage stays bounded"). It builds a server with the
+## soakhooks tag (a shorter blob GC interval; never part of a release), seeds the
+## plan, runs the rounds and writes a JSON report and a Markdown summary.
+## Usage: make soak [SCALE=quick|medium] [OUT=soak-report.json] [ROUNDS=5] [SOAKFLAGS="--soak-raft-threshold 0 --soak-raft-trailing 0"]
+## Quick is 20 accounts x 25 messages; medium is 40 x 100.
+soak: generate
+	@dir=$$(mktemp -d "$${TMPDIR:-/tmp}/bongo-soak.XXXXXX") && \
+	go build -tags soakhooks -ldflags "$(BUILD_LDFLAGS)" -o $$dir/bongo-soak ./cmd/bongo && \
+	go run ./scripts/loadgen soak --target-allow 127.0.0.1 --test-domain bongo.test \
+		--soak-bongo-bin $$dir/bongo-soak --soak-dir $$dir/work \
+		--soak-label $(or $(LABEL),$(BUILD_VERSION)) --soak-commit $(BUILD_COMMIT) \
+		--soak-rounds $(or $(ROUNDS),5) $(SOAKFLAGS) \
+		$(if $(filter medium,$(SCALE)),--users 40 --messages-per-user 100,) \
+		--soak-out $(abspath $(or $(OUT),soak-report.json)); \
+	rc=$$?; rm -rf $$dir; exit $$rc
 
 generate:
 	go run ./scripts/gen-geometry

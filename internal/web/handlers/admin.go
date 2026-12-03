@@ -32,6 +32,7 @@ import (
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/cluster"
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/diskusage"
 	"github.com/bongo-project/bongo/internal/i18n"
 	internalmail "github.com/bongo-project/bongo/internal/mail"
 	"github.com/bongo-project/bongo/internal/queue"
@@ -55,6 +56,7 @@ type AdminHandler struct {
 	raftState    RaftStateGetter
 	logger       *slog.Logger
 	storage      storageGate
+	diskUsage    func() (diskusage.Snapshot, bool)
 	acmeStatus   ACMEStatusReader
 	logSink      *LogSink
 	mailboxes    *store.MailboxStore
@@ -202,6 +204,28 @@ func (h *AdminHandler) SetSubmissionsEnabled(on bool) { h.submissionsEnabled = o
 // SetStorageGate installs the free-space gate behind the dashboard banner.
 func (h *AdminHandler) SetStorageGate(g storageGate) { h.storage = g }
 
+// SetDiskUsage installs the getter for the cached disk sample. The getter
+// reads a snapshot taken by a background worker; the dashboard never walks a
+// directory itself. Nil, as on a node without storage, shows "not yet measured".
+func (h *AdminHandler) SetDiskUsage(get func() (diskusage.Snapshot, bool)) { h.diskUsage = get }
+
+// diskUsageView turns the cached sample into the dashboard's view of it.
+func (h *AdminHandler) diskUsageView(now time.Time) *templates.DiskUsage {
+	if h.diskUsage == nil {
+		return nil
+	}
+	s, ok := h.diskUsage()
+	if !ok {
+		return nil
+	}
+	return &templates.DiskUsage{
+		Pebble: s.Pebble, RaftLog: s.RaftLog, RaftSnapshots: s.RaftSnapshots,
+		Blobs: s.Blobs, BlobsKnown: s.BlobsKnown, SQLite: s.SQLite, Search: s.Search, Spool: s.Spool,
+		RaftLogEntries: s.RaftLogEntries,
+		SampledAgo:     max(now.Sub(s.SampledAt), 0),
+	}
+}
+
 // --- Dashboard ---
 
 // Dashboard shows the admin system health page.
@@ -230,6 +254,7 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		health.StorageLowInodes = d.LowInodes()
 	}
 	health.ACME = h.acmeNotice(time.Now())
+	health.Disk = h.diskUsageView(time.Now())
 
 	// Raft state.
 	if h.raftState != nil {

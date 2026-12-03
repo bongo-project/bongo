@@ -24,14 +24,16 @@ import (
 // same ports.
 type benchPorts struct {
 	Control, Raft, Gossip, Peer, SMTP, Submission, IMAPPlain, IMAPTLS, Web int
+	// POP3 and POP3TLS are used only when the benchmark fetches over POP3.
+	POP3, POP3TLS int
 }
 
 func (p benchPorts) all() []int {
-	return []int{p.Control, p.Raft, p.Gossip, p.Peer, p.SMTP, p.Submission, p.IMAPPlain, p.IMAPTLS, p.Web}
+	return []int{p.Control, p.Raft, p.Gossip, p.Peer, p.SMTP, p.Submission, p.IMAPPlain, p.IMAPTLS, p.Web, p.POP3, p.POP3TLS}
 }
 
-// pickPorts asks the operating system for nine free loopback ports. The
-// listeners are held until all nine are chosen, so no port repeats.
+// pickPorts asks the operating system for eleven free loopback ports. The
+// listeners are held until all are chosen, so no port repeats.
 func pickPorts() (benchPorts, error) {
 	var ls []net.Listener
 	defer func() {
@@ -40,7 +42,7 @@ func pickPorts() (benchPorts, error) {
 		}
 	}()
 	var ports []int
-	for range 9 {
+	for range 11 {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return benchPorts{}, fmt.Errorf("pick a free port: %w", err)
@@ -48,7 +50,7 @@ func pickPorts() (benchPorts, error) {
 		ls = append(ls, l)
 		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
 	}
-	return benchPorts{ports[0], ports[1], ports[2], ports[3], ports[4], ports[5], ports[6], ports[7], ports[8]}, nil
+	return benchPorts{ports[0], ports[1], ports[2], ports[3], ports[4], ports[5], ports[6], ports[7], ports[8], ports[9], ports[10]}, nil
 }
 
 // checkPortsFree fails, naming the port, when something already listens on one
@@ -64,22 +66,45 @@ func checkPortsFree(p benchPorts) error {
 	return nil
 }
 
+// benchHCLOptions are the keys the file writes only when asked, because a
+// server older than the key refuses it. The zero value writes the v0.17.0
+// subset.
+type benchHCLOptions struct {
+	// CompressBlobs is "true", "false" or "" to leave storage.compress_blobs
+	// out (the server's own default).
+	CompressBlobs string
+	// POP3 turns the POP3 listeners on, for the POP3 fetch figures.
+	POP3 bool
+}
+
 // benchHCL is the configuration of the server under test: one server-role
 // node on loopback with the keys both v0.17.0 and the current build accept
 // (v0.17.0 refuses an unknown key), and nothing else changed from the
 // defaults. The session secret is not here: it goes in the environment.
-func benchHCL(dataDir, certFile, keyFile string, p benchPorts) string {
+func benchHCL(dataDir, certFile, keyFile string, p benchPorts, opts ...benchHCLOptions) string {
+	var o benchHCLOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	w("server {\n  role = \"server\"\n  name = \"bench-1\"\n  bind_addr = \"127.0.0.1\"\n  advertise_addr = \"127.0.0.1\"\n  control_addr = \"127.0.0.1:%d\"\n}\n", p.Control)
 	w("cluster {\n  raft {\n    port = %d\n  }\n  gossip {\n    port = %d\n  }\n  peer_port = %d\n  tls {\n    cert_file = %q\n    key_file = %q\n  }\n}\n",
 		p.Raft, p.Gossip, p.Peer, certFile, keyFile)
-	w("storage {\n  data_dir = %q\n  pebble {\n  }\n}\n", dataDir)
+	w("storage {\n  data_dir = %q\n  pebble {\n  }\n", dataDir)
+	if o.CompressBlobs != "" {
+		w("  compress_blobs = %s\n", o.CompressBlobs)
+	}
+	w("}\n")
 	w("smtp {\n  enabled = true\n  hostname = \"mail.bongo.test\"\n  port = %d\n  submission_port = %d\n  submissions_port = 0\n", p.SMTP, p.Submission)
 	w("  relay {\n    enabled = false\n  }\n  dkim {\n  }\n  tls {\n    cert_file = %q\n    key_file = %q\n  }\n", certFile, keyFile)
 	w("  limits {\n    messages_per_minute = 0\n    max_connections = 2000\n    max_connections_per_ip = 2000\n  }\n}\n")
 	w("imap {\n  enabled = true\n  port = %d\n  port_tls = %d\n  max_connections = 2000\n  max_connections_per_ip = 2000\n}\n", p.IMAPPlain, p.IMAPTLS)
-	w("pop3 {\n  enabled = false\n}\n")
+	if o.POP3 {
+		w("pop3 {\n  enabled = true\n  port = %d\n  port_tls = %d\n}\n", p.POP3, p.POP3TLS)
+	} else {
+		w("pop3 {\n  enabled = false\n}\n")
+	}
 	w("web {\n  port = %d\n  tls {\n    cert_file = %q\n    key_file = %q\n  }\n}\n", p.Web, certFile, keyFile)
 	w("antispam {\n  builtin {\n  }\n  rspamd {\n  }\n}\n")
 	w("antivirus {\n  clamav {\n    enabled = false\n  }\n}\n")

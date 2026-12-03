@@ -87,6 +87,11 @@ func (e *benchEnv) once(ctx context.Context, n int, rawBytes, msgs int64, source
 	x.Startup.RebuildMs = ptr(millis(d))
 	time.Sleep(e.o.Settle)
 	x.Idle.ResidentMemoryBytes, x.Idle.OpenFDs = e.idleReading(ctx, pr, srv2, "", r, sources)
+	// The cost pass runs here, on the freshly started and idle server, after
+	// the disk walk, so its messages change no other figure.
+	if err := e.costPass(ctx, runDir, pr, srv2, dataDir, x, r); err != nil {
+		return nil, err
+	}
 	if err := srv2.stop(benchStopTimeout); err != nil {
 		return nil, err
 	}
@@ -372,6 +377,9 @@ func (e *benchEnv) fetchPass(ctx context.Context, pr *benchProbe, x *benchExtras
 		}
 		x.Fetch[m.name] = percentileFigures(ms)
 	}
+	if e.o.FetchProtocols {
+		return e.fetchProtocolsPass(ctx, a, t, x)
+	}
 	return nil
 }
 
@@ -406,4 +414,82 @@ func (e *benchEnv) idleReading(ctx context.Context, pr *benchProbe, srv *benchSe
 		r.reason("idle."+what+"open_fds", "neither /metrics nor the operating system gave it")
 	}
 	return rss, fds
+}
+
+// costPassRate is the messages a second of the delivery cost pass: slow enough
+// that each message is delivered and indexed before the next arrives, so the
+// WAL group commit never merges two messages' fsyncs.
+const costPassRate = 2
+
+// costPass measures what one delivered message costs the server in Raft log
+// entries, FSM applies and WAL fsyncs, and in commits of the derived indexes,
+// on an idle server: nothing else writes while it runs. It sends
+// --bench-cost-messages messages with one recipient, then again with
+// --bench-cost-recipients distinct recipients each, and reads the counters
+// before and after each pass.
+func (e *benchEnv) costPass(ctx context.Context, runDir string, pr *benchProbe, srv *benchServer, dataDir string, x *benchExtras, r *benchRun) error {
+	if e.o.CostMessages == 0 {
+		r.reason("raft_cost", "the pass was skipped (--bench-cost-messages 0)")
+		return nil
+	}
+	x.RaftCost = &raftCostFigures{}
+	for _, p := range []struct {
+		name string
+		k    int
+		dst  **costFigures
+	}{{"single", 1, &x.RaftCost.Single}, {"multi", e.o.CostRecipients, &x.RaftCost.Multi}} {
+		fig, err := e.costOnce(ctx, runDir, pr, dataDir, "raft_cost."+p.name, p.k, r)
+		if err != nil {
+			return fmt.Errorf("cost pass (%d recipient(s)): %w", p.k, err)
+		}
+		*p.dst = fig
+		if srv.exited() {
+			return fmt.Errorf("the server exited during the cost pass; see server.log")
+		}
+	}
+	return nil
+}
+
+func (e *benchEnv) costOnce(ctx context.Context, runDir string, pr *benchProbe, dataDir, prefix string, k int, r *benchRun) (*costFigures, error) {
+	// Anything the rebuild start or the previous pass left behind is drained
+	// first, so it is not counted against this pass.
+	if _, _, err := pr.waitDrained(ctx, dataDir, 250*time.Millisecond, 8, e.o.DrainTimeout); err != nil {
+		return nil, fmt.Errorf("drain before: %w", err)
+	}
+	sleepCtx(ctx, time.Second)
+	summary := filepath.Join(runDir, fmt.Sprintf("cost-%d.json", k))
+	secs := (e.o.CostMessages + costPassRate - 1) / costPassRate
+	cfg, err := e.sub("smtp",
+		"--target", e.addr(e.ports.SMTP), "--from", "loadgen@"+e.domain, "--rcpt", joinList(e.rcpts),
+		"--rate", fmt.Sprint(costPassRate), "--smtp-duration", fmt.Sprintf("%ds", secs),
+		"--smtp-workers", "1", "--smtp-size", fmt.Sprint(e.o.MessageSize),
+		"--rcpts-per-message", fmt.Sprint(k),
+		"--smtp-summary", summary, "--target-allow", e.addr(e.ports.SMTP))
+	if err != nil {
+		return nil, err
+	}
+	s0, err := pr.scrape(ctx)
+	if err != nil {
+		return nil, err
+	}
+	code := commands["smtp"](cfg, io.Discard, io.Discard)
+	if code != exitOK && code != exitServerBehind {
+		r.Notes = append(r.Notes, fmt.Sprintf("the cost pass with %d recipient(s): the SMTP generator exited %d", k, code))
+	}
+	_, timedOut, err := pr.waitDrained(ctx, dataDir, 250*time.Millisecond, 4, e.o.DrainTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("drain: %w", err)
+	}
+	s1, err := pr.scrape(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var sum smtpSummary
+	if err := readJSONFile("smtp cost summary", summary, &sum); err != nil {
+		return nil, err
+	}
+	if timedOut {
+		r.Notes = append(r.Notes, fmt.Sprintf("the cost pass with %d recipient(s) did not drain; its figures are lower bounds", k))
+	}
+	return costFiguresOf(prefix, s0, s1, sum.Counts.OK, k, r.NotMeasured), nil
 }

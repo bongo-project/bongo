@@ -69,4 +69,6 @@ tmp/
 storage-report.json
 bench-report.json
 bench-report.md
+soak-report.json
+soak-report.md
 /loadgen

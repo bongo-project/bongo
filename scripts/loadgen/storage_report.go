@@ -375,6 +375,11 @@ func writeBlobs(w io.Writer, b *blobReport) {
 		}
 	}
 	tw.Flush()
+	if c := b.Compression["all"]; c != nil && c.Files > 0 {
+		p("As stored: %d of %d blob files are compressed; raw %s is %s on disk (%s%% saved), %s allocated against %s if raw (%s%% saved in blocks).\n",
+			c.StoredCompressedFiles, c.Files, human(c.Raw), human(c.StoredBytes), fnum(c.StoredSavingPercent, "%.1f"),
+			human(c.StoredAllocated), human(c.RawAllocated), fnum(c.StoredSavingAllocatedPercent, "%.1f"))
+	}
 }
 
 func (r *storageReport) writeBleve(w io.Writer, b *bleveReport) {

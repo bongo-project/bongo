@@ -96,6 +96,10 @@ type BlobStore struct {
 	count  atomic.Int64
 	bytes  atomic.Int64
 	seeded atomic.Bool
+
+	// compress selects the format of newly written blobs (see
+	// blobcompress.go). Reads never depend on it.
+	compress atomic.Bool
 }
 
 const (
@@ -229,7 +233,8 @@ func (bs *BlobStore) DeleteIfNotModifiedSince(hash string, cutoff time.Time) (bo
 // already exists, the write is skipped (dedup) and the blob's mtime is
 // refreshed so the GC grace covers it until the caller commits a reference.
 func (bs *BlobStore) Put(data []byte) (string, error) {
-	hash := sha256Hex(data)
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
 
 	if hit, err := bs.touchIfExists(hash); err != nil {
 		return "", err
@@ -237,8 +242,14 @@ func (bs *BlobStore) Put(data []byte) (string, error) {
 		return hash, nil
 	}
 
+	content := data
+	if bs.compress.Load() {
+		if c := compressBytes(data, sum); c != nil {
+			content = c
+		}
+	}
 	if err := bs.writeAtomically(hash, func(f *os.File) error {
-		_, err := f.Write(data)
+		_, err := f.Write(content)
 		return err
 	}); err != nil {
 		return "", err
@@ -247,7 +258,8 @@ func (bs *BlobStore) Put(data []byte) (string, error) {
 	return hash, nil
 }
 
-// PutReader streams data from r and returns its SHA-256 hash and size.
+// PutReader streams data from r and returns its SHA-256 hash and the RAW size
+// (callers record it as the message size), whatever the stored format.
 // If a blob with the same hash already exists, the write is skipped and the
 // blob's mtime is refreshed (see Put).
 func (bs *BlobStore) PutReader(r io.Reader) (string, int64, error) {
@@ -286,6 +298,22 @@ func (bs *BlobStore) PutReader(r io.Reader) (string, int64, error) {
 		return hash, size, nil
 	}
 
+	stored := size
+	if bs.compress.Load() && size >= minCompressSize && size <= maxCompressSize {
+		var sum [sha256.Size]byte
+		copy(sum[:], h.Sum(nil))
+		cPath, cSize, cErr := bs.compressTemp(tmpPath, sum, size)
+		if cErr != nil {
+			return "", 0, errors.Join(cErr, cleanupTempFile(tmpPath))
+		}
+		if cPath != "" {
+			if err := cleanupTempFile(tmpPath); err != nil {
+				return "", 0, errors.Join(fmt.Errorf("removing raw temp file: %w", err), cleanupTempFile(cPath))
+			}
+			tmpPath, stored = cPath, cSize
+		}
+	}
+
 	destPath := bs.blobPath(hash)
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o750); err != nil {
 		removeErr := cleanupTempFile(tmpPath)
@@ -296,30 +324,33 @@ func (bs *BlobStore) PutReader(r io.Reader) (string, int64, error) {
 		removeErr := cleanupTempFile(tmpPath)
 		return "", 0, errors.Join(fmt.Errorf("renaming blob: %w", err), removeErr)
 	}
-	bs.noteAdded(size)
+	bs.noteAdded(stored)
 
 	return hash, size, nil
 }
 
-// Get opens a blob by hash and returns a reader. The caller must close it.
+// Get opens a blob by hash and returns a reader of its raw bytes, however it is
+// stored. The caller must close it.
 // Returns ErrInvalidHash if hash is not a valid 64-char lowercase hex string.
 func (bs *BlobStore) Get(hash string) (io.ReadCloser, error) {
 	if !IsValidHash(hash) {
 		return nil, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
 	}
-	var f *os.File
-	err := bs.try(hash, func(p string) error {
-		var openErr error
-		f, openErr = os.Open(p) // #nosec G304 -- hash is validated as lowercase SHA-256 before deriving the path
-		return openErr
-	})
+	f, compressed, rawSize, err := bs.openBlob(hash)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("blob %s: %w", hash, ErrNotFound)
 		}
 		return nil, fmt.Errorf("opening blob: %w", err)
 	}
-	return f, nil
+	if !compressed {
+		return f, nil
+	}
+	r, err := newBlobReader(f, rawSize)
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return r, nil
 }
 
 // Exists reports whether a blob with the given hash exists on disk.
@@ -346,7 +377,8 @@ func (bs *BlobStore) ModTime(hash string) (time.Time, error) {
 	return fi.ModTime(), nil
 }
 
-// Stat returns the last-modified time and size of a blob with one stat call.
+// Stat returns the last-modified time and the ON-DISK size of a blob with one
+// stat call (for a compressed blob, less than its raw size).
 // The blob GC uses it over ModTime plus Size, which would stat every blob
 // twice on a store that can hold millions.
 func (bs *BlobStore) Stat(hash string) (modTime time.Time, size int64, err error) {
@@ -360,10 +392,9 @@ func (bs *BlobStore) Stat(hash string) (modTime time.Time, size int64, err error
 	return fi.ModTime(), fi.Size(), nil
 }
 
-// Size returns the on-disk size of a blob in bytes. Used by the blob GC to
-// record what a sweep is about to reclaim: a hash alone does not tell an
-// operator reviewing a candidate list whether a deletion would cost a few
-// hundred bytes of debris or a real message body.
+// Size returns the RAW size of a blob in bytes: what Get returns, however the
+// blob is stored. Bounce sizing and the backup's copy check compare it with raw
+// copies. For the bytes on disk use Stat.
 func (bs *BlobStore) Size(hash string) (int64, error) {
 	if !IsValidHash(hash) {
 		return 0, fmt.Errorf("blob %q: %w", hash, ErrInvalidHash)
@@ -371,6 +402,17 @@ func (bs *BlobStore) Size(hash string) (int64, error) {
 	fi, err := bs.statBlob(hash)
 	if err != nil {
 		return 0, err
+	}
+	if fi.Size() < blobHeaderLen {
+		return fi.Size(), nil
+	}
+	f, compressed, rawSize, err := bs.openBlob(hash)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	if compressed {
+		return rawSize, nil
 	}
 	return fi.Size(), nil
 }
@@ -398,26 +440,22 @@ func (bs *BlobStore) Delete(hash string) error {
 	return nil
 }
 
-// Verify re-hashes the blob file content and checks it matches the filename.
+// Verify re-hashes the blob content (decompressed, for a compressed blob) and
+// checks it matches the filename.
 func (bs *BlobStore) Verify(hash string) (bool, error) {
 	// Validate before building a filesystem path, consistent with Get/Exists/
 	// Delete, so a crafted hash can never traverse out of the blob directory.
 	if !IsValidHash(hash) {
 		return false, fmt.Errorf("invalid blob hash")
 	}
-	var f *os.File
-	err := bs.try(hash, func(p string) error {
-		var openErr error
-		f, openErr = os.Open(p) // #nosec G304 -- hash validated above
-		return openErr
-	})
+	rc, err := bs.Get(hash)
 	if err != nil {
 		return false, fmt.Errorf("opening blob for verify: %w", err)
 	}
-	defer f.Close()
+	defer rc.Close()
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, rc); err != nil {
 		return false, fmt.Errorf("reading blob for verify: %w", err)
 	}
 

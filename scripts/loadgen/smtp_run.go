@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -565,14 +566,16 @@ func (s *sender) dial() error {
 func (s *sender) transact(j job) error {
 	r := s.r
 	from := r.cfg.Senders[int(j.seq)%len(r.cfg.Senders)]
-	to := r.cfg.Recipients[int(j.seq)%len(r.cfg.Recipients)]
-	msg := buildMessage(r.runID, j.seq, r.domain, from, to, time.Now(), r.body)
+	to := pickRecipients(r.cfg.Recipients, j.seq, max(r.cfg.SMTP.RcptsPerMessage, 1))
+	msg := buildMessage(r.runID, j.seq, r.domain, from, strings.Join(to, ">, <"), time.Now(), r.body)
 	begin := time.Now()
 	if err := s.c.Mail(from, nil); err != nil {
 		return err
 	}
-	if err := s.c.Rcpt(to, nil); err != nil {
-		return err
+	for _, rcpt := range to {
+		if err := s.c.Rcpt(rcpt, nil); err != nil {
+			return err
+		}
 	}
 	w, err := s.c.Data()
 	if err != nil {

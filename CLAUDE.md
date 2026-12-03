@@ -56,6 +56,7 @@ make run              # build + ./bin/bongo serve --dev
 make dev              # build + run dev server, validate, seed test data, wait (preferred for dev)
 make seed             # seed test data into a running dev server
 make ui-shots OUT=dir # screenshot every route (light, dark, mobile); not in CI
+make soak [SCALE=quick|medium]   # disk-bounded soak with a soakhooks build (docs/storage.md); not in CI
 make dist             # linux amd64/arm64 release zips under dist/
 make loadtest-bundle VERSION=vX.Y.Z  # load test bundle for two VMs under dist/ (docs/load-testing.md)
 make clean            # rm -rf bin/
@@ -98,7 +99,7 @@ Three binaries: `bongo` (the server), `bongo-import` (mail import from mbox/mail
 ### Three-Tier Storage
 
 - **Pebble** = metadata source of truth (small protobufs with blob references). Replicated via Raft.
-- **Blob store** = content-addressable files on disk (SHA-256 hash = filename). Shared flat directory, NOT per-user. Synced between nodes via HTTP pull (not Raft log). Deduplicated automatically.
+- **Blob store** = content-addressable files on disk (SHA-256 hash = filename). Shared flat directory, NOT per-user. Synced between nodes via HTTP pull (not Raft log). Deduplicated automatically. A blob of 4 KiB or more may be stored zstd-framed (`storage.compress_blobs`, `internal/store/blobcompress.go`; the name stays the SHA-256 of the raw message, every reader through `BlobStore.Get/Size/Verify` sees raw bytes, `Stat`/`Walk`/`Stats` are on-disk sizes). Only `BlobStore` reads or writes the file format; an older binary cannot read a compressed blob (`docs/design/keyspace.md`).
 - **SQLite + Bleve** = derived query indexes. Per-user databases. Rebuildable from Pebble + blobs.
 
 Backup = export Pebble keys + copy referenced blobs. Restore = write blobs, replay keys, rebuild indexes.

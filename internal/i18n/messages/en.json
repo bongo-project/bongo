@@ -1959,5 +1959,16 @@
   "flash.clientCertInvalid": "This browser did not present a valid certificate from the trusted authority",
   "flash.clientCertDuplicate": "This certificate is already registered",
   "flash.clientCertLimit": "The limit of registered certificates is reached",
-  "flash.clientCertNotFound": "Certificate not found"
+  "flash.clientCertNotFound": "Certificate not found",
+  "admin.disk.title": "Disk by component",
+  "admin.disk.pebble": "Pebble (metadata)",
+  "admin.disk.blobs": "Blobs (as stored)",
+  "admin.disk.sqlite": "SQLite indexes",
+  "admin.disk.search": "Search index",
+  "admin.disk.raftLog": "Raft log (entries)",
+  "admin.disk.raftSnapshots": "Raft snapshots",
+  "admin.disk.spool": "Spool",
+  "admin.disk.sampledAgo": "Measured %d minutes ago",
+  "admin.disk.sampledRecently": "Measured less than two minutes ago",
+  "admin.disk.notYetMeasured": "Not yet measured"
 }

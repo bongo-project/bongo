@@ -89,6 +89,8 @@ func TestLoadTestMetricsExported(t *testing.T) {
 		{"bongo_protocol_command_seconds", "histogram"},
 		{"bongo_dav_requests_in_flight", "gauge"},
 		{"bongo_dav_requests_total", "counter"},
+		{"bongo_index_sqlite_commits_total", "counter"},
+		{"bongo_index_bleve_batches_total", "counter"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if want := "# TYPE " + tt.name + " " + tt.kind; !strings.Contains(s, want) {

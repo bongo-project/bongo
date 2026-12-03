@@ -358,3 +358,116 @@ Limits of this baseline: two runs per build; one machine; the rebuild-start and
 the load figures vary run to run on a loaded machine; the plan is small so that
 a run takes about ten minutes (the rebuild start dominates); POP3 is not
 exercised; Linux ext4 figures are still to come.
+
+## Raft writes and fsyncs per delivered message
+
+The benchmark's mixed figure (above) divides the growth of the Raft counters
+over a load that also holds the probe's and the IMAP and DAV clients' writes,
+at about 6 to 10 messages a second, with single-recipient mail only. It cannot
+say what one message costs. `loadgen bench` therefore runs a quiet delivery
+cost pass on each run, after the rebuild start and the disk walk (so its
+messages change no other figure): `--bench-cost-messages` messages (default 20)
+sent one at a time, 2 a second, with one recipient, then again with
+`--bench-cost-recipients` distinct recipients on each (default 4). The counters
+are read before and after each pass and divided by the messages the generator
+got accepted; the report has them under `raft_cost.single` and `raft_cost.multi`
+and `report-compare` gates every one (lower is better). The pass is sequential
+on purpose: concurrent load lets Pebble's WAL group commit merge fsyncs of
+different messages, so a busy server shows fewer fsyncs per message than a
+quiet one.
+
+What is counted, with no tracing in production:
+
+| Figure | Source |
+|---|---|
+| Raft writes | growth of `bongo_raft_apply_seconds_count` (one per `ApplyCommand`) |
+| FSM applies | growth of `bongo_raft_fsm_apply_seconds_count` |
+| WAL fsyncs | growth of `bongo_pebble_wal_fsync_seconds_count` (Pebble's own WAL fsync histogram) |
+| `UserIndex.IndexMail` SQLite commits | `bongo_index_sqlite_commits_total`, one per committed `UserIndex.IndexMail` transaction; the delivery's header and preview writes are not counted |
+| Search index Index calls | `bongo_index_bleve_batches_total`, one per successful per-user Bleve `Index` call for a mail |
+
+The last two are not fsync counts, and neither is the whole cost of its engine.
+The SQLite figure counts `UserIndex.IndexMail` only: the FSM indexer also runs
+`SetMailHeaders` (its own transaction) and `SetMailPreview` (an autocommit
+`UPDATE`) for every delivered mail, so a delivery makes further SQLite commits
+that this figure leaves out. Per-user SQLite runs in WAL mode without a
+`synchronous` pragma, so SQLite's default (FULL) syncs the WAL on every one of
+those commits. The search figure counts `Index` calls: scorch introduces each
+into memory and persists asynchronously, so several calls can share one bbolt
+commit, and its merger adds commits of its own. No fsync count of either engine
+was measured, so the WAL fsync figure undercounts the fsyncs a delivery
+causes. The pipeline spool and the blob store do not fsync at all (recorded as
+a durability observation in the PRD; the blob store is not changed here).
+
+### Figures
+
+Build 47077a1b (the base, main at the time) and the same commit with the
+counters added, `loadgen` built from the changed tree for both, so the base
+reports the index figures as "not exposed". Apple M3 Max, 16 CPUs, macOS
+27.2.1, APFS, Go 1.27.4. On macOS Pebble's WAL sync is `F_FULLFSYNC`; Linux
+ext4 figures are still to come and the fsync figures are only comparable
+between runs on the same system. Two runs each, 19 messages in each pass (the
+generator sends at a fixed rate, so the count varies by one), both runs
+identical on every quiet-pass figure:
+
+```sh
+go build -o bongo ./cmd/bongo && go build -o loadgen ./scripts/loadgen
+./loadgen bench --target-allow 127.0.0.1 --test-domain bongo.test \
+  --bench-bongo-bin ./bongo --bench-dir DIR --bench-label LABEL \
+  --bench-runs 2 --bench-out report.json
+```
+
+| Per delivered message | Mixed load, base | Mixed load, with counters | Quiet, 1 recipient | Quiet, 4 recipients | Quiet, per recipient |
+|---|---|---|---|---|---|
+| Raft writes (log entries) | 1.009 | 1.010 | 1 | 4 | 1 |
+| FSM applies | 1.009 | 1.010 | 1 | 4 | 1 |
+| WAL fsyncs | 3.025 | 3.029 | 3 | 12 | 3 |
+| `UserIndex.IndexMail` SQLite commits | not exposed | not measured in the mixed window | 1 | 4 | 1 |
+| Search index Index calls | not exposed | not measured in the mixed window | 1 | 4 | 1 |
+
+The machine was shared with other heavy work for the whole measurement (load
+average 6 to 26). The latency and throughput figures of the two builds in these
+runs differ by more than the gate allows in both directions and are noise, not
+a result of the change, which adds two atomic increments per delivered message
+and touches no other path; the Raft, FSM and fsync figures agree between the
+builds and between runs.
+
+Reading the figures: a plain delivery is one `/__mailbox_deliver__/` Raft entry
+per recipient, and each entry costs three synced Pebble writes: the log entry
+(`RaftStore.StoreLogs`), the FSM's batch (mail meta, mailbox meta and mailbox
+message in one `commitSyncBatch`) and the applied-index watermark
+(`FSM.setAppliedIndex`). That is where 3 per entry comes from, and why a
+message to 4 recipients costs 12. A forward without a kept copy writes nothing,
+each copy-rule mailbox adds one entry, and a vacation reply adds one (the
+`vacation/sent` record); `TestRaftWritesPerDelivery` pins these counts by
+command prefix, so a write added to the delivery path fails a test and not only
+a benchmark.
+
+### Writes that were not folded into a composite command, and why
+
+Nothing was folded in this change. Each candidate, with what it would need:
+
+- **Several recipients and copy mailboxes in one entry.** The largest saving:
+  k entries become 1 and about 3k synced writes become about 3, and a retry
+  after a partial failure would stop duplicating the recipients already
+  delivered. `/__mailbox_deliver__/` carries a JSON `{Meta, Flags}` payload; an
+  additive field holding the extra deliveries would be ignored by an older
+  binary, which would then apply only the first delivery and silently lose the
+  rest. That is worse than the usual failure of an unknown command (a literal
+  key), so a safe fold needs a new command prefix, which is not folding into an
+  existing command. It also changes the per-command retry in the deliver stage,
+  the per-recipient delivery reports, the single new-mail notice the notifier
+  and indexer take from the command result, and its order against forward
+  decisions and resource booking. Candidate for a later release, with the
+  full mixed-version rule (upgrade every node first).
+- **The vacation `sent` marker.** It is written after the reply is queued;
+  moving it into the delivery command would record "sent" before sending.
+- **Calendar reply and schedule inbox writes.** Conditional on iMIP mail, rare,
+  and in other stores and keys.
+- **The applied-index watermark** (the third sync per entry). Making it
+  unsynced is unsafe: a crash that loses the watermark replays the delivery
+  entry on the next start and duplicates the message under a new UID. Writing it
+  in the FSM's own batch removes the sync (3 to 2 per entry) but needs the log
+  index passed to every apply path. The largest fsync candidate.
+- **`StoreLogs` syncing each entry separately.** One batch with one sync would
+  help under concurrent load, where entries arrive together. Not changed here.

@@ -346,6 +346,7 @@ func bulkLoad(ctx context.Context, spec PlanSpec, o bulkOptions, statePath strin
 	if err != nil {
 		return nil, &refusal{err}
 	}
+	ls.blobs.SetCompress(o.CompressBlobs)
 	if err := refuseRaftState(ls.ps); err != nil {
 		_ = ls.closeStores()
 		return nil, &refusal{err}

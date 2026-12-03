@@ -85,6 +85,11 @@ func initSQLiteFile(path string) error {
 	db.SetMaxOpenConns(1)
 	for _, stmt := range []string{
 		fmt.Sprintf("PRAGMA page_size=%d", sqliteNewFilePageSize),
+		// FULL returns freed pages to the filesystem at commit, so deleting
+		// mail does not leave a file at its high-water mark. It must be set
+		// before the first table exists; an existing file keeps its mode
+		// until VACUUM rewrites it (docs/storage.md).
+		"PRAGMA auto_vacuum=FULL",
 		"PRAGMA journal_mode=WAL",
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -401,7 +406,11 @@ func (u *UserIndex) IndexMail(guid, subject, sender string, receivedAt, size int
 		return fmt.Errorf("indexing maildocument: %w", err)
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	observability.CountIndexSQLiteCommit()
+	return nil
 }
 
 // IndexMailTags replaces all tags for the given mail GUID with the provided set.

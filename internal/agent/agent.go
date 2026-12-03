@@ -43,6 +43,7 @@ import (
 	"github.com/bongo-project/bongo/internal/cluster"
 	"github.com/bongo-project/bongo/internal/config"
 	"github.com/bongo-project/bongo/internal/diskspace"
+	"github.com/bongo-project/bongo/internal/diskusage"
 	"github.com/bongo-project/bongo/internal/export"
 	"github.com/bongo-project/bongo/internal/fetch"
 	"github.com/bongo-project/bongo/internal/fetch/credcrypt"
@@ -320,6 +321,8 @@ type Agent struct {
 	quarantinePurgeCancel context.CancelFunc
 	orphanGCCancel        context.CancelFunc
 	storageLayoutCancel   context.CancelFunc
+	diskUsageCancel       context.CancelFunc
+	diskUsage             *diskusage.Sampler
 	usageCancel           context.CancelFunc
 	certsCancel           context.CancelFunc
 	// acme state: see acme.go. acmeTest is nil outside tests.
@@ -617,8 +620,9 @@ func NewAgent(cfg *config.Config, logger *slog.Logger) (*Agent, error) {
 		closeErr := pebbleStore.Close()
 		return nil, fmt.Errorf("opening blob store: %w", errors.Join(err, closeErr))
 	}
+	blobStore.SetCompress(cfg.Storage.CompressBlobs)
 	a.Blobs = blobStore
-	logger.Info("blob store opened", "dir", filepath.Join(dataDir, "blobs"))
+	logger.Info("blob store opened", "dir", filepath.Join(dataDir, "blobs"), "compress", cfg.Storage.CompressBlobs)
 
 	// Open metadata manager (per-user SQLite + system.db).
 	metaMgr, err := store.NewMetadataManager(dataDir, store.WithMaxOpen(cfg.Storage.MaxOpenUserDBs))
@@ -1246,6 +1250,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.goWorker("storage-layout", func() { a.runStorageLayout(layoutCtx) })
 	}
 
+	a.startDiskUsage(ctx)
+
 	// Build the shared recipient resolver once and share it across compose,
 	// the inbound pipeline, and the SMTP backend RCPT guard. A single instance
 	// guarantees that local-send (compose) and inbound delivery agree on the
@@ -1589,6 +1595,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			adminH.SetMailboxStore(a.Mailboxes)
 		}
 		adminH.SetStorageGate(a.storageGate())
+		adminH.SetDiskUsage(a.diskUsageSnapshot)
 		updateStatus := a.updateCheckStatus()
 		adminH.SetUpdateCheck(updateStatus)
 		// The calendar handler is built after this group; resolve it per request.
@@ -3084,14 +3091,19 @@ func (a *Agent) createDevUser() error {
 }
 
 const (
+	// usageRecomputeInterval is how often the per-domain storage usage is
+	// recomputed. Eventual consistency is acceptable here.
+	usageRecomputeInterval = 10 * time.Minute
+)
+
+// These are variables only so the soak build (build tag soakhooks) can
+// shorten them; a release build never sets the tag, so they keep these values.
+var (
 	// orphanGCInterval is how often the orphaned-mail sweep runs.
 	orphanGCInterval = 15 * time.Minute
 	// orphanGCMinAge is the minimum MailMeta age before it is eligible for
 	// reclamation, guarding against racing with in-flight delivery.
 	orphanGCMinAge = time.Hour
-	// usageRecomputeInterval is how often the per-domain storage usage is
-	// recomputed. Eventual consistency is acceptable here.
-	usageRecomputeInterval = 10 * time.Minute
 )
 
 // runOrphanGC periodically reclaims orphaned mail metadata: MailMeta records
@@ -3407,7 +3419,9 @@ func (a *Agent) logSweepCandidate(hash string, dryRun bool) {
 	var size int64 = -1
 	var mtime time.Time
 	var statErr error
-	if s, err := a.Blobs.Size(hash); err == nil {
+	// The bytes on disk, which is what a deletion reclaims; Size would give
+	// the raw message size of a compressed blob.
+	if _, s, err := a.Blobs.Stat(hash); err == nil {
 		size = s
 	} else {
 		statErr = err
@@ -5608,6 +5622,9 @@ func (a *Agent) closeListenersAndStopWorkers() []error {
 	}
 	if a.storageLayoutCancel != nil {
 		a.storageLayoutCancel()
+	}
+	if a.diskUsageCancel != nil {
+		a.diskUsageCancel()
 	}
 	if a.orphanGCCancel != nil {
 		a.orphanGCCancel()

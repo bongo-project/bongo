@@ -35,11 +35,25 @@ type SystemHealth struct {
 	// StorageLowInodes is true while free inodes are below
 	// storage.min_free_inodes; the server refuses the same work then.
 	StorageLowInodes bool
+	// Disk is the cached per-component disk sample, nil until the first one
+	// exists (about 30 seconds after start).
+	Disk *DiskUsage
 	// ACME is the certificate notice; see admin_acme.templ.
 	ACME ACMENotice
 	// Update is the new-release banner, set only for a global admin and only
 	// after the stored answer was validated again.
 	Update *UpdateBanner
+}
+
+// DiskUsage is the last disk sample, in allocated bytes per component. The
+// components are disjoint. Blobs are as stored on disk and unknown until the
+// blob counters are seeded.
+type DiskUsage struct {
+	Pebble, RaftLog, RaftSnapshots, Blobs, SQLite, Search, Spool int64
+	BlobsKnown                                                  bool
+	RaftLogEntries                                              uint64
+	// SampledAgo is how long ago the sample was taken.
+	SampledAgo time.Duration
 }
 
 // UpdateBanner is a newer release the version check found. URL is built from
@@ -357,6 +371,26 @@ templ AdminDashboard(health SystemHealth, email string, require2FA bool, flash s
 							<tr>
 								<th scope="row">{ t(ctx, "admin.storage") }</th>
 								<td>{ t(ctx, "admin.pebbleLabel") } { formatBytes(health.PebbleSize) }, { t(ctx, "admin.blobsLabel") } { blobStatsText(health) }</td>
+							</tr>
+							<tr>
+								<th scope="row">{ t(ctx, "admin.disk.title") }</th>
+								<td>
+									if health.Disk == nil {
+										<span class="u-text-muted">{ t(ctx, "admin.disk.notYetMeasured") }</span>
+									} else {
+										<table class="admin-table data-table admin-disk-table">
+											<tbody>
+												for _, row := range diskRows(ctx, health.Disk) {
+													<tr>
+														<th scope="row">{ row.Label }</th>
+														<td>{ row.Value }</td>
+													</tr>
+												}
+											</tbody>
+										</table>
+										<span class="u-text-muted">{ diskSampledText(ctx, health.Disk) }</span>
+									}
+								</td>
 							</tr>
 							<tr>
 								<th scope="row">{ t(ctx, "admin.cluster") }</th>
@@ -1394,6 +1428,41 @@ func blobStatsText(h SystemHealth) string {
 		return "\u2014"
 	}
 	return fmt.Sprintf("%d (%s)", h.BlobCount, formatBytes(h.BlobSize))
+}
+
+// diskRow is one line of the per-component disk table.
+type diskRow struct{ Label, Value string }
+
+// diskRows lists the components in a fixed order. Blobs read as not yet
+// measured until the blob counters have been seeded.
+func diskRows(ctx context.Context, d *DiskUsage) []diskRow {
+	blobs := t(ctx, "admin.disk.notYetMeasured")
+	if d.BlobsKnown {
+		blobs = formatBytes(d.Blobs)
+	}
+	raftLog := formatBytes(d.RaftLog)
+	if d.RaftLogEntries > 0 {
+		raftLog = fmt.Sprintf("%s (%d)", raftLog, d.RaftLogEntries)
+	}
+	return []diskRow{
+		{t(ctx, "admin.disk.pebble"), formatBytes(d.Pebble)},
+		{t(ctx, "admin.disk.blobs"), blobs},
+		{t(ctx, "admin.disk.sqlite"), formatBytes(d.SQLite)},
+		{t(ctx, "admin.disk.search"), formatBytes(d.Search)},
+		{t(ctx, "admin.disk.raftLog"), raftLog},
+		{t(ctx, "admin.disk.raftSnapshots"), formatBytes(d.RaftSnapshots)},
+		{t(ctx, "admin.disk.spool"), formatBytes(d.Spool)},
+	}
+}
+
+// diskSampledText says how long ago the sample was taken, in whole minutes.
+// Under two minutes it has its own wording, so no locale has to agree "0" or
+// "1" with a plural noun.
+func diskSampledText(ctx context.Context, d *DiskUsage) string {
+	if d.SampledAgo < 2*time.Minute {
+		return t(ctx, "admin.disk.sampledRecently")
+	}
+	return fmt.Sprintf(t(ctx, "admin.disk.sampledAgo"), int(d.SampledAgo.Minutes()))
 }
 
 // dashboardKPIs builds the dashboard stat cards from values the handler

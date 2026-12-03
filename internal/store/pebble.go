@@ -309,6 +309,40 @@ func (s *PebbleStore) EstimateDiskUsage() int64 {
 	return int64(est)
 }
 
+// DiskSpaceUsage returns the bytes the database occupies on disk: sstables,
+// WAL, manifests and obsolete files not yet deleted. It reads in-memory
+// counters and walks nothing. It returns 0 once the store is closed.
+func (s *PebbleStore) DiskSpaceUsage() int64 {
+	m := s.metrics()
+	if m == nil {
+		return 0
+	}
+	u := m.DiskSpaceUsage()
+	if u > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(u) // #nosec G115 -- checked above
+}
+
+// EstimateRangeDiskUsage estimates the sstable bytes holding keys in
+// [start, end). Memtables and the WAL are not included, so it is an estimate,
+// and it reads index blocks rather than walking data.
+func (s *PebbleStore) EstimateRangeDiskUsage(start, end []byte) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return 0
+	}
+	est, err := s.db.EstimateDiskUsage(start, end)
+	if err != nil {
+		return 0
+	}
+	if est > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(est) // #nosec G115 -- checked above
+}
+
 // Close closes the Pebble database.
 func (s *PebbleStore) Close() error {
 	if s.unhookMetrics != nil {

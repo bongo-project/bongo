@@ -304,6 +304,9 @@ func TestBenchRefusals(t *testing.T) {
 		{"no runs", func(c *Config) { c.Bench.Runs = 0 }, "--bench-runs"},
 		{"too few users", func(c *Config) { c.Seed.Users = 3 }, "at least 4"},
 		{"a folder mix needing IMAP", func(c *Config) { c.Seed.FolderMix = "INBOX:1,Sent:1" }, "INBOX only"},
+		{"cost recipients below one", func(c *Config) { c.Bench.CostRecipients = 0 }, "--bench-cost-recipients"},
+		{"negative cost messages", func(c *Config) { c.Bench.CostMessages = -1 }, "--bench-cost-messages"},
+		{"cost recipients above the accounts", func(c *Config) { c.Bench.CostRecipients = c.Seed.Users - 1 }, "seeded accounts"},
 		{"short duration", func(c *Config) { c.Bench.Duration = time.Second }, "--bench-duration"},
 		{"no test domain", func(c *Config) { c.TestDomain = "" }, "--test-domain"},
 	}
