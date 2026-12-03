@@ -3,6 +3,8 @@ package templates
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -164,8 +166,8 @@ func TestRulesListPageStructure(t *testing.T) {
 	for _, want := range []string{
 		`id="rules-list"`, `id="sortable-rules"`, `data-id="r1"`, `data-id="r2"`,
 		`data-move-dir="down"`, `data-move-id="r1"`, `data-move-dir="up"`,
-		`id="test-results-r1"`, `hx-post="/settings/rules/r1/test"`,
-		`hx-target="#test-results-r1"`, `hx-delete="/settings/rules/r1"`,
+		`id="run-results-r1"`, `hx-post="/settings/rules/r1/run"`,
+		`hx-target="#run-results-r1"`, `hx-vals='{"folder":"INBOX","preview":"1"}'`, `hx-delete="/settings/rules/r1"`,
 		`hx-confirm=`, `hx-target="closest .rule-item"`, `href="/settings/rules/new"`,
 		`class="page-head"`, `x-data="messageMore"`, `aria-controls="rule-menu-r1"`,
 	} {
@@ -173,10 +175,10 @@ func TestRulesListPageStructure(t *testing.T) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	r1menu := out[strings.Index(out, `hx-post="/settings/rules/r1/test"`):]
+	r1menu := out[strings.Index(out, `hx-post="/settings/rules/r1/run"`):]
 	r1menu = r1menu[:strings.Index(r1menu, "</button>")]
 	if !strings.Contains(r1menu, `x-on:click="dismiss()"`) {
-		t.Error("Test item must close the menu")
+		t.Error("Preview item must close the menu")
 	}
 	if strings.Contains(out, "<script>x") || strings.Contains(out, "<img src=x>") || strings.Contains(out, "a<b") {
 		t.Error("user input not escaped")
@@ -196,18 +198,102 @@ func TestRulesListPageEmpty(t *testing.T) {
 	}
 }
 
-func TestRuleTestResultsIsDiv(t *testing.T) {
+func renderT(t *testing.T, c interface {
+	Render(context.Context, io.Writer) error
+}) string {
+	t.Helper()
 	var buf bytes.Buffer
-	if err := RuleTestResults("r1", 1, 5, []MailSample{{Subject: "S", From: "F", Date: "D"}}, []ActionInfo{{Type: "copy", Target: "Backup"}, {Type: "flag"}}).Render(context.Background(), &buf); err != nil {
+	if err := c.Render(context.Background(), &buf); err != nil {
 		t.Fatal(err)
 	}
-	out := buf.String()
-	if !strings.Contains(out, `<div id="test-results-r1"`) || strings.Contains(out, "<tr") {
+	return buf.String()
+}
+
+func TestRuleRunResult(t *testing.T) {
+	ctx := context.Background()
+	actions := []ActionInfo{{Type: "copy", Target: "Backup"}, {Type: "flag"}}
+	view := RuleRunView{Checked: 5, Matched: 2, Changed: 2, Samples: []MailSample{{Subject: "S<b>", From: "F", Date: "D"}}}
+
+	out := renderT(t, RuleRunResult("r1", "In\"box", true, view, actions, true))
+	if !strings.Contains(out, `<div id="run-results-r1" class="rule-results" data-form-status>`) || strings.Contains(out, "<tr") {
 		t.Errorf("unexpected markup: %s", out)
 	}
 	// Every action that would run is listed, in order.
-	if !strings.Contains(out, ruleActionText(context.Background(), ActionInfo{Type: "copy", Target: "Backup"})+", "+ruleActionText(context.Background(), ActionInfo{Type: "flag"})) {
-		t.Errorf("test results must list every action: %s", out)
+	if !strings.Contains(out, ruleActionText(ctx, ActionInfo{Type: "copy", Target: "Backup"})+", "+ruleActionText(ctx, ActionInfo{Type: "flag"})) {
+		t.Errorf("preview must list every action: %s", out)
+	}
+	if !strings.Contains(out, fmt.Sprintf(ruleT(ctx, "rules.runMatched"), 2, 5)) {
+		t.Error("match count missing")
+	}
+	if !strings.Contains(out, fmt.Sprintf(ruleT(ctx, "rules.runConfirm"), 2)) || !strings.Contains(out, `hx-post="/settings/rules/r1/run"`) {
+		t.Errorf("run form missing: %s", out)
+	}
+	if !strings.Contains(out, `name="folder" value="In&#34;box"`) {
+		t.Errorf("hidden folder not escaped: %s", out)
+	}
+	if strings.Contains(out, "S<b>") {
+		t.Error("sample not escaped")
+	}
+	if !strings.Contains(out, ruleT(ctx, "rules.runNoForward")) {
+		t.Error("forward notice missing")
+	}
+	if strings.Contains(out, "rules.") {
+		t.Error("message id leaked")
+	}
+
+	view.Changed = 0
+	out = renderT(t, RuleRunResult("r1", "INBOX", true, view, actions, false))
+	if strings.Contains(out, "<form") || !strings.Contains(out, ruleT(ctx, "rules.runNothing")) {
+		t.Errorf("nothing to run must show no form: %s", out)
+	}
+	if strings.Contains(out, ruleT(ctx, "rules.runNoForward")) {
+		t.Error("forward notice without a forward action")
+	}
+
+	view = RuleRunView{Checked: 9, Matched: 5, Changed: 3, Skipped: 1, Failed: 1, Remaining: 4, Capped: true, Stopped: true}
+	out = renderT(t, RuleRunResult("r1", "INBOX", false, view, actions, true))
+	for _, want := range []string{
+		fmt.Sprintf(ruleT(ctx, "rules.runDone"), 3), fmt.Sprintf(ruleT(ctx, "rules.runFailed"), 1),
+		fmt.Sprintf(ruleT(ctx, "rules.runSkipped"), 1), fmt.Sprintf(ruleT(ctx, "rules.runRemaining"), 4),
+		ruleT(ctx, "rules.runCapped"), ruleT(ctx, "rules.runStopped"), ruleT(ctx, "rules.runNoForward"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("run result lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "<form") {
+		t.Error("a finished run offers no further run form")
+	}
+}
+
+func TestRuleEditPageRunSection(t *testing.T) {
+	ctx := context.Background()
+	rule := RuleInfo{ID: "r1", Name: "n", Actions: []ActionInfo{{Type: "flag"}}}
+	out := renderT(t, RuleFormPage(rule, []string{"INBOX", "Archive"}, []string{"INBOX", "Archive"}, false, "a@b.c", ""))
+	formEnd := strings.Index(out, "</form>")
+	run := strings.Index(out, ruleT(ctx, "rules.runNow"))
+	if formEnd < 0 || run < formEnd {
+		t.Fatalf("run section must follow the edit form (form ends %d, section at %d)", formEnd, run)
+	}
+	section := out[run:]
+	for _, want := range []string{
+		`hx-post="/settings/rules/r1/run"`, `name="preview" value="1"`,
+		`<option value="INBOX" selected>`, `<option value="Archive">`,
+		`id="run-results-r1"`, ruleT(ctx, "rules.runPreview"),
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("run section lacks %s", want)
+		}
+	}
+	if strings.Count(out[:run], "<form") != strings.Count(out[:run], "</form>") {
+		t.Error("the run section is nested inside another form")
+	}
+	if strings.Contains(out, `id="run-results-r1" hidden`) || strings.Contains(out, `hidden data-form-status`) {
+		t.Error("run results placeholder must not be hidden, or refusals stay invisible")
+	}
+	fresh := renderT(t, RuleFormPage(rule, []string{"INBOX"}, nil, true, "a@b.c", ""))
+	if strings.Contains(fresh, ruleT(ctx, "rules.runNow")) || strings.Contains(fresh, "/run") {
+		t.Error("new-rule page must not offer a run")
 	}
 }
 

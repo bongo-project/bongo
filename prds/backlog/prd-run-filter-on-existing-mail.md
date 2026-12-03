@@ -96,9 +96,10 @@ would, so that the filter behaves the same for old and new mail.
 
 **Acceptance Criteria:**
 - [ ] Each message is evaluated with `rules.ParseMessage(store.RawMessageBytes(...))`
-      and `Engine.Evaluate([]*FilterRule{rule}, ...)`, never MailMeta fields;
-      `testRuleAgainstMail` is generalised into the one loop Preview and Run
-      share (US-005).
+      and `Engine.Matches(rule, ...)` (the single-rule form of the delivery
+      matching, which ignores `enabled`), never MailMeta fields; `runRule`
+      (`internal/web/handlers/rules_run.go`) is the one loop Preview and Run
+      share; `testRuleAgainstMail` is removed with Test (US-005).
 - [ ] `match: any` and `match: all` rules behave as at delivery (table test
       with one rule of each kind and two messages).
 - [ ] `stop_processing` has no effect on a run (only one rule is run).
@@ -225,3 +226,7 @@ cannot hold a node busy.
   `MailHandler`, so a run and a web move can race on the first create of the
   same folder. Harmless because "already exists" is tolerated (by matching
   the error text, as before).
+- (US-001) The Run confirm re-runs over the folder's current contents. It is
+  not bound to the previewed set, so the run's changed count can differ from
+  the preview's if mail arrives or moves in between. By design: both use the
+  same caps and the run reports its own counts.

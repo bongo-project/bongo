@@ -61,7 +61,7 @@ func TestRuleEditorAlpineExpressionsAreCSPSafe(t *testing.T) {
 		Actions: []ActionInfo{{Type: "tag", Tags: []string{"news", "o'brien"}}, {Type: "move", Target: "Archive"}},
 	}
 	for name, c := range map[string]RuleInfo{"new": {}, "edit": edit} {
-		out := renderToString(t, RuleFormPage(c, []string{"INBOX", "Archive"}, name == "new", "a@b.c", ""))
+		out := renderToString(t, RuleFormPage(c, []string{"INBOX", "Archive"}, []string{"INBOX", "Archive"}, name == "new", "a@b.c", ""))
 		assertCSPSafe(t, "RuleFormPage("+name+")", out)
 	}
 }
@@ -112,7 +112,7 @@ func TestRuleEditorActionRowsCarryOnlyTheirOwnTarget(t *testing.T) {
 // The editor must post each of the four positional fields once per row, hidden
 // or not, and offer a folder the rule names even if it was deleted since.
 func TestRuleEditorRowFieldsAndStaleFolder(t *testing.T) {
-	out := renderToString(t, RuleFormPage(RuleInfo{ID: "r1", Name: "n", Actions: []ActionInfo{{Type: "copy", Target: "Gone"}}}, []string{"INBOX", "Archive"}, false, "a@b.c", ""))
+	out := renderToString(t, RuleFormPage(RuleInfo{ID: "r1", Name: "n", Actions: []ActionInfo{{Type: "copy", Target: "Gone"}}}, []string{"INBOX", "Archive"}, []string{"INBOX"}, false, "a@b.c", ""))
 	for _, name := range []string{"action_type", "action_target", "action_target_forward", "action_tags"} {
 		if n := strings.Count(out, `name="`+name+`"`); n != 1 {
 			t.Errorf("%s appears %d times in the row template, want 1", name, n)

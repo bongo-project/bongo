@@ -75,6 +75,9 @@ type ruleRunSample struct {
 
 type ruleRunResult struct {
 	Checked, Matched, Changed, Failed int
+	// Skipped counts matches that already had their outcome: the apply found
+	// nothing to do.
+	Skipped int
 	// Remaining counts matches not applied because the change cap was reached.
 	Remaining int
 	// Capped is true when the folder holds more than the check cap.
@@ -177,18 +180,20 @@ func (h *RulesHandler) runRule(ctx context.Context, userID string, rule *bongov1
 		}
 		if changed {
 			res.Changed++
+		} else {
+			res.Skipped++
 		}
 	}
 
 	slog.Info("rules: run", "user_id", userID, "rule_id", rule.Id, "preview", opts.Preview,
-		"checked", res.Checked, "matched", res.Matched, "changed", res.Changed, "failed", res.Failed,
+		"checked", res.Checked, "matched", res.Matched, "changed", res.Changed, "skipped", res.Skipped, "failed", res.Failed,
 		"remaining", res.Remaining, "capped", res.Capped, "stopped", res.Stopped,
 		"duration", time.Since(start))
-	// One warning per run, with the first error only. Run errors name no
-	// subject, address or tag (an invalid tag name fails with a fixed error).
+	// One warning per run, with the class of the first error only: the error
+	// text can carry a folder name, which is never logged.
 	if res.Failed > 0 {
 		slog.Warn("rules: run had failures", "user_id", userID, "rule_id", rule.Id,
-			"failed", res.Failed, "error", firstErr)
+			"failed", res.Failed, "error_class", ruleRunErrorClass(firstErr))
 	}
 	return res, nil
 }
@@ -253,4 +258,46 @@ func (g *ruleRunGuard) acquire(userID string) (release func(), retryAfter time.D
 		return nil, max(g.limiter.RetryAfter(userID), time.Second), errRuleRunLimited
 	}
 	return release, 0, nil
+}
+
+// The classes a failed message is logged under.
+const (
+	runFailRead    = "read"
+	runFailMove    = "move"
+	runFailCopy    = "copy"
+	runFailFlag    = "flag"
+	runFailTag     = "tag"
+	runFailDelete  = "delete"
+	runFailTimeout = "timeout"
+	runFailOther   = "other"
+)
+
+// ruleRunFailure marks a run error with the fixed class of the step that
+// failed. Only the class is logged.
+type ruleRunFailure struct {
+	class string
+	err   error
+}
+
+func (f *ruleRunFailure) Error() string { return f.err.Error() }
+func (f *ruleRunFailure) Unwrap() error { return f.err }
+
+func runFailure(class string, err error) error {
+	return &ruleRunFailure{class: class, err: err}
+}
+
+// ruleRunErrorClass is the fixed class of a run error. A deadline or a
+// cancellation is a timeout whichever step it hit.
+func ruleRunErrorClass(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return runFailTimeout
+	}
+	if errors.Is(err, errRuleRunRead) {
+		return runFailRead
+	}
+	var f *ruleRunFailure
+	if errors.As(err, &f) {
+		return f.class
+	}
+	return runFailOther
 }

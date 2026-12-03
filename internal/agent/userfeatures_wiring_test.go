@@ -94,7 +94,7 @@ func TestUserFeatureSwitchesWiredIntoRun(t *testing.T) {
 			{http.MethodGet, "/settings/rules/r1"},
 			{http.MethodPost, "/settings/rules/r1"},
 			{http.MethodDelete, "/settings/rules/r1"},
-			{http.MethodPost, "/settings/rules/r1/test"},
+			{http.MethodPost, "/settings/rules/r1/run"},
 			{http.MethodGet, "/settings/vacation"},
 			{http.MethodPost, "/settings/vacation"},
 			{http.MethodPost, "/settings/forwarding/request"},

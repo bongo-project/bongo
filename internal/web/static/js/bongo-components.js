@@ -835,12 +835,42 @@ document.addEventListener('alpine:init', () => {
     bulkMoveTo: '',
     bulkTagTrigger: null,
 
+    // allResults is set when the user chose every search result across all
+    // pages. The server then re-runs the search, so no target is sent.
+    allResults: false,
+
     _updateCount() {
       this.count = Object.keys(this.selected).length;
+      this.allResults = false;
+    },
+
+    // pageResultCount is how many rows the page shows; data-total is how many
+    // results the search found (at most the search limit).
+    _resultTotal() {
+      return parseInt(this.$root.dataset.total || '0', 10) || 0;
+    },
+
+    canSelectAllResults() {
+      const total = this._resultTotal();
+      const rows = messageRowsWithUIDs().length;
+      return !this.allResults && total > rows && rows > 0 && this.count === rows;
+    },
+
+    selectAllResults() {
+      this.allResults = true;
+    },
+
+    selectAllLabel() {
+      const format = this.$root.dataset.selectAllFormat || '%d';
+      return format.replace('%d', this._resultTotal());
     },
 
     // Translated "N selected" text; the format arrives as data-selected-format.
     selectedLabel() {
+      if (this.allResults) {
+        const all = this.$root.dataset.allSelectedFormat || '%d';
+        return all.replace('%d', this._resultTotal());
+      }
       const format = this.$root.dataset.selectedFormat || '%d';
       return format.replace('%d', this.count);
     },
@@ -879,6 +909,7 @@ document.addEventListener('alpine:init', () => {
     deselectAll() {
       this.selected = {};
       this.count = 0;
+      this.allResults = false;
       setToolbarSelectAllChecked(false);
     },
 
@@ -887,24 +918,61 @@ document.addEventListener('alpine:init', () => {
       return !!this.selected[row ? selectionKey(row) : String(uid)];
     },
 
-    async bulkAction(mailbox, action) {
-      if (this.count === 0) return;
-      const params = new URLSearchParams();
-      params.set('action', action);
+    // _addBulkTargets names what a bulk request acts on: the selected rows, or
+    // all=1 when every search result is selected, which sends no target.
+    _addBulkTargets(params) {
+      if (this.allResults) {
+        params.set('all', '1');
+        return;
+      }
       for (const key of Object.keys(this.selected)) {
         addSelectionToParams(params, key);
       }
+    },
+
+    // _bulkDone clears the selection after a bulk request succeeded and
+    // reloads the list. After an all-results action the reload is page 1, so
+    // the user is not left on a page that no longer exists.
+    async _bulkDone(resp, mailbox) {
+      const wasAll = this.allResults;
+      this.selected = {};
+      this.count = 0;
+      this.allResults = false;
+      this.lastClicked = null;
+      setToolbarSelectAllChecked(false);
+      let url = listReloadURL(mailbox);
+      if (wasAll) {
+        const text = await resp.text();
+        if (text) showClientStatus(text, 'info');
+        // A search's list key is its page-1 URL ("/search?q=..."); a list
+        // with no such key keeps its own reload URL.
+        if (mailbox.startsWith('/search?q=')) url = mailbox;
+      }
+      htmx.ajax('GET', url, '#main-content');
+    },
+
+    // _confirmAllDelete asks before a delete of every search result, which
+    // can reach far more messages than are on screen and removes those already
+    // in Trash for good. Any other request goes ahead without asking.
+    _confirmAllDelete(action) {
+      if (!this.allResults || action !== 'delete') return true;
+      const format = this.$root.dataset.confirmDeleteAllFormat || '%d';
+      return window.confirm(format.replace('%d', this._resultTotal()));
+    },
+
+    async bulkAction(mailbox, action) {
+      if (this.count === 0) return;
+      if (!this._confirmAllDelete(action)) return;
+      const params = new URLSearchParams();
+      params.set('action', action);
+      this._addBulkTargets(params);
       try {
         const resp = await fetch(bulkURL(mailbox), {
           method: 'POST',
           body: params
         });
         if (resp.ok) {
-          this.selected = {};
-          this.count = 0;
-          this.lastClicked = null;
-          setToolbarSelectAllChecked(false);
-          htmx.ajax('GET', listReloadURL(mailbox), '#main-content');
+          await this._bulkDone(resp, mailbox);
         }
       } catch (e) {
         console.error('Bulk action failed:', e);
@@ -920,9 +988,7 @@ document.addEventListener('alpine:init', () => {
       const params = new URLSearchParams();
       params.set('action', 'move');
       params.set('destination', destination);
-      for (const key of Object.keys(this.selected)) {
-        addSelectionToParams(params, key);
-      }
+      this._addBulkTargets(params);
       const url = bulkURL(mailbox);
       try {
         const resp = await fetch(url, {
@@ -930,11 +996,7 @@ document.addEventListener('alpine:init', () => {
           body: params
         });
         if (resp.ok) {
-          this.selected = {};
-          this.count = 0;
-          this.lastClicked = null;
-          setToolbarSelectAllChecked(false);
-          htmx.ajax('GET', listReloadURL(mailbox), '#main-content');
+          await this._bulkDone(resp, mailbox);
         }
       } catch (e) {
         console.error('Bulk move failed:', e);

@@ -96,9 +96,26 @@ func TestBulkMoveSendsDestinationToBulkURL(t *testing.T) {
 	}
 	body := js[start:]
 	body = body[:strings.Index(body, "\n    },")]
-	for _, want := range []string{"'destination'", "'action', 'move'", "this.bulkMoveTo", "bulkURL(mailbox)", "addSelectionToParams(", "listReloadURL(mailbox)", "this.count === 0"} {
+	for _, want := range []string{"'destination'", "'action', 'move'", "this.bulkMoveTo", "bulkURL(mailbox)", "_addBulkTargets(", "_bulkDone(", "this.count === 0"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bulkMove is missing %s", want)
+		}
+	}
+	// The selection and the reload are shared with bulkAction.
+	for helper, wants := range map[string][]string{
+		"_addBulkTargets(params) {":        {"addSelectionToParams("},
+		"async _bulkDone(resp, mailbox) {": {"listReloadURL(mailbox)"},
+	} {
+		i := strings.Index(js, helper)
+		if i < 0 {
+			t.Fatalf("messageList has no %s", helper)
+		}
+		hb := js[i:]
+		hb = hb[:strings.Index(hb, "\n    },")]
+		for _, want := range wants {
+			if !strings.Contains(hb, want) {
+				t.Errorf("%s is missing %s", helper, want)
+			}
 		}
 	}
 }

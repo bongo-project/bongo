@@ -1,16 +1,34 @@
 package templates
 
 import (
+	"context"
 	"fmt"
 )
 
-templ SearchPageFull(query string, results []MessageSummary, page, totalPages int, mailboxes []MailboxInfo, tags []SidebarTagInfo, moveTargets []string, email string, failed bool) {
+// selectAllFormat is the select-all label with its count still to be filled in
+// by the client, or the capped wording when the search stopped at its limit.
+func selectAllFormat(ctx context.Context, capped bool) string {
+	if capped {
+		return t(ctx, "search.selectAllCapped")
+	}
+	return t(ctx, "search.selectAll")
+}
+
+// allSelectedFormat is the label shown once every result is selected.
+func allSelectedFormat(ctx context.Context, capped bool) string {
+	if capped {
+		return t(ctx, "search.allSelectedCapped")
+	}
+	return t(ctx, "search.allSelected")
+}
+
+templ SearchPageFull(query string, results []MessageSummary, page, totalPages, total int, capped bool, mailboxes []MailboxInfo, tags []SidebarTagInfo, moveTargets []string, email string, failed bool) {
 	@LayoutWithContent(t(ctx, "common.search"), email) {
 		<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">
 			@Sidebar(mailboxes, tags, "")
 		</aside>
 		<main class="content" id="main-content">
-			@SearchPage(query, results, page, totalPages, moveTargets, failed)
+			@SearchPage(query, results, page, totalPages, total, capped, moveTargets, failed)
 		</main>
 	}
 }
@@ -19,7 +37,9 @@ templ SearchPageFull(query string, results []MessageSummary, page, totalPages in
 // bulk bar of the other message lists. The list key carries the escaped query,
 // so a reload after a bulk action shows the same query and page. failed is set
 // when the index refused the query, which shows an error instead of a count.
-templ SearchPage(query string, results []MessageSummary, page, totalPages int, moveTargets []string, failed bool) {
+// total is how many results the search listed; capped is the handler's word
+// that the search stopped at its limit, which changes the select-all wording.
+templ SearchPage(query string, results []MessageSummary, page, totalPages, total int, capped bool, moveTargets []string, failed bool) {
 	{{ key := searchListKey(query) }}
 	<div class="page-head search-head">
 		<h1>{ t(ctx, "search.results") }</h1>
@@ -29,6 +49,7 @@ templ SearchPage(query string, results []MessageSummary, page, totalPages int, m
 			</span>
 		}
 	</div>
+	<p class="search-syntax-hint u-text-muted u-font-082"><a href={ templ.SafeURL(searchHelpURL) } target="_blank" rel="noopener noreferrer">{ t(ctx, "search.hint") }</a></p>
 	if failed {
 		<div class="empty-state">
 			<p class="empty-text search-error">{ t(ctx, "search.error") }</p>
@@ -37,11 +58,24 @@ templ SearchPage(query string, results []MessageSummary, page, totalPages int, m
 		@EmptyState(t(ctx, "search.noResults"), t(ctx, "search.noMatches"))
 	}
 	if len(results) > 0 {
-		<div class="mail-view search-view" data-mailbox={ key } data-list-url={ pageURL(key, page) } data-bulk-url={ viewBulkURL(key, nil) } x-data="messageList" data-selected-format={ t(ctx, "mailbox.selectedCount") }>
+		<div class="mail-view search-view" data-mailbox={ key } data-list-url={ pageURL(key, page) } data-bulk-url={ viewBulkURL(key, nil) } x-data="messageList" data-selected-format={ t(ctx, "mailbox.selectedCount") }
+			if total > len(results) {
+				data-total={ fmt.Sprintf("%d", total) }
+				data-select-all-format={ selectAllFormat(ctx, capped) }
+				data-all-selected-format={ allSelectedFormat(ctx, capped) }
+				data-confirm-delete-all-format={ t(ctx, "search.confirmDeleteAll") }
+				if capped {
+					data-capped
+				}
+			}
+		>
 			<div class="mail-head">
 				<input type="checkbox" class="tool-check" title={ t(ctx, "mail.selectAll") } aria-label={ t(ctx, "mail.selectAllMessages") } x-on:change="$event.target.checked ? selectAll() : deselectAll()"/>
 			</div>
 			<div id="message-list">
+				if total > len(results) {
+					<button type="button" class="tool-btn select-all-results" x-bind:hidden="!canSelectAllResults()" x-on:click="selectAllResults()" x-text="selectAllLabel()" x-cloak=""></button>
+				}
 				@BulkToolbar(key, moveTargets)
 				<div class="msg-list results-list" id="search-results" role="list" aria-label={ t(ctx, "mail.messages") }>
 					@MessageRows(results, key, nil)

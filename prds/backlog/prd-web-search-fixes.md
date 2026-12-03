@@ -322,3 +322,11 @@ just the visible page.
   `Expunge(Trash)`, which removes every `\Deleted` message in Trash, not only
   the selected ones (an IMAP client's flagged but unexpunged messages go
   too). Expunge by explicit UID, as `/__mailbox_expunge_uids__/` does.
+- (US-005) The select-all delete confirmation is client-side only: the server
+  takes `all=1` with `action=delete` without it (the route is CSRF-protected,
+  so only the user's own browser can send it). A server-side confirm token
+  would close this if it is ever needed.
+- (US-006) The search hint sits under the results heading, not under the
+  search box in the top bar, and links to the help page on GitHub (an
+  external link; the fallback is the title text, with no anchor). Serving the
+  page from Bongo itself would keep the link working offline.

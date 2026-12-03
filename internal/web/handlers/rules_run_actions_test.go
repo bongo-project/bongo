@@ -544,24 +544,31 @@ func TestRuleRunStaleMessageFails(t *testing.T) {
 	}
 }
 
-// A run with failures logs one warning carrying the count and the first error
-// only. A tag name that is not valid fails with a fixed error, so no tag name,
-// subject or address reaches the log.
+// A run with failures logs one warning carrying the count and the class of
+// the first error only, so no folder or tag name, subject or address reaches
+// the log.
 func TestRuleRunLogsFailuresOnce(t *testing.T) {
 	tests := []struct {
 		name     string
 		rule     *bongov1.FilterRule
+		failing  bool // writes through the mailbox store fail
 		wantWarn bool
 		wantErr  string
 	}{
-		{"invalid tag name", actRule(tg("Secret Tag!")), true, "rules run: tag: invalid tag name"},
-		{"no failures", actRule(act("flag")), false, ""},
+		{"invalid tag name", actRule(tg("Secret Tag!")), false, true, "error_class=tag"},
+		{"move to a folder that cannot be written", actRule(mv("Secret Folder")), true, true, "error_class=move"},
+		{"copy to a folder that cannot be written", actRule(cp("Secret Folder")), true, true, "error_class=copy"},
+		{"flag that cannot be written", actRule(act("flag")), true, true, "error_class=flag"},
+		{"no failures", actRule(act("flag")), false, false, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newActionEnv(t)
 			e.add(t, "hit")
 			e.add(t, "hit")
+			if tc.failing {
+				e.h.mailboxes = store.NewMailboxStore(e.env.ps, &failAfterApplier{inner: e.env.applier})
+			}
 			logs := &bytes.Buffer{}
 			old := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&lockedBuf{b: logs}, nil)))
@@ -584,10 +591,35 @@ func TestRuleRunLogsFailuresOnce(t *testing.T) {
 					t.Errorf("log missing %q: %s", want, out)
 				}
 			}
-			for _, leak := range []string{"Secret", "stored@example.com", "a@example.com", "subject"} {
+			for _, leak := range []string{"Secret", "stored@example.com", "a@example.com", "subject", "error="} {
 				if strings.Contains(out, leak) {
 					t.Errorf("log carries %q: %s", leak, out)
 				}
+			}
+		})
+	}
+}
+
+func TestRuleRunErrorClass(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"read", errRuleRunRead, "read"},
+		{"move", runFailure(runFailMove, errors.New("rules run: move: INBOX/Secret")), "move"},
+		{"copy", runFailure(runFailCopy, errors.New("x")), "copy"},
+		{"flag", runFailure(runFailFlag, errors.New("x")), "flag"},
+		{"tag", runFailure(runFailTag, errRuleRunTagName), "tag"},
+		{"delete", runFailure(runFailDelete, errors.New("x")), "delete"},
+		{"deadline in a step", runFailure(runFailMove, fmt.Errorf("rules run: move: %w", context.DeadlineExceeded)), "timeout"},
+		{"cancelled", context.Canceled, "timeout"},
+		{"unclassified", errors.New("rules run: target: Secret"), "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ruleRunErrorClass(tt.err); got != tt.want {
+				t.Errorf("class = %q, want %q", got, tt.want)
 			}
 		})
 	}

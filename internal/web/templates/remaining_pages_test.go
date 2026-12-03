@@ -30,7 +30,7 @@ func mustNotContain(t *testing.T, out string, nots ...string) {
 
 func TestSearchResultsUseMailboxRowGrid(t *testing.T) {
 	results := []MessageSummary{{UID: 7, Mailbox: "Work/Q1", From: "ann@example.com", Subject: "Budget", Date: time.Now().AddDate(-1, 0, 0)}}
-	out := renderToString(t, SearchPage("budget", results, 2, 3, []string{"INBOX", "Work/Q1"}, false))
+	out := renderToString(t, SearchPage("budget", results, 2, 3, len(results), false, []string{"INBOX", "Work/Q1"}, false))
 	mustContain(t, out,
 		`class="page-head search-head"`, `<h1>`+translated("search.results")+`</h1>`,
 		`msg-row msg-row-grid`, `id="search-results"`,
@@ -51,7 +51,7 @@ func TestSearchResultsUseMailboxRowGrid(t *testing.T) {
 func TestSearchListKeyEscapesQueryInAlpineExpressions(t *testing.T) {
 	query := `a'b"c<d>e`
 	results := []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}
-	out := renderToString(t, SearchPage(query, results, 1, 1, []string{"INBOX"}, false))
+	out := renderToString(t, SearchPage(query, results, 1, 1, len(results), false, []string{"INBOX"}, false))
 
 	attrs := regexp.MustCompile(`x-on:[a-z]+="([^"]*)"`).FindAllStringSubmatch(out, -1)
 	if len(attrs) == 0 {
@@ -87,14 +87,14 @@ func TestBulkToolbarMoveOnlyWithTargets(t *testing.T) {
 const sidebarOpenAside = `<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">`
 
 func TestSearchNoSnippetOmitsPreview(t *testing.T) {
-	out := renderToString(t, SearchPage("x", []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}, 1, 1, nil, false))
+	out := renderToString(t, SearchPage("x", []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}, 1, 1, 1, false, nil, false))
 	mustNotContain(t, out, `msg-preview`)
 }
 
 // A query the index refuses shows the error alone: no count, no list and no
 // empty subtitle element.
 func TestSearchFailedShowsErrorOnly(t *testing.T) {
-	out := renderToString(t, SearchPage("budget", nil, 1, 1, []string{"INBOX"}, true))
+	out := renderToString(t, SearchPage("budget", nil, 1, 1, 0, false, []string{"INBOX"}, true))
 	mustContain(t, out, translated("search.error"), `class="empty-text search-error"`)
 	mustNotContain(t, out, `results-query`, `id="search-results"`, `<p class="empty-text"></p>`,
 		translated("search.noMatches"))
@@ -184,6 +184,6 @@ func TestEmojiReplacementsRenderIcons(t *testing.T) {
 // The pagination links of a search escape the query, so "a&b=c" stays one value.
 func TestSearchPaginationEscapesQuery(t *testing.T) {
 	results := []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}
-	out := renderToString(t, SearchPage("a&b=c d", results, 1, 3, nil, false))
+	out := renderToString(t, SearchPage("a&b=c d", results, 1, 3, len(results), false, nil, false))
 	mustContain(t, out, `href="/search?q=a%26b%3Dc+d&amp;page=2"`)
 }

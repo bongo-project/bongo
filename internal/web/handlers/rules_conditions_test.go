@@ -133,7 +133,7 @@ func TestHeaderRuleRoundTripsThroughEditor(t *testing.T) {
 	rules.SetActions(stored, []*bongov1.FilterAction{{Type: "flag"}})
 
 	var buf bytes.Buffer
-	page := templates.RuleFormPage(ruleToInfo(stored), []string{"INBOX"}, false, "a@example.com", "")
+	page := templates.RuleFormPage(ruleToInfo(stored), []string{"INBOX"}, []string{"INBOX"}, false, "a@example.com", "")
 	if err := page.Render(context.Background(), &buf); err != nil {
 		t.Fatal(err)
 	}

@@ -114,22 +114,95 @@ func (h *MailHandler) BulkParticipant(w http.ResponseWriter, r *http.Request) {
 // constant because the query is user-typed and must not reach the log.
 const searchBulkLabel = "/search"
 
-// BulkSearch applies a bulk action to messages of a search, which are named as
-// uid:mailbox targets. POST /search/bulk?q= (or ?participant=, which is
-// BulkParticipant). A search lists one row per message, so a delete takes the
-// selected messages only, never their threads. The query is read from the URL
-// only: the targets are what is acted on, the query only says which list the
-// request came from.
+// SetSearchHandler gives the mail handler the search the page runs, which a
+// select-all request re-runs. nil leaves select-all answering 400.
+func (h *MailHandler) SetSearchHandler(sh *SearchHandler) { h.searchResults = sh }
+
+// BulkSearch applies a bulk action to messages of a search. POST /search/bulk?q=
+// names the messages as uid:mailbox targets; with all=1 it names none and the
+// server runs the same search the page showed (at most searchResultLimit hits)
+// and acts on those. ?participant= is BulkParticipant. A search lists one row
+// per message, so a delete takes the selected messages only, never their
+// threads. The query is read from the URL only, and never logged.
+//
+// The reply says how many messages were changed. The run is not atomic: it
+// stops at the first error, so a failure reports how many were changed and how
+// many were not.
 func (h *MailHandler) BulkSearch(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Has("participant") {
+	query := r.URL.Query()
+	locale := middleware.LocaleFromContext(r.Context())
+	if query.Has("participant") {
+		// Select-all is defined for text search only, whether all is in the URL
+		// or the body.
+		if !parseBulkForm(w, r) {
+			return
+		}
+		if r.Form.Has("all") {
+			http.Error(w, i18n.T(locale, "search.errBulkTarget"), http.StatusBadRequest)
+			return
+		}
+		// BulkParticipant parses the form again through bulkAction. That second
+		// parse is a no-op: ParseForm keeps the r.Form filled here and does not
+		// read the body twice.
 		h.BulkParticipant(w, r)
 		return
 	}
-	if r.URL.Query().Get("q") == "" {
-		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "search.errBulkTarget"), http.StatusBadRequest)
+	if query.Get("q") == "" {
+		http.Error(w, i18n.T(locale, "search.errBulkTarget"), http.StatusBadRequest)
 		return
 	}
-	h.bulkAction(w, r, searchBulkLabel, true, false)
+	userID, _ := middleware.UserFromContext(r.Context())
+	if !parseBulkForm(w, r) {
+		return
+	}
+
+	// all is either absent or exactly "1": any other value is ambiguous and is
+	// refused rather than read as the targets path.
+	allValues := r.Form["all"]
+	if len(allValues) > 0 && (len(allValues) != 1 || allValues[0] != "1") {
+		http.Error(w, i18n.T(locale, "search.errBulkTarget"), http.StatusBadRequest)
+		return
+	}
+	all := len(allValues) == 1
+	var req bulkRequest
+	if all {
+		// A client-sent list next to the re-run is ambiguous, so nothing runs.
+		if len(r.Form["uids"])+len(r.Form["targets"]) > 0 || h.searchResults == nil {
+			http.Error(w, i18n.T(locale, "search.errBulkTarget"), http.StatusBadRequest)
+			return
+		}
+		req = bulkRequest{action: r.FormValue("action"), moveTo: r.FormValue("destination"), own: h.ownMailboxes(userID)}
+		// The user is the session's, the query the URL's: nothing in the form
+		// chooses whose mail or which search is run.
+		located, _, failed := h.searchResults.results(userID, query.Get("q"))
+		if failed {
+			http.Error(w, i18n.T(locale, "search.error"), http.StatusBadRequest)
+			return
+		}
+		for _, hit := range located {
+			if req.own[hit.mailbox] {
+				req.sources = append(req.sources, bulkMessageTarget{mailbox: hit.mailbox, uid: hit.uid})
+			}
+		}
+		req.requested = len(req.sources)
+	} else {
+		req = h.readBulkRequest(userID, r, searchBulkLabel, true)
+	}
+
+	changed, notDone, _, failMsg, status := h.applyBulk(userID, req.sources, req.requested, req.action, req.moveTo, req.own, false)
+	switch {
+	case status == http.StatusOK:
+	case notDone > 0:
+		http.Error(w, fmt.Sprintf(i18n.T(locale, "search.bulkPartial"), changed, notDone), status)
+		return
+	default:
+		http.Error(w, failMsg, status)
+		return
+	}
+	h.logger.Info("web: bulk action", "action", req.action, "mailbox", searchBulkLabel, "user", userID, "all", all, "changed", changed)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, i18n.T(locale, "search.bulkDone"), changed)
 }
 
 // BulkToMe applies a bulk action to messages of the To me view, which are named
