@@ -216,4 +216,5 @@ cannot hold a node busy.
 1. (Decided 2026-12-02: v0.19.0, with the web search PRD.)
 2. (Decided 2026-12-02: copy skips messages already in the target.)
 3. (Decided 2026-12-02: Preview replaces Test, US-005.)
-4. Is 5000 checked / 1000 changed per request right for production mailboxes?
+4. (Decided 2026-12-03: 5000 checked and 1000 changed per run stay; a larger
+   folder is run again.)

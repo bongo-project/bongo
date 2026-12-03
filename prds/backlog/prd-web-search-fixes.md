@@ -304,10 +304,8 @@ just the visible page.
 
 ## 8. Open Questions
 
-1. Should `from` and `to` become text fields (so `from:google` and bare
-   `google` match the sender)? This needs a mapping change and a reindex of every
-   user; probably its own story or release.
+1. (Decided 2026-12-03: yes, as its own story in v0.20 together with US-P2,
+   so every user is re-indexed once.)
 2. (Decided 2026-12-02: all phases in v0.19.0; no v0.18.1.)
 3. (Decided 2026-12-02: the IMAP fix is US-007, in v0.19.0.)
-4. Should the "select all" cap stay at 200, or should the bulk path search with
-   a higher limit (e.g. 1000) than the display?
+4. (Decided 2026-12-03: the cap stays at 200, the display limit.)
