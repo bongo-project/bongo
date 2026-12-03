@@ -250,7 +250,7 @@
 .msg-row.msg-row-grid.no-select { grid-template-columns: minmax(0, 1fr); }
 .search-result .result-from { font-weight: 600; color: var(--text-primary); }
 .search-result .result-subject { font-weight: 500; color: var(--text-primary); margin: 0; }
-.search-result .result-mailbox { flex-shrink: 0; }
+.search-result .result-mailbox, .search-view .result-mailbox { flex-shrink: 0; color: var(--text-muted); font-size: 0.82rem; }
 .search-result .msg-preview { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .search-result .result-snippet mark { background: var(--accent-subtle); color: var(--text-primary); }
 

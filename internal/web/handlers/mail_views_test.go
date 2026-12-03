@@ -86,7 +86,7 @@ func newViewFixture(t *testing.T) *viewFixture {
 	sh := NewSearchHandler(nil, mailboxes, nil)
 	sh.SetParticipantHandler(h.ListParticipants)
 	r.Get("/search", sh.Search)
-	r.Post("/search/bulk", h.BulkParticipant)
+	r.Post("/search/bulk", h.BulkSearch)
 	r.Get("/mail/{mailbox}", h.ListMessages)
 	r.Post("/mail/{mailbox}/bulk", h.BulkAction)
 	r.Post("/mail/{mailbox}/{uid}/flags", h.ToggleFlags)

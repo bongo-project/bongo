@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +56,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 		})
 	})
 	r.Get("/search", sh.Search)
+	r.Post("/search/bulk", f.handler.BulkSearch)
 	return &searchFixture{viewFixture: f, sm: sm, locator: loc, srouter: r}
 }
 
@@ -152,7 +154,7 @@ func TestSearchCountsOnlyMail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows := func(q string) int { return strings.Count(f.search(q, "user1"), `class="search-result `) }
+	rows := func(q string) int { return strings.Count(f.search(q, "user1"), `data-sel-key="`) }
 	if got := rows("q=zebra"); got != searchResultsPerPage {
 		t.Errorf("page 1 rows = %d, want %d", got, searchResultsPerPage)
 	}
@@ -161,5 +163,74 @@ func TestSearchCountsOnlyMail(t *testing.T) {
 	}
 	if got := rows("q=zebra&page=3"); got != 0 {
 		t.Errorf("page 3 rows = %d, want 0", got)
+	}
+}
+
+// logBuffer captures the default slog logger for one test.
+type logBuffer struct{ sb strings.Builder }
+
+func (l *logBuffer) Write(p []byte) (int, error) { return l.sb.Write(p) }
+
+func TestSearchUnparseableQueryFallsBack(t *testing.T) {
+	f := newSearchFixture(t)
+	f.deliver(seedMsg{user: "user1", mailbox: "INBOX", guid: "g-report", at: 100})
+	if err := f.sm.IndexMail("user1", "g-report", "Report Domain: nectvia.work Submitter: google.com", "x@y.test", nil, "", 100, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("trailing colon lists the message", func(t *testing.T) {
+		body := f.search("q=Report%20Domain%3A", "user1")
+		if !strings.Contains(body, "subj-g-report") {
+			t.Errorf("message not listed: %s", body)
+		}
+		if strings.Contains(body, "Search could not be run") {
+			t.Error("error shown for a query that falls back")
+		}
+	})
+
+	t.Run("nothing searchable is the empty page", func(t *testing.T) {
+		for _, q := range []string{"%3A%3A%3A", "-", "%20%20"} {
+			body := f.search("q="+q, "user1")
+			if strings.Contains(body, "Search could not be run") || strings.Contains(body, "results-query") {
+				t.Errorf("q=%s: not the empty page", q)
+			}
+			if strings.Contains(body, "No messages match") {
+				t.Errorf("q=%s: shows no-matches instead of the empty page", q)
+			}
+		}
+	})
+}
+
+// Not parallel: it swaps the default logger.
+func TestSearchFailureShowsErrorAndLogsClass(t *testing.T) {
+	lb := &logBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(lb, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	f := newSearchFixture(t)
+	// A user id that fails IsValidUserID makes the index unreadable.
+	req := httptest.NewRequest(http.MethodGet, "/search?q=secretquerytext", nil)
+	req.Header.Set("X-Test-User", "bad.user")
+	w := httptest.NewRecorder()
+	f.srouter.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Search could not be run") {
+		t.Errorf("error text missing: %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "results-query") {
+		t.Error("result count shown for a failed search")
+	}
+	logs := lb.sb.String()
+	for _, want := range []string{"web: search failed", "user_id=bad.user", "error_class=index"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log missing %q: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "secretquerytext") {
+		t.Errorf("query text leaked into the log: %s", logs)
 	}
 }

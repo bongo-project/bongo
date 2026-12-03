@@ -26,7 +26,7 @@ type MailingList struct {
 // a list the list mailbox is only a navigation key, and a UID alone does not
 // name a message, because UIDs are only unique within one mailbox.
 func spansMailboxes(listMailbox string, view *store.HeaderView) bool {
-	return view != nil || store.VirtualMailboxes[listMailbox] || isTagView(listMailbox)
+	return view != nil || store.VirtualMailboxes[listMailbox] || isTagView(listMailbox) || isSearchList(listMailbox)
 }
 
 // tagViewPrefix starts the list mailbox of a tag view, "tag:<name>".
@@ -38,6 +38,22 @@ const tagViewPrefix = "tag:"
 // route acts on its uid:tag:x targets, so treating it as a tag view is safe.
 func isTagView(listMailbox string) bool {
 	return strings.HasPrefix(listMailbox, tagViewPrefix)
+}
+
+// searchListPrefix starts the list key of a text search, "/search?q=<escaped
+// query>". It cannot be a folder name, which validateMailboxShape refuses with a
+// leading slash, and the query after it is always QueryEscape'd, so the key is
+// safe inside a quoted Alpine expression.
+const searchListPrefix = "/search?q="
+
+// isSearchList reports whether listMailbox is the list key of a text search.
+func isSearchList(listMailbox string) bool {
+	return strings.HasPrefix(listMailbox, searchListPrefix)
+}
+
+// searchListKey is the list key of a search for query.
+func searchListKey(query string) string {
+	return searchListPrefix + url.QueryEscape(query)
 }
 
 // rowActionMailbox is the mailbox an action on a row must target: the
@@ -68,6 +84,8 @@ func viewBulkURL(listMailbox string, view *store.HeaderView) string {
 	switch {
 	case view != nil:
 		return view.BulkURL()
+	case isSearchList(listMailbox):
+		return "/search/bulk?q=" + strings.TrimPrefix(listMailbox, searchListPrefix)
 	case isTagView(listMailbox):
 		return "/mail/tag/" + url.PathEscape(strings.TrimPrefix(listMailbox, tagViewPrefix)) + "/bulk"
 	}

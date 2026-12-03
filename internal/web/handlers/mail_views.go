@@ -107,19 +107,41 @@ func (h *MailHandler) BulkParticipant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "search.errParticipant"), http.StatusBadRequest)
 		return
 	}
-	h.bulkAction(w, r, view.URL(), true)
+	h.bulkAction(w, r, view.URL(), true, true)
+}
+
+// searchBulkLabel is the mailbox label bulkAction logs for a search. It is a
+// constant because the query is user-typed and must not reach the log.
+const searchBulkLabel = "/search"
+
+// BulkSearch applies a bulk action to messages of a search, which are named as
+// uid:mailbox targets. POST /search/bulk?q= (or ?participant=, which is
+// BulkParticipant). A search lists one row per message, so a delete takes the
+// selected messages only, never their threads. The query is read from the URL
+// only: the targets are what is acted on, the query only says which list the
+// request came from.
+func (h *MailHandler) BulkSearch(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("participant") {
+		h.BulkParticipant(w, r)
+		return
+	}
+	if r.URL.Query().Get("q") == "" {
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "search.errBulkTarget"), http.StatusBadRequest)
+		return
+	}
+	h.bulkAction(w, r, searchBulkLabel, true, false)
 }
 
 // BulkToMe applies a bulk action to messages of the To me view, which are named
 // as uid:mailbox targets. POST /mail/view/to-me/bulk
 func (h *MailHandler) BulkToMe(w http.ResponseWriter, r *http.Request) {
-	h.bulkAction(w, r, toMeView.URL(), true)
+	h.bulkAction(w, r, toMeView.URL(), true, true)
 }
 
 // BulkFromContacts is BulkToMe for the From my contacts view.
 // POST /mail/view/from-contacts/bulk
 func (h *MailHandler) BulkFromContacts(w http.ResponseWriter, r *http.Request) {
-	h.bulkAction(w, r, fromContactsView.URL(), true)
+	h.bulkAction(w, r, fromContactsView.URL(), true, true)
 }
 
 // BulkMailingList is BulkToMe for one mailing list's view.
@@ -130,7 +152,7 @@ func (h *MailHandler) BulkMailingList(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	h.bulkAction(w, r, view.URL(), true)
+	h.bulkAction(w, r, view.URL(), true, true)
 }
 
 // ListMailingLists renders the Mailing lists overview: each list with its name

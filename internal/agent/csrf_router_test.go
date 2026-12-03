@@ -85,6 +85,9 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"bulk archive", "/mail/INBOX/bulk", func(string) url.Values {
 			return url.Values{"action": {"archive"}, "uids": {"1"}}
 		}},
+		{"search bulk", "/search/bulk?q=report", func(string) url.Values {
+			return url.Values{"action": {"flag"}, "targets": {"1:INBOX"}}
+		}},
 		{"vacation", "/settings/vacation", func(string) url.Values {
 			return url.Values{"vacation_enabled": {"0"}}
 		}},
