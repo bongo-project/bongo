@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -139,7 +138,7 @@ func (h *RulesHandler) NewRule(w http.ResponseWriter, r *http.Request) {
 		info.Name = fmt.Sprintf(i18n.T(middleware.LocaleFromContext(r.Context()), "rules.filterFromName"), addr)
 	}
 
-	templ.Handler(templates.RuleFormPage(info, mailboxes, true, email, "")).ServeHTTP(w, r)
+	templ.Handler(templates.RuleFormPage(info, mailboxes, nil, true, email, "")).ServeHTTP(w, r)
 }
 
 // maxFilterAddress caps a prefilled sender address (RFC 5321 path limit).
@@ -234,7 +233,7 @@ func (h *RulesHandler) EditRule(w http.ResponseWriter, r *http.Request) {
 	mailboxes := h.listMailboxNames(userID)
 	info := ruleToInfo(rule)
 
-	templ.Handler(templates.RuleFormPage(info, mailboxes, false, email, "")).ServeHTTP(w, r)
+	templ.Handler(templates.RuleFormPage(info, mailboxes, h.runFolders(mailboxes), false, email, "")).ServeHTTP(w, r)
 }
 
 // UpdateRule processes the edit rule form.
@@ -310,43 +309,6 @@ func (h *RulesHandler) ReorderRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-}
-
-// TestRule tests a rule against recent messages.
-func (h *RulesHandler) TestRule(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserFromContext(r.Context())
-	ruleID := chi.URLParam(r, "id")
-
-	rule, err := h.rules.Get(userID, ruleID)
-	if err != nil {
-		http.Error(w, "Rule not found", http.StatusNotFound)
-		return
-	}
-
-	results := h.testRuleAgainstMail(r.Context(), userID, rule)
-	templ.Handler(templates.RuleTestResults(ruleID, results.Matches, results.Total, results.Samples, ruleToInfo(rule).Actions)).ServeHTTP(w, r)
-}
-
-type testResults struct {
-	Matches int
-	Total   int
-	Samples []templates.MailSample
-}
-
-func (h *RulesHandler) testRuleAgainstMail(ctx context.Context, userID string, rule *bongov1.FilterRule) testResults {
-	res, err := h.runRule(ctx, userID, rule, ruleRunOptions{
-		Folder: "INBOX", Preview: true, Limits: ruleRunLimits{MaxChecked: 100},
-	})
-	if err != nil {
-		return testResults{}
-	}
-	out := testResults{Matches: res.Matched, Total: res.Checked - res.Failed}
-	for _, s := range res.Samples {
-		out.Samples = append(out.Samples, templates.MailSample{
-			Subject: s.Subject, From: s.From, Date: time.Unix(s.ReceivedAt, 0).Format("2006-01-02"),
-		})
-	}
-	return out
 }
 
 func (h *RulesHandler) parseRuleForm(r *http.Request) (*bongov1.FilterRule, string) {

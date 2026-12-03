@@ -418,39 +418,37 @@ func TestRuleRunGuard(t *testing.T) {
 	})
 	t.Run("concurrent", func(t *testing.T) {
 		g := newRuleRunGuard()
-		var wins atomic.Int32
-		var wg sync.WaitGroup
+		var wins, lost atomic.Int32
+		// attempted is the barrier: every contender has tried to acquire before
+		// the winner may release, so no attempt can come after the slot is
+		// free again and every attempt counted is made while the slot is held.
+		var wg, attempted sync.WaitGroup
 		start := make(chan struct{})
 		hold := make(chan struct{})
 		for range 20 {
 			wg.Add(1)
+			attempted.Add(1)
 			go func() {
 				defer wg.Done()
 				<-start
 				rel, _, err := g.acquire("u")
-				if err == nil {
-					wins.Add(1)
-					<-hold
-					rel()
+				if err != nil {
+					lost.Add(1)
+					attempted.Done()
+					return
 				}
+				wins.Add(1)
+				attempted.Done()
+				<-hold
+				rel()
 			}()
 		}
 		close(start)
-		// Wait until the 19 losers have returned, then free the winner.
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			g.mu.Lock()
-			held := len(g.running)
-			g.mu.Unlock()
-			if held == 1 && wins.Load() == 1 {
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
+		attempted.Wait()
 		close(hold)
 		wg.Wait()
-		if wins.Load() != 1 {
-			t.Errorf("winners = %d, want 1", wins.Load())
+		if wins.Load() != 1 || lost.Load() != 19 {
+			t.Errorf("winners = %d, losers = %d, want 1 and 19", wins.Load(), lost.Load())
 		}
 	})
 }

@@ -34,11 +34,18 @@ type ActionInfo struct {
 	Tags   []string
 }
 
-// MailSample is a summary of a matched message for rule testing.
+// MailSample is a summary of a matched message in a preview or run result.
 type MailSample struct {
 	Subject string
 	From    string
 	Date    string
+}
+
+// RuleRunView is the counts and samples of one preview or run.
+type RuleRunView struct {
+	Checked, Matched, Changed, Skipped, Failed, Remaining int
+	Capped, Stopped                                       bool
+	Samples                                               []MailSample
 }
 
 templ RulesListPage(rules []RuleInfo, email string, flash string) {
@@ -122,11 +129,12 @@ templ RulesListPage(rules []RuleInfo, email string, flash string) {
 												<a href={ templ.SafeURL("/settings/rules/" + rule.ID) } class="msg-more-item">{ t(ctx, "common.edit") }</a>
 												<button
 													type="button"
-													hx-post={ "/settings/rules/" + rule.ID + "/test" }
-													hx-target={ "#test-results-" + rule.ID }
+													hx-post={ "/settings/rules/" + rule.ID + "/run" }
+													hx-vals='{"folder":"INBOX","preview":"1"}'
+													hx-target={ "#run-results-" + rule.ID }
 													hx-swap="outerHTML"
 													x-on:click="dismiss()"
-													class="msg-more-item">{ t(ctx, "rules.test") }</button>
+													class="msg-more-item">{ t(ctx, "rules.runPreview") }</button>
 												<button
 													type="button"
 													hx-delete={ "/settings/rules/" + rule.ID }
@@ -137,7 +145,7 @@ templ RulesListPage(rules []RuleInfo, email string, flash string) {
 											</div>
 										</div>
 									</div>
-									<div id={ "test-results-" + rule.ID } hidden></div>
+									<div id={ "run-results-" + rule.ID } data-form-status></div>
 								</div>
 							}
 						</div>
@@ -150,7 +158,7 @@ templ RulesListPage(rules []RuleInfo, email string, flash string) {
 	}
 }
 
-templ RuleFormPage(rule RuleInfo, mailboxes []string, isNew bool, email string, flash string) {
+templ RuleFormPage(rule RuleInfo, mailboxes []string, runFolders []string, isNew bool, email string, flash string) {
 	@LayoutWithContent(ruleFormTitle(ctx, isNew), email) {
 		<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">
 			@SettingsSidebar("rules")
@@ -299,26 +307,80 @@ templ RuleFormPage(rule RuleInfo, mailboxes []string, isNew bool, email string, 
 					<a href="/settings/rules" class="form-link">{ t(ctx, "common.cancel") }</a>
 				</div>
 			</form>
+			if !isNew {
+				<div class="form-section rule-run">
+					<div class="form-section-title">{ t(ctx, "rules.runNow") }</div>
+					<p class="tag-input-help">{ t(ctx, "rules.runHelp") }</p>
+					<form hx-post={ "/settings/rules/" + rule.ID + "/run" } hx-target={ "#run-results-" + rule.ID } hx-swap="outerHTML">
+						<input type="hidden" name="preview" value="1"/>
+						<div class="form-group">
+							<label for="run_folder">{ t(ctx, "rules.runFolder") }</label>
+							<select name="folder" id="run_folder">
+								for _, f := range runFolders {
+									<option value={ f } selected?={ f == "INBOX" }>{ f }</option>
+								}
+							</select>
+						</div>
+						<button type="submit" class="btn-outline">{ t(ctx, "rules.runPreview") }</button>
+					</form>
+					<div id={ "run-results-" + rule.ID } data-form-status></div>
+				</div>
+			}
 				</div>
 			</div>
 		</main>
 	}
 }
 
-templ RuleTestResults(ruleID string, matches int, total int, samples []MailSample, actions []ActionInfo) {
-	<div id={ "test-results-" + ruleID } class="rule-results">
-		<p class="u-mb-05">
-			<strong>{ fmt.Sprintf("%d / %d", matches, total) }</strong> { t(ctx, "rules.recentMessagesMatched") }
-		</p>
-		<p class="u-mb-05">
-			<strong>{ t(ctx, "rules.actionsLabel") }:</strong> { ruleActionsText(ctx, actions) }
-		</p>
-		if len(samples) > 0 {
+templ RuleRunResult(ruleID string, folder string, preview bool, res RuleRunView, actions []ActionInfo, hasForward bool) {
+	<div id={ "run-results-" + ruleID } class="rule-results" data-form-status>
+		if preview {
+			<p class="u-mb-05">
+				<strong>{ fmt.Sprintf(t(ctx, "rules.runMatched"), res.Matched, res.Checked) }</strong>
+			</p>
+			<p class="u-mb-05">
+				<strong>{ t(ctx, "rules.actionsLabel") }:</strong> { ruleActionsText(ctx, actions) }
+			</p>
+		} else {
+			<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runMatched"), res.Matched, res.Checked) }</p>
+			<p class="u-mb-05">
+				<strong>{ fmt.Sprintf(t(ctx, "rules.runDone"), res.Changed) }</strong>
+			</p>
+			if res.Failed > 0 {
+				<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runFailed"), res.Failed) }</p>
+			}
+			if res.Skipped > 0 {
+				<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runSkipped"), res.Skipped) }</p>
+			}
+		}
+		if hasForward {
+			<p class="u-mb-05">{ t(ctx, "rules.runNoForward") }</p>
+		}
+		if res.Capped {
+			<p class="u-mb-05">{ t(ctx, "rules.runCapped") }</p>
+		}
+		if res.Remaining > 0 {
+			<p class="u-mb-05">{ fmt.Sprintf(t(ctx, "rules.runRemaining"), res.Remaining) }</p>
+		}
+		if res.Stopped {
+			<p class="u-mb-05">{ t(ctx, "rules.runStopped") }</p>
+		}
+		if preview && len(res.Samples) > 0 {
 			<ul class="u-m0 u-font-085 u-pl-15">
-				for _, s := range samples {
+				for _, s := range res.Samples {
 					<li>{ s.Date } - { s.From } - { s.Subject }</li>
 				}
 			</ul>
+		}
+		if preview {
+			if res.Changed > 0 {
+				<form hx-post={ "/settings/rules/" + ruleID + "/run" } hx-target={ "#run-results-" + ruleID } hx-swap="outerHTML">
+					<input type="hidden" name="folder" value={ folder }/>
+					<button type="submit" class="btn-primary btn-sm">{ fmt.Sprintf(t(ctx, "rules.runConfirm"), res.Changed) }</button>
+				</form>
+			} else {
+				<p class="u-mb-05">{ t(ctx, "rules.runNothing") }</p>
+			}
 		}
 	</div>
 }

@@ -118,7 +118,9 @@ type MailHandler struct {
 	quota       QuotaChecker // nil = unlimited
 	metadata    *store.MetadataManager
 	search      *store.SearchManager
-	tags        *store.TagStore
+	// searchResults is the search page handler; select-all re-runs its search.
+	searchResults *SearchHandler
+	tags          *store.TagStore
 	// invitations answers iMIP invitations found in a message. nil shows no
 	// card.
 	invitations invitationService
@@ -935,45 +937,82 @@ func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
 func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox string, targetsOnly, expandThreads bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
-	// Each target is its own Raft command, so the request is bounded before
-	// anything is parsed or written.
+	if !parseBulkForm(w, r) {
+		return
+	}
+
+	req := h.readBulkRequest(userID, r, mailbox, targetsOnly)
+	changed, _, count, failMsg, status := h.applyBulk(userID, req.sources, req.requested, req.action, req.moveTo, req.own, expandThreads)
+	if status != http.StatusOK {
+		http.Error(w, failMsg, status)
+		return
+	}
+
+	h.logger.Info("web: bulk action", "action", req.action, "mailbox", mailbox, "user", userID, "count", count, "changed", changed)
+	w.WriteHeader(http.StatusOK)
+}
+
+// bulkRequest is a bulk request once its form is read: the messages it named,
+// how many that was, the action and the user's own folders.
+type bulkRequest struct {
+	sources   []bulkMessageTarget
+	requested int
+	action    string
+	moveTo    string
+	own       map[string]bool
+}
+
+// readBulkRequest reads the action, destination and named messages of a parsed
+// bulk form. A name that is not one of the user's folders is dropped.
+func (h *MailHandler) readBulkRequest(userID string, r *http.Request, mailbox string, targetsOnly bool) bulkRequest {
+	req := bulkRequest{action: r.FormValue("action"), moveTo: r.FormValue("destination")}
+	uidStrs := r.Form["uids"]
+	var pairStrs []string
+	req.requested = len(uidStrs)
+	if targetsOnly {
+		pairStrs = r.Form["targets"]
+		req.requested += len(pairStrs)
+		uidStrs = nil
+	}
+	// The user's own folders, read once for the pairs and the destination.
+	if len(pairStrs) > 0 || (req.action == "move" && req.moveTo != "") {
+		req.own = h.ownMailboxes(userID)
+	}
+	req.sources = h.bulkSources(mailbox, uidStrs, pairStrs, req.own)
+	return req
+}
+
+// parseBulkForm reads a bulk request's form, bounded before anything is parsed
+// or written because each target is its own Raft command. It answers 400 and
+// returns false when the form is unreadable or names too many messages.
+func parseBulkForm(w http.ResponseWriter, r *http.Request) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, bulkFormMaxBytes)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
-		return
+		return false
 	}
 	if len(r.Form["uids"])+len(r.Form["targets"]) > maxBulkTargets {
 		http.Error(w, "Too many messages selected", http.StatusBadRequest)
-		return
+		return false
 	}
+	return true
+}
 
-	action := r.FormValue("action")
-	moveTo := r.FormValue("destination")
-	uidStrs := r.Form["uids"]
-	var pairStrs []string
-	requested := len(uidStrs)
-	if targetsOnly {
-		pairStrs = r.Form["targets"]
-		requested += len(pairStrs)
-		uidStrs = nil
-	}
-
-	// The user's own folders, read once for the pairs and the destination.
-	var own map[string]bool
-	if len(pairStrs) > 0 || (action == "move" && moveTo != "") {
-		own = h.ownMailboxes(userID)
-	}
-
-	sources := h.bulkSources(mailbox, uidStrs, pairStrs, own)
+// applyBulk runs action over sources, one Raft command per message, and is the
+// only place the per-message switch lives. requested is how many messages the
+// client named: a request that named some and kept none is refused. changed
+// counts messages a write was made for, so a skipped same-folder move or an
+// already archived message is not counted. The run is not atomic: it stops at
+// the first error, so count is how many messages it acted on, notDone is the target that failed and every one after it,
+// and failMsg and status describe the failure. status is 200 on success.
+func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requested int, action, moveTo string, own map[string]bool, expandThreads bool) (changed, notDone, count int, failMsg string, status int) {
 	targets := h.bulkActionTargets(userID, sources, action, expandThreads)
 	if len(targets) == 0 && requested > 0 {
-		http.Error(w, "Bulk update failed", http.StatusBadRequest)
-		return
+		return 0, 0, 0, "Bulk update failed", http.StatusBadRequest
 	}
 
 	if action == "move" && moveTo != "" && !own[moveTo] {
-		http.Error(w, "Bulk update failed", http.StatusBadRequest)
-		return
+		return 0, 0, 0, "Bulk update failed", http.StatusBadRequest
 	}
 
 	if action == "archive" {
@@ -982,115 +1021,116 @@ func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox
 		// part-way leaves the earlier messages archived.
 		if err := h.ensureArchive(userID); err != nil {
 			h.logger.Warn("web: bulk archive failed to prepare Archive", "user", userID, "error", err)
-			http.Error(w, "Bulk archive failed", http.StatusInternalServerError)
-			return
+			return 0, len(targets), len(targets), "Bulk archive failed", http.StatusInternalServerError
 		}
 	}
 
-	for _, target := range targets {
+	for i, target := range targets {
 		uid := target.uid
 		targetMailbox := target.mailbox
+		fail := func(msg string) (int, int, int, string, int) {
+			return changed, len(targets) - i, len(targets), msg, http.StatusInternalServerError
+		}
+		wrote := true
 
 		switch action {
 		case "archive":
 			if targetMailbox == archiveMailbox {
-				continue
+				wrote = false
+				break
 			}
 			if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, archiveMailbox); err != nil {
 				h.logger.Warn("web: bulk archive failed", "mailbox", targetMailbox, "uid", uid, "user", userID, "error", err)
-				http.Error(w, "Bulk archive failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk archive failed")
 			}
 		case "unarchive":
 			if targetMailbox != archiveMailbox {
-				continue
+				wrote = false
+				break
 			}
 			if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, "INBOX"); err != nil {
 				h.logger.Warn("web: bulk unarchive failed", "uid", uid, "user", userID, "error", err)
-				http.Error(w, "Bulk unarchive failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk unarchive failed")
 			}
 		case "mark-read":
 			if err := h.mailboxes.AddFlags(userID, targetMailbox, uid, store.FlagSeen); err != nil {
-				http.Error(w, "Bulk update failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk update failed")
 			}
 		case "mark-unread":
 			if err := h.mailboxes.RemoveFlags(userID, targetMailbox, uid, store.FlagSeen); err != nil {
-				http.Error(w, "Bulk update failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk update failed")
 			}
 		case "flag":
 			if err := h.mailboxes.AddFlags(userID, targetMailbox, uid, store.FlagFlagged); err != nil {
-				http.Error(w, "Bulk update failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk update failed")
 			}
 		case "unflag":
 			if err := h.mailboxes.RemoveFlags(userID, targetMailbox, uid, store.FlagFlagged); err != nil {
-				http.Error(w, "Bulk update failed", http.StatusInternalServerError)
-				return
+				return fail("Bulk update failed")
 			}
 		case "delete":
 			if targetMailbox == trashMailbox {
 				if err := h.mailboxes.AddFlags(userID, targetMailbox, uid, store.FlagDeleted); err != nil {
-					http.Error(w, "Bulk delete failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk delete failed")
 				}
 				if _, err := h.mailboxes.Expunge(userID, targetMailbox); err != nil {
-					http.Error(w, "Bulk delete failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk delete failed")
 				}
 			} else {
 				if err := h.ensureTrash(userID); err != nil {
-					http.Error(w, "Bulk delete failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk delete failed")
 				}
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, trashMailbox); err != nil {
-					http.Error(w, "Bulk delete failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk delete failed")
 				}
 			}
 		case "move":
 			// A move into the folder the message is already in would give it a
 			// new UID for nothing, so it is skipped.
 			dest := moveTo
-			if dest != "" && dest != targetMailbox {
-				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, dest); err != nil {
-					http.Error(w, "Bulk move failed", http.StatusInternalServerError)
-					return
-				}
+			if dest == "" || dest == targetMailbox {
+				wrote = false
+				break
+			}
+			if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, dest); err != nil {
+				return fail("Bulk move failed")
 			}
 		case "spam":
+			wrote = false
 			if targetMailbox != "Junk" {
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, "Junk"); err != nil {
-					http.Error(w, "Bulk spam action failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk spam action failed")
 				}
+				wrote = true
 			}
 			if msg, err := h.mailboxes.GetMessage(userID, targetMailbox, uid); err == nil && h.applier != nil {
 				if err := antispam.UpdateSpamScore(h.pebble, h.applier, userID, msg.MailGuid, 1.0); err != nil {
-					http.Error(w, "Bulk spam action failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk spam action failed")
 				}
+				wrote = true
 			}
 		case "not-spam":
+			wrote = false
 			if targetMailbox != "INBOX" {
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, "INBOX"); err != nil {
-					http.Error(w, "Bulk not-spam action failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk not-spam action failed")
 				}
+				wrote = true
 			}
 			if msg, err := h.mailboxes.GetMessage(userID, targetMailbox, uid); err == nil && h.applier != nil {
 				if err := antispam.UpdateSpamScore(h.pebble, h.applier, userID, msg.MailGuid, 0.0); err != nil {
-					http.Error(w, "Bulk not-spam action failed", http.StatusInternalServerError)
-					return
+					return fail("Bulk not-spam action failed")
 				}
+				wrote = true
 			}
+		default:
+			wrote = false
+		}
+		if wrote {
+			changed++
 		}
 	}
-
-	h.logger.Info("web: bulk action", "action", action, "mailbox", mailbox, "user", userID, "count", len(targets))
-	w.WriteHeader(http.StatusOK)
+	return changed, 0, len(targets), "", http.StatusOK
 }
 
 // maxBulkTargets caps the messages one bulk request may name (uids and

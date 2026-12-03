@@ -45,6 +45,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	sh := NewSearchHandler(f.ps, f.mailboxes, sm)
 	loc := &countingLocator{guidLocator: f.mailboxes}
 	sh.locator = loc
+	f.handler.SetSearchHandler(sh)
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -99,6 +100,27 @@ func TestSearchResultsShowRealFolder(t *testing.T) {
 	}
 	if strings.Contains(body, "/INBOX/0") {
 		t.Errorf("body links to the INBOX/0 fallback")
+	}
+}
+
+// A message in several folders is one hit and is listed once, as
+// docs/searching-mail.md says.
+func TestSearchListsAMessageInSeveralFoldersOnce(t *testing.T) {
+	f := newSearchFixture(t)
+	f.seed("user1", "INBOX", "single", 100)
+	f.seed("user1", "INBOX", "dup", 200)
+	f.deliver(seedMsg{user: "user1", mailbox: "Work", guid: "dup", at: 200})
+	if got := f.countIn("user1", "Work"); got != 1 {
+		t.Fatalf("Work holds %d, want the second copy", got)
+	}
+
+	body := f.search("q=zebra", "user1")
+	once := strings.Count(body, "subj-single")
+	if once == 0 {
+		t.Fatal("the single-folder message is not listed")
+	}
+	if got := strings.Count(body, "subj-dup"); got != once {
+		t.Errorf("the message in two folders appears %d times, a one-folder message %d", got, once)
 	}
 }
 

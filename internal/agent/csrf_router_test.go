@@ -88,6 +88,9 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"search bulk", "/search/bulk?q=report", func(string) url.Values {
 			return url.Values{"action": {"flag"}, "targets": {"1:INBOX"}}
 		}},
+		{"search bulk all", "/search/bulk?q=report", func(string) url.Values {
+			return url.Values{"action": {"flag"}, "all": {"1"}}
+		}},
 		{"vacation", "/settings/vacation", func(string) url.Values {
 			return url.Values{"vacation_enabled": {"0"}}
 		}},
@@ -211,6 +214,9 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 		{"client cert remove", "/settings/security/client-certs/remove", func(string) url.Values {
 			return url.Values{"password": {rootPassword}, "fingerprint": {strings.Repeat("ab", 32)}}
 		}},
+		{"rule run", "/settings/rules/r1/run", func(string) url.Values {
+			return url.Values{"folder": {"INBOX"}, "preview": {"1"}}
+		}},
 		{"account export", "/settings/export", func(string) url.Values { return url.Values{} }},
 		{"admin user export", "/admin/users/missing/export", func(string) url.Values { return url.Values{} }},
 	}
@@ -273,6 +279,19 @@ func TestProductionRouterCSRFGroup(t *testing.T) {
 			})
 		}
 	}
+
+	// The removed Test route is gone: with a valid token no handler answers.
+	// The run route answers "Rule not found" for the missing rule, so a body
+	// without that text proves the path matched no route at all.
+	t.Run("removed rule test route", func(t *testing.T) {
+		code, body, _ := post(call{"rule test", "/settings/rules/r1/test", func(string) url.Values { return url.Values{} }}, "gone", token, "")
+		if code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Errorf("status %d, want 404 or 405", code)
+		}
+		if strings.Contains(body, "Rule not found") || strings.Contains(body, csrfBodyText) {
+			t.Errorf("a handler or CSRF answered: %q", body)
+		}
+	})
 
 	// Four valid-token requests create a credential (create and add device,
 	// each by header and by form). More means a refused request wrote one;

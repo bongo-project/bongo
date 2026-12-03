@@ -1967,6 +1967,7 @@ func (a *Agent) Run(ctx context.Context) error {
 				// The conversations view is the mail handler's list, so it
 				// groups threads and acts on real mailboxes.
 				searchH.SetParticipantHandler(mailH.ListParticipants)
+				mailH.SetSearchHandler(searchH)
 				r.Post("/search/bulk", mailH.BulkSearch)
 			}
 			r.Get("/search", searchH.Search)
@@ -2265,7 +2266,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			rulesGate.Get("/settings/rules/{id}", rulesH.EditRule)
 			rulesGate.Post("/settings/rules/{id}", rulesH.UpdateRule)
 			rulesGate.Delete("/settings/rules/{id}", rulesH.DeleteRule)
-			rulesGate.Post("/settings/rules/{id}/test", rulesH.TestRule)
+			rulesGate.Post("/settings/rules/{id}/run", rulesH.RunRule)
 		}
 
 		if a.Store != nil {

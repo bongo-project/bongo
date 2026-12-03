@@ -142,6 +142,11 @@
   box-shadow: var(--shadow-lg);
   font-size: .88rem;
 }
+.client-status-info {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
 .client-status[hidden] { display: none; }
 
 /* Density modifiers: message rows are four lines tall, so density changes

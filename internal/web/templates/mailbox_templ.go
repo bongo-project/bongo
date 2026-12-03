@@ -901,14 +901,14 @@ func BulkToolbar(mailbox string, moveTargets []string) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 64, "<div class=\"bulk-tag-dropdown u-relative u-inline-block\" x-on:click.away=\"dismissBulkTag()\"><button type=\"button\" class=\"tool-btn\" x-on:click=\"toggleBulkTag($event)\" aria-haspopup=\"true\" x-bind:aria-expanded=\"bulkTagOpen\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 64, "<div class=\"bulk-tag-dropdown u-relative u-inline-block\" x-on:click.away=\"dismissBulkTag()\"><button type=\"button\" class=\"tool-btn\" x-bind:hidden=\"allResults\" x-on:click=\"toggleBulkTag($event)\" aria-haspopup=\"true\" x-bind:aria-expanded=\"bulkTagOpen\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var48 string
 		templ_7745c5c3_Var48, templ_7745c5c3_Err = templ.JoinStringErrs(t(ctx, "tag.applyMenu"))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/templates/mailbox.templ`, Line: 216, Col: 157}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/templates/mailbox.templ`, Line: 216, Col: 184}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var48))
 		if templ_7745c5c3_Err != nil {

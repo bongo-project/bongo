@@ -19,6 +19,10 @@ import (
 
 const searchResultsPerPage = 25
 
+// searchResultLimit is how many hits one search lists, and so the most a
+// select-all acts on.
+const searchResultLimit = 200
+
 // guidLocator is the part of the mailbox store the search results need.
 type guidLocator interface {
 	ListGUIDMessages(userID string, guidSet map[string]bool, exclude func(string) bool, keep func(*bongov1.MailboxMessage) bool, offset, limit int) ([]*bongov1.MailboxMessage, []string, int, error)
@@ -72,45 +76,22 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var results []templates.MessageSummary
-	totalPages := 1
-	failed := false
 
-	// Nothing searchable (":::", "-", spaces) is the empty page, not a search.
+	located, capped, failed := h.results(userID, query)
 	if len(store.PlainSearchWords(query)) == 0 {
 		query = ""
 	}
-
-	if query != "" && h.search != nil {
-		hits, err := h.search.Search(userID, query, 200)
-		if err != nil {
-			// The error text can hold the query, so only its class is logged.
-			class := "unknown"
-			var se *store.SearchError
-			if errors.As(err, &se) {
-				class = se.Class
-			}
-			slog.Warn("web: search failed", "user_id", userID, "error_class", class)
-			failed = true
-		} else {
-			located := h.locateHits(userID, hits)
-			total := len(located)
-			totalPages = (total + searchResultsPerPage - 1) / searchResultsPerPage
-			if totalPages < 1 {
-				totalPages = 1
-			}
-
-			offset := (page - 1) * searchResultsPerPage
-			end := offset + searchResultsPerPage
-			if end > total {
-				end = total
-			}
-			if offset < total {
-				for _, hit := range located[offset:end] {
-					result := h.buildSearchResult(userID, hit)
-					if result != nil {
-						results = append(results, *result)
-					}
-				}
+	total := len(located)
+	totalPages := (total + searchResultsPerPage - 1) / searchResultsPerPage
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	offset := (page - 1) * searchResultsPerPage
+	end := min(offset+searchResultsPerPage, total)
+	if offset < total {
+		for _, hit := range located[offset:end] {
+			if result := h.buildSearchResult(userID, hit); result != nil {
+				results = append(results, *result)
 			}
 		}
 	}
@@ -119,12 +100,37 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	// A bulk action reloads the list into #main-content, which takes the page
 	// without the layout around it.
 	if r.Header.Get("HX-Request") == "true" {
-		templ.Handler(templates.SearchPage(query, results, page, totalPages, moveTargets, failed)).ServeHTTP(w, r)
+		templ.Handler(templates.SearchPage(query, results, page, totalPages, total, capped, moveTargets, failed)).ServeHTTP(w, r)
 		return
 	}
 	mailboxInfos := LoadMailboxInfos(h.mailboxes, userID, "")
 	sidebarTags := LoadSidebarTags(h.tags, userID, "")
-	templ.Handler(templates.SearchPageFull(query, results, page, totalPages, mailboxInfos, sidebarTags, moveTargets, email, failed)).ServeHTTP(w, r)
+	templ.Handler(templates.SearchPageFull(query, results, page, totalPages, total, capped, mailboxInfos, sidebarTags, moveTargets, email, failed)).ServeHTTP(w, r)
+}
+
+// results runs the search the page shows: the same query rules, the same limit
+// and the same location of each hit. Select-all re-runs it on POST, so the set
+// acted on cannot drift from the set listed. Nothing searchable is an empty
+// result, not a failure; failed is set when the index refused the query.
+// capped is set when the index returned the limit's worth of hits, counted
+// before the hits are located, so a capped list whose unlocatable hits were
+// dropped is still marked as cut off.
+func (h *SearchHandler) results(userID, query string) (located []locatedHit, capped, failed bool) {
+	if len(store.PlainSearchWords(query)) == 0 || h.search == nil {
+		return nil, false, false
+	}
+	hits, err := h.search.Search(userID, query, searchResultLimit)
+	if err != nil {
+		// The error text can hold the query, so only its class is logged.
+		class := "unknown"
+		var se *store.SearchError
+		if errors.As(err, &se) {
+			class = se.Class
+		}
+		slog.Warn("web: search failed", "user_id", userID, "error_class", class)
+		return nil, false, true
+	}
+	return h.locateHits(userID, hits), len(hits) >= searchResultLimit, false
 }
 
 // moveTargets are the real folders of the user a result can be moved to, in

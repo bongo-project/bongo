@@ -188,7 +188,7 @@ func (r *ruleRunState) apply(_ context.Context, msg *bongov1.MailboxMessage, met
 	if r.steps.flag && msg.Flags&store.FlagFlagged == 0 {
 		if !dryRun {
 			if err := ms.AddFlags(r.userID, r.folder, msg.Uid, store.FlagFlagged); err != nil {
-				return changed, fmt.Errorf("rules run: flag: %w", err)
+				return changed, runFailure(runFailFlag, fmt.Errorf("rules run: flag: %w", err))
 			}
 		}
 		changed = true
@@ -196,7 +196,7 @@ func (r *ruleRunState) apply(_ context.Context, msg *bongov1.MailboxMessage, met
 	if r.steps.markRead && msg.Flags&store.FlagSeen == 0 {
 		if !dryRun {
 			if err := ms.AddFlags(r.userID, r.folder, msg.Uid, store.FlagSeen); err != nil {
-				return changed, fmt.Errorf("rules run: mark read: %w", err)
+				return changed, runFailure(runFailFlag, fmt.Errorf("rules run: mark read: %w", err))
 			}
 		}
 		changed = true
@@ -204,24 +204,24 @@ func (r *ruleRunState) apply(_ context.Context, msg *bongov1.MailboxMessage, met
 	if len(r.steps.tags) > 0 {
 		did, err := r.tag(msg, meta, dryRun)
 		if err != nil {
-			return changed, err
+			return changed, runFailure(runFailTag, err)
 		}
 		changed = changed || did
 	}
 	for _, target := range r.steps.copies {
 		set, err := r.guidsIn(target)
 		if err != nil {
-			return changed, err
+			return changed, runFailure(runFailCopy, err)
 		}
 		if set[msg.MailGuid] {
 			continue
 		}
 		if !dryRun {
 			if err := r.ensure(target); err != nil {
-				return changed, err
+				return changed, runFailure(runFailCopy, err)
 			}
 			if err := ms.CopyMessage(r.userID, r.folder, msg.Uid, target); err != nil {
-				return changed, fmt.Errorf("rules run: copy: %w", err)
+				return changed, runFailure(runFailCopy, fmt.Errorf("rules run: copy: %w", err))
 			}
 		}
 		// Preview and run both record the guid, so two messages sharing a
@@ -231,20 +231,22 @@ func (r *ruleRunState) apply(_ context.Context, msg *bongov1.MailboxMessage, met
 	}
 
 	dest := ""
+	moveClass := runFailMove
 	switch r.steps.terminal {
 	case "move":
 		dest = r.steps.target
 	case "delete":
 		// Deleting inside Trash does nothing: a run never expunges.
 		dest = trashMailbox
+		moveClass = runFailDelete
 	}
 	if dest != "" && !sameRunFolder(dest, r.folder) {
 		if !dryRun {
 			if err := r.ensure(dest); err != nil {
-				return changed, err
+				return changed, runFailure(moveClass, err)
 			}
 			if err := ms.MoveMessage(r.userID, r.folder, msg.Uid, dest); err != nil {
-				return changed, fmt.Errorf("rules run: move: %w", err)
+				return changed, runFailure(moveClass, fmt.Errorf("rules run: move: %w", err))
 			}
 		}
 		changed = true
