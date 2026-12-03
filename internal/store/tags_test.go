@@ -436,3 +436,37 @@ func formatIndex(i int) string {
 	ones := i % 10
 	return string(rune('0'+tens)) + string(rune('0'+ones))
 }
+
+func TestUserTagNames(t *testing.T) {
+	ms := newMailboxTestEnv(t)
+	put := func(user, guid string, tags []string) {
+		t.Helper()
+		data, err := proto.Marshal(&bongov1.MailMeta{Guid: guid, Tags: tags})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.store.Set(mailMetaKey(user, guid), data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ms.UserTagNames("user1")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty: got %v, %v", got, err)
+	}
+	put("user1", "a", []string{"x", "y"})
+	put("user1", "b", []string{"y", "z"})
+	put("user2", "c", []string{"other"})
+	got, err = ms.UserTagNames("user1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"x": true, "y": true, "z": true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("missing %q", k)
+		}
+	}
+}

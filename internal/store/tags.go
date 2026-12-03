@@ -117,14 +117,14 @@ func RemoveTags(meta *bongov1.MailMeta, tags []string) error {
 	return nil
 }
 
-// CountUserDistinctTags scans all MailMeta records for a user and returns
-// the number of distinct tag names used across all messages.
-// This is used to enforce the per-user tag limit before creating new tags.
-func (ms *MailboxStore) CountUserDistinctTags(userID string) (int, error) {
+// UserTagNames scans all MailMeta records for a user and returns the set of
+// distinct tag names used across all messages. It reads every MailMeta, so a
+// caller that needs it more than once should keep the answer.
+func (ms *MailboxStore) UserTagNames(userID string) (map[string]bool, error) {
 	prefix := mailMetaPrefix(userID)
 	iter, err := ms.store.PrefixScan(prefix)
 	if err != nil {
-		return 0, fmt.Errorf("scanning mail meta for tag count: %w", err)
+		return nil, fmt.Errorf("scanning mail meta for tag names: %w", err)
 	}
 	defer iter.Close()
 
@@ -132,16 +132,27 @@ func (ms *MailboxStore) CountUserDistinctTags(userID string) (int, error) {
 	for iter.Next() {
 		val, err := iter.Value()
 		if err != nil {
-			return 0, fmt.Errorf("reading mail meta value: %w", err)
+			return nil, fmt.Errorf("reading mail meta value: %w", err)
 		}
 		var meta bongov1.MailMeta
 		if err := proto.Unmarshal(val, &meta); err != nil {
-			// Skip malformed records; don't fail the whole count.
+			// Skip malformed records; don't fail the whole scan.
 			continue
 		}
 		for _, t := range meta.Tags {
 			seen[t] = true
 		}
+	}
+	return seen, nil
+}
+
+// CountUserDistinctTags returns the number of distinct tag names used across
+// all of a user's messages. It is used to enforce the per-user tag limit
+// before creating new tags.
+func (ms *MailboxStore) CountUserDistinctTags(userID string) (int, error) {
+	seen, err := ms.UserTagNames(userID)
+	if err != nil {
+		return 0, err
 	}
 	return len(seen), nil
 }

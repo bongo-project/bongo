@@ -68,9 +68,17 @@ const archiveMailbox = store.ArchiveMailbox
 // serialises creation within this process. Two nodes creating the same mailbox
 // at the same instant remain a small residual window.
 func (h *MailHandler) ensureMailbox(userID, name string) error {
-	h.ensureMailboxMu.Lock()
-	defer h.ensureMailboxMu.Unlock()
-	if err := h.mailboxes.CreateMailbox(userID, name); err != nil &&
+	return ensureMailboxLocked(&h.ensureMailboxMu, h.mailboxes, userID, name)
+}
+
+// ensureMailboxLocked creates a mailbox under mu and treats "already exists"
+// as success. Each handler that creates folders lazily keeps its own mutex, so
+// two handlers can still race on the same first create; that window is as
+// small as the cross-node one described on ensureMailbox.
+func ensureMailboxLocked(mu *sync.Mutex, mailboxes *store.MailboxStore, userID, name string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := mailboxes.CreateMailbox(userID, name); err != nil &&
 		!strings.Contains(err.Error(), "already exists") {
 		return err
 	}
@@ -326,7 +334,7 @@ func (h *MailHandler) LiveMessageRow(w http.ResponseWriter, r *http.Request) {
 // target is checked against the user's own mailboxes, and the page of such a
 // folder posts here too (the templates know a tag view only by its prefix).
 func (h *MailHandler) BulkTagView(w http.ResponseWriter, r *http.Request) {
-	h.bulkAction(w, r, "tag:"+decodeMailbox(chi.URLParam(r, "name")), true)
+	h.bulkAction(w, r, "tag:"+decodeMailbox(chi.URLParam(r, "name")), true, true)
 }
 
 // ListTagMessages renders the message list for a tag virtual view.
@@ -484,7 +492,13 @@ func (h *MailHandler) buildMessageSummaries(userID string, msgs []*bongov1.Mailb
 }
 
 func (h *MailHandler) addTagDots(userID string, msg *bongov1.MailboxMessage, summary *templates.MessageSummary) {
-	if h.tags == nil || len(msg.Tags) == 0 {
+	addTagDots(h.tags, userID, msg, summary)
+}
+
+// addTagDots fills a summary's tag pills from the message's tags: at most three,
+// with the rest counted. A nil tag store leaves them empty.
+func addTagDots(tags *store.TagStore, userID string, msg *bongov1.MailboxMessage, summary *templates.MessageSummary) {
+	if tags == nil || len(msg.Tags) == 0 {
 		return
 	}
 
@@ -496,7 +510,7 @@ func (h *MailHandler) addTagDots(userID string, msg *bongov1.MailboxMessage, sum
 	}
 	for _, tagName := range visible {
 		var colourIdx int32
-		if tm, err := h.tags.GetTag(userID, tagName); err == nil {
+		if tm, err := tags.GetTag(userID, tagName); err == nil {
 			colourIdx = tm.ColourIndex
 		}
 		summary.Tags = append(summary.Tags, templates.TagDot{
@@ -908,22 +922,33 @@ func (h *MailHandler) messageDetailFromMeta(userID, mailbox string, msg *bongov1
 // mailbox (unread, starred, all-mail) it takes uid:mailbox targets instead.
 func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
 	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
-	h.bulkAction(w, r, mailbox, store.VirtualMailboxes[mailbox])
+	h.bulkAction(w, r, mailbox, store.VirtualMailboxes[mailbox], true)
 }
 
 // bulkAction applies a bulk operation. In a list that spans mailboxes (a
 // header view, a tag view or a virtual mailbox; targetsOnly) a UID alone is
 // ambiguous, so the client names each message by its real mailbox in
-// "targets" and bare "uids" are not read.
-func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox string, targetsOnly bool) {
+// "targets" and bare "uids" are not read. expandThreads makes a delete take the
+// whole thread of each selected message, which suits a thread-grouped list; a
+// list with one row per message passes false so only the selected rows go. The
+// mailbox argument is logged, so it must never carry user-typed text.
+func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox string, targetsOnly, expandThreads bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
+	// Each target is its own Raft command, so the request is bounded before
+	// anything is parsed or written.
+	r.Body = http.MaxBytesReader(w, r.Body, bulkFormMaxBytes)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
+	if len(r.Form["uids"])+len(r.Form["targets"]) > maxBulkTargets {
+		http.Error(w, "Too many messages selected", http.StatusBadRequest)
+		return
+	}
 
 	action := r.FormValue("action")
+	moveTo := r.FormValue("destination")
 	uidStrs := r.Form["uids"]
 	var pairStrs []string
 	requested := len(uidStrs)
@@ -933,9 +958,20 @@ func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox
 		uidStrs = nil
 	}
 
-	sources := h.bulkSources(userID, mailbox, uidStrs, pairStrs)
-	targets := h.bulkActionTargets(userID, sources, action)
+	// The user's own folders, read once for the pairs and the destination.
+	var own map[string]bool
+	if len(pairStrs) > 0 || (action == "move" && moveTo != "") {
+		own = h.ownMailboxes(userID)
+	}
+
+	sources := h.bulkSources(mailbox, uidStrs, pairStrs, own)
+	targets := h.bulkActionTargets(userID, sources, action, expandThreads)
 	if len(targets) == 0 && requested > 0 {
+		http.Error(w, "Bulk update failed", http.StatusBadRequest)
+		return
+	}
+
+	if action == "move" && moveTo != "" && !own[moveTo] {
 		http.Error(w, "Bulk update failed", http.StatusBadRequest)
 		return
 	}
@@ -1015,8 +1051,10 @@ func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox
 				}
 			}
 		case "move":
-			dest := r.FormValue("destination")
-			if dest != "" {
+			// A move into the folder the message is already in would give it a
+			// new UID for nothing, so it is skipped.
+			dest := moveTo
+			if dest != "" && dest != targetMailbox {
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, dest); err != nil {
 					http.Error(w, "Bulk move failed", http.StatusInternalServerError)
 					return
@@ -1055,6 +1093,17 @@ func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox
 	w.WriteHeader(http.StatusOK)
 }
 
+// maxBulkTargets caps the messages one bulk request may name (uids and
+// targets together), so one request cannot queue an unbounded number of Raft
+// commands. It is well above what a search lists (200) and what a folder
+// loads by infinite scroll in normal use; a larger selection is refused and
+// must be acted on in smaller parts.
+const maxBulkTargets = 1000
+
+// bulkFormMaxBytes bounds a bulk request body: maxBulkTargets uid:mailbox
+// pairs with long folder names fit inside it.
+const bulkFormMaxBytes = 512 << 10
+
 type bulkMessageTarget struct {
 	mailbox string
 	uid     uint32
@@ -1062,10 +1111,11 @@ type bulkMessageTarget struct {
 
 // bulkSources names the messages a bulk request selected, each with the
 // mailbox it was selected in. Plain UIDs belong to the request's mailbox. A
-// "uid:mailbox" pair carries its own mailbox, which must be one of the user's
-// own: the user always comes from the session, so a pair can never reach
-// another account, and a name that is not one of their mailboxes is dropped.
-func (h *MailHandler) bulkSources(userID, mailbox string, uidStrs, pairStrs []string) []bulkMessageTarget {
+// "uid:mailbox" pair carries its own mailbox, which must be in own, the user's
+// own mailboxes: the user always comes from the session, so a pair can never
+// reach another account, and a name that is not one of their mailboxes is
+// dropped.
+func (h *MailHandler) bulkSources(mailbox string, uidStrs, pairStrs []string, own map[string]bool) []bulkMessageTarget {
 	sources := make([]bulkMessageTarget, 0, len(uidStrs)+len(pairStrs))
 	for _, uidStr := range uidStrs {
 		uid64, err := strconv.ParseUint(uidStr, 10, 32)
@@ -1073,15 +1123,6 @@ func (h *MailHandler) bulkSources(userID, mailbox string, uidStrs, pairStrs []st
 			continue
 		}
 		sources = append(sources, bulkMessageTarget{mailbox: mailbox, uid: uint32(uid64)})
-	}
-	if len(pairStrs) == 0 {
-		return sources
-	}
-	own := make(map[string]bool)
-	if boxes, err := h.mailboxes.ListMailboxes(userID); err == nil {
-		for _, mb := range boxes {
-			own[mb.Name] = true
-		}
 	}
 	for _, pair := range pairStrs {
 		uidStr, name, ok := strings.Cut(pair, ":")
@@ -1097,7 +1138,19 @@ func (h *MailHandler) bulkSources(userID, mailbox string, uidStrs, pairStrs []st
 	return sources
 }
 
-func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarget, action string) []bulkMessageTarget {
+// ownMailboxes is the set of the user's own mailbox names; empty when they
+// cannot be listed, so nothing is taken as owned.
+func (h *MailHandler) ownMailboxes(userID string) map[string]bool {
+	own := make(map[string]bool)
+	if boxes, err := h.mailboxes.ListMailboxes(userID); err == nil {
+		for _, mb := range boxes {
+			own[mb.Name] = true
+		}
+	}
+	return own
+}
+
+func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarget, action string, expandThreads bool) []bulkMessageTarget {
 	targets := make([]bulkMessageTarget, 0, len(sources))
 	seen := make(map[string]bool)
 	addTarget := func(mailbox string, uid uint32) {
@@ -1121,7 +1174,7 @@ func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarg
 			continue
 		}
 
-		if action != "delete" || h.threads == nil {
+		if action != "delete" || h.threads == nil || !expandThreads {
 			addTarget(mailbox, uid)
 			continue
 		}
@@ -1993,56 +2046,95 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Persist updated MailMeta via Raft.
-	metaBytes, err := proto.Marshal(meta)
-	if err != nil {
-		http.Error(w, "Failed to marshal metadata", http.StatusInternalServerError)
-		return
-	}
-	metaCmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   []byte(fmt.Sprintf("/user/%s/mail/%s", userID, mailGUID)),
-		Value: metaBytes,
-	}
-	if err := h.applier.ApplyCommand(metaCmd, 5*time.Second); err != nil {
-		h.logger.Error("web: applying mail meta tag update", "error", err)
+	if err := h.persistMessageTags(userID, realMailbox, uint32(uid), msg.MailGuid, msg, meta); err != nil {
 		http.Error(w, "Failed to update message", http.StatusInternalServerError)
 		return
 	}
 
-	// Persist updated MailboxMessage tags via Raft.
-	msg.Tags = meta.Tags
-	msgBytes, err := proto.Marshal(msg)
-	if err != nil {
-		h.logger.Error("web: marshaling mailbox message", "error", err)
-		// Non-fatal: MailMeta is the source of truth; MailboxMessage tags are a cache.
-	} else {
-		msgCmd := &bongov1.RaftCommand{
-			Op:    bongov1.Op_OP_PUT,
-			Key:   []byte(fmt.Sprintf("/user/%s/mailbox/%s/msg/%010d", userID, realMailbox, uint32(uid))),
-			Value: msgBytes,
-		}
-		if err := h.applier.ApplyCommand(msgCmd, 5*time.Second); err != nil {
-			h.logger.Warn("web: updating mailbox message tags", "error", err)
-		}
-	}
-
-	// Update SQLite derived index.
-	if h.metadata != nil {
-		if err := h.metadata.IndexMailTags(userID, mailGUID, meta.Tags); err != nil {
-			h.logger.Warn("web: indexing mail tags in SQLite", "error", err)
-		}
-	}
-
-	// Update Bleve search index.
-	h.reindexTaggedMail(userID, mailGUID, meta)
-
-	h.logger.Info("web: message tags updated", "action", req.Action, "mailbox", mailbox, "uid", uid, "user", userID, "tags", req.Tags)
+	h.logger.Info("web: message tags updated", "action", req.Action, "mailbox", mailbox, "uid", uid, "user", userID, "tag_count", len(req.Tags))
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(messageTagListResponse{Tags: meta.Tags}); err != nil {
 		h.logger.Warn("web: encoding tag response", "error", err)
 	}
+}
+
+// persistMessageTags writes meta, whose tags the caller has already changed,
+// to every place that holds them. The MailMeta write is the source of truth
+// and its failure is returned; the MailboxMessage tag cache, the SQLite index
+// and the Bleve index are derived, so their failures are logged and the call
+// still succeeds. Nothing here is atomic across the steps. guid is the one the
+// record was read by (the message's MailGuid) and names every key written: a
+// record whose own Guid is empty is written back under it, and one whose Guid
+// names another message is refused before anything is written.
+func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, guid string, msg *bongov1.MailboxMessage, meta *bongov1.MailMeta) error {
+	if guid == "" {
+		return errors.New("persisting tags: message has no mail guid")
+	}
+	if meta.Guid != "" && meta.Guid != guid {
+		return errors.New("persisting tags: mail meta guid does not match the message")
+	}
+	metaBytes, err := proto.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("marshaling mail meta: %w", err)
+	}
+	if err := h.applier.ApplyCommand(&bongov1.RaftCommand{
+		Op:    bongov1.Op_OP_PUT,
+		Key:   []byte(fmt.Sprintf("/user/%s/mail/%s", userID, guid)),
+		Value: metaBytes,
+	}, 5*time.Second); err != nil {
+		h.logger.Error("web: applying mail meta tag update", "error", err, "user", userID, "uid", uid)
+		return fmt.Errorf("applying mail meta tag update: %w", err)
+	}
+
+	// The MailboxMessage tags are a cache of MailMeta, so a failure here is
+	// not fatal.
+	msg.Tags = meta.Tags
+	if msgBytes, merr := proto.Marshal(msg); merr != nil {
+		h.logger.Error("web: marshaling mailbox message", "error", merr)
+	} else if err := h.applier.ApplyCommand(&bongov1.RaftCommand{
+		Op:    bongov1.Op_OP_PUT,
+		Key:   []byte(fmt.Sprintf("/user/%s/mailbox/%s/msg/%010d", userID, mailbox, uid)),
+		Value: msgBytes,
+	}, 5*time.Second); err != nil {
+		h.logger.Warn("web: updating mailbox message tags", "error", err)
+	}
+
+	if h.metadata != nil {
+		if err := h.metadata.IndexMailTags(userID, guid, meta.Tags); err != nil {
+			h.logger.Warn("web: indexing mail tags in SQLite", "error", err)
+		}
+	}
+	h.reindexTaggedMail(userID, guid, meta)
+	return nil
+}
+
+// AddMessageTags adds already-normalised tag names to one stored message
+// through the same path as web tagging: the per-message cap applies, new names
+// get a tag definition, and the tags reach MailMeta, the mailbox cache and
+// both indexes. The per-user cap is the caller's to check.
+func (h *MailHandler) AddMessageTags(userID, mailbox string, uid uint32, tags []string) error {
+	msg, err := h.mailboxes.GetMessage(userID, mailbox, uid)
+	if err != nil {
+		return fmt.Errorf("add tags: %w", err)
+	}
+	meta := h.loadMailMeta(userID, msg.MailGuid)
+	if meta == nil {
+		return fmt.Errorf("add tags: mail meta for uid %d: %w", uid, store.ErrNotFound)
+	}
+	if err := store.AddTags(meta, tags); err != nil {
+		return fmt.Errorf("add tags: %w", err)
+	}
+	if h.tags != nil {
+		for _, name := range tags {
+			if _, err := h.tags.GetTag(userID, name); err != nil {
+				if _, cerr := h.tags.CreateTag(userID, name); cerr != nil {
+					h.logger.Warn("web: auto-creating tag", "user", userID, "error", cerr)
+				}
+			}
+		}
+	}
+	return h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta)
 }
 
 // reindexTaggedMail re-indexes a message whose tags changed. Bleve's Index
@@ -2183,52 +2275,16 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Persist updated MailMeta via Raft.
-		metaBytes, err := proto.Marshal(meta)
-		if err != nil {
-			failed++
-			errs = append(errs, fmt.Sprintf("%s/%d: marshal error", mailbox, uid))
-			continue
-		}
-		metaCmd := &bongov1.RaftCommand{
-			Op:    bongov1.Op_OP_PUT,
-			Key:   []byte(fmt.Sprintf("/user/%s/mail/%s", userID, mailGUID)),
-			Value: metaBytes,
-		}
-		if err := h.applier.ApplyCommand(metaCmd, 5*time.Second); err != nil {
-			h.logger.Error("web: applying bulk tag mail meta", "error", err, "mailbox", mailbox, "uid", uid)
+		if err := h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta); err != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("%s/%d: store error", mailbox, uid))
 			continue
 		}
 
-		// Persist updated MailboxMessage tags via Raft.
-		msg.Tags = meta.Tags
-		if msgBytes, merr := proto.Marshal(msg); merr == nil {
-			msgCmd := &bongov1.RaftCommand{
-				Op:    bongov1.Op_OP_PUT,
-				Key:   []byte(fmt.Sprintf("/user/%s/mailbox/%s/msg/%010d", userID, mailbox, uid)),
-				Value: msgBytes,
-			}
-			if err := h.applier.ApplyCommand(msgCmd, 5*time.Second); err != nil {
-				h.logger.Warn("web: bulk tag updating mailbox message", "error", err)
-			}
-		}
-
-		// Update SQLite derived index.
-		if h.metadata != nil {
-			if err := h.metadata.IndexMailTags(userID, mailGUID, meta.Tags); err != nil {
-				h.logger.Warn("web: bulk tag indexing mail tags in SQLite", "error", err)
-			}
-		}
-
-		// Update Bleve search index.
-		h.reindexTaggedMail(userID, mailGUID, meta)
-
 		updated++
 	}
 
-	h.logger.Info("web: bulk tag action", "action", req.Action, "tags", req.Tags, "user", userID, "updated", updated, "failed", failed)
+	h.logger.Info("web: bulk tag action", "action", req.Action, "tag_count", len(req.Tags), "user", userID, "updated", updated, "failed", failed)
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(bulkTagResponse{Updated: updated, Failed: failed, Errors: errs}); err != nil {

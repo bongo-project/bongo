@@ -175,11 +175,22 @@ func newMailDocument(subject, from string, to []string, body string, receivedAt 
 	return doc
 }
 
+// SearchError is a failed mail search. Class is "index", "query" or "search"
+// and is safe to log; Err can hold fragments of the query text and must not be.
+type SearchError struct {
+	Class string
+	Err   error
+}
+
+func (e *SearchError) Error() string { return "search " + e.Class + ": " + e.Err.Error() }
+
+func (e *SearchError) Unwrap() error { return e.Err }
+
 // Search performs a full-text search in a user's index.
 func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult, error) {
 	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
-		return nil, err
+		return nil, &SearchError{Class: "index", Err: err}
 	}
 	defer release()
 	if idx == nil {
@@ -192,12 +203,12 @@ func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult
 
 	q, err := mailSearchQuery(query)
 	if err != nil {
-		return nil, fmt.Errorf("bleve search: %w", err)
+		return nil, &SearchError{Class: "query", Err: fmt.Errorf("bleve search: %w", err)}
 	}
 	searchReq := bleve.NewSearchRequestOptions(mailOnly(q), limit, 0, false)
 	result, err := idx.Search(searchReq)
 	if err != nil {
-		return nil, fmt.Errorf("bleve search: %w", err)
+		return nil, &SearchError{Class: "search", Err: fmt.Errorf("bleve search: %w", err)}
 	}
 
 	var results []SearchResult

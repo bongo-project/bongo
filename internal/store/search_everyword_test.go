@@ -81,9 +81,9 @@ func TestRequireEveryWord(t *testing.T) {
 		}
 	})
 
-	t.Run("unbalanced quote is an error", func(t *testing.T) {
-		if _, err := mailSearchQuery(`"report domain`); err == nil {
-			t.Error("want a parse error")
+	t.Run("unbalanced quote falls back to words", func(t *testing.T) {
+		if _, err := mailSearchQuery(`"report domain`); err != nil {
+			t.Errorf("want the fallback, got %v", err)
 		}
 	})
 }

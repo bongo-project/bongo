@@ -272,13 +272,45 @@ func requireEveryWord(q query.Query) query.Query {
 	return v
 }
 
+// syntaxRunes are the characters that mean something to the query-string
+// parser, plus the comparison and operator characters that make it fail when
+// they stand alone. The fallback replaces each with a space.
+const syntaxRunes = ":+-\"()^~*?\\{}[]/><=!&|"
+
+// PlainSearchWords splits text into lower-case words after replacing every
+// query-syntax character with a space. It keeps dots, at signs, underscores
+// and all letters and digits, so an address, a host name and CJK text survive.
+// It returns nothing for text with no searchable character.
+func PlainSearchWords(text string) []string {
+	text = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(syntaxRunes, r) {
+			return ' '
+		}
+		return r
+	}, text)
+	words := strings.Fields(text)
+	for i, w := range words {
+		words[i] = strings.ToLower(w)
+	}
+	return words
+}
+
 // mailSearchQuery parses a web mail search and applies the rules every mail
 // search shares: phrases need no term vectors (withoutPhrases) and every word
-// is required (requireEveryWord).
+// is required (requireEveryWord). Text the query-string parser rejects is
+// retried once as its plain words, so a stray colon or quote is not an error;
+// nothing searchable left is a query that matches nothing.
 func mailSearchQuery(text string) (query.Query, error) {
 	q, err := withoutPhrases(bleve.NewQueryStringQuery(text))
 	if err != nil {
-		return nil, fmt.Errorf("mail search query: %w", err)
+		words := strings.Join(PlainSearchWords(text), " ")
+		if words == "" {
+			return query.NewMatchNoneQuery(), nil
+		}
+		q, err = withoutPhrases(bleve.NewQueryStringQuery(words))
+		if err != nil {
+			return nil, fmt.Errorf("mail search query: %w", err)
+		}
 	}
 	return requireEveryWord(q), nil
 }

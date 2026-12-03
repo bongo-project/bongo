@@ -218,3 +218,10 @@ cannot hold a node busy.
 3. (Decided 2026-12-02: Preview replaces Test, US-005.)
 4. (Decided 2026-12-03: 5000 checked and 1000 changed per run stay; a larger
    folder is run again.)
+
+### 8.2 Candidates for later
+
+- (US-003) Lazy folder creation uses separate mutexes in `RulesHandler` and
+  `MailHandler`, so a run and a web move can race on the first create of the
+  same folder. Harmless because "already exists" is tolerated (by matching
+  the error text, as before).

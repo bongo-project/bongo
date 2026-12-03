@@ -2,8 +2,10 @@ package templates
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-h/templ"
 )
@@ -27,33 +29,75 @@ func mustNotContain(t *testing.T, out string, nots ...string) {
 }
 
 func TestSearchResultsUseMailboxRowGrid(t *testing.T) {
-	results := []SearchResult{{UID: 7, Mailbox: "Work/Q1", From: "ann@example.com", Subject: "Budget", Date: "3 Mar", Snippet: "the <mark>budget</mark>"}}
-	out := renderToString(t, SearchPage("budget", results, 2, 3))
+	results := []MessageSummary{{UID: 7, Mailbox: "Work/Q1", From: "ann@example.com", Subject: "Budget", Date: time.Now().AddDate(-1, 0, 0)}}
+	out := renderToString(t, SearchPage("budget", results, 2, 3, []string{"INBOX", "Work/Q1"}, false))
 	mustContain(t, out,
 		`class="page-head search-head"`, `<h1>`+translated("search.results")+`</h1>`,
-		`msg-row msg-row-grid no-select`, `class="results-list" id="search-results"`,
-		`href="/mail/Work%2FQ1/7"`, `hx-get="/mail/Work%2FQ1/7"`, `tabindex="0"`,
-		`class="msg-from result-from"`, `class="msg-date"`, `class="msg-preview result-snippet"`, `Work/Q1`, `budget`)
-	start := strings.Index(out, `<a class="search-result`)
-	if start < 0 {
-		t.Fatal("no search row anchor")
+		`msg-row msg-row-grid`, `id="search-results"`,
+		`href="/mail/Work%2FQ1/7"`, `tabindex="0"`,
+		`data-uid="7"`, `data-real-mailbox="Work/Q1"`, `data-sel-key="7:Work/Q1"`,
+		`type="checkbox"`, `class="tool-check"`, `class="bulk-toolbar"`,
+		`data-mailbox="/search?q=budget"`, `data-bulk-url="/search/bulk?q=budget"`,
+		`data-list-url="/search?q=budget&amp;page=2"`, `x-data="messageList"`,
+		`<span class="result-mailbox">Work/Q1</span>`,
+		`x-model="bulkMoveTo"`, `<option value="INBOX">INBOX</option>`)
+	// JS selection and keyboard navigation are scoped to .msg-list.
+	mustContain(t, out, `class="msg-list`)
+	mustNotContain(t, out, `results-header`)
+}
+
+// The query is user-typed and the list key is spliced into quoted Alpine
+// expressions: only the escaped form may appear there.
+func TestSearchListKeyEscapesQueryInAlpineExpressions(t *testing.T) {
+	query := `a'b"c<d>e`
+	results := []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}
+	out := renderToString(t, SearchPage(query, results, 1, 1, []string{"INBOX"}, false))
+
+	attrs := regexp.MustCompile(`x-on:[a-z]+="([^"]*)"`).FindAllStringSubmatch(out, -1)
+	if len(attrs) == 0 {
+		t.Fatal("no x-on attributes rendered")
 	}
-	anchor := out[start : start+strings.Index(out[start:], ">")]
-	for _, want := range []string{`href="/mail/Work%2FQ1/7"`, `hx-get="/mail/Work%2FQ1/7"`, `hx-target="#main-content"`, `hx-push-url="true"`, `tabindex="0"`} {
-		if !strings.Contains(anchor, want) {
-			t.Errorf("search row anchor lost %s: %s", want, anchor)
+	sawKey := false
+	for _, m := range attrs {
+		v := m[1]
+		if !strings.Contains(v, "/search?q=") {
+			continue
+		}
+		sawKey = true
+		if !strings.Contains(v, "a%27b%22c%3Cd%3Ee") {
+			t.Errorf("x-on attribute does not carry the escaped query: %s", v)
+		}
+		if strings.Contains(v, "a'b") || strings.Contains(v, "a&#39;b") || strings.Contains(v, "c<d") {
+			t.Errorf("the raw query reached an x-on attribute: %s", v)
 		}
 	}
-	// bongo.js scopes keyboard navigation, swipe and bulk selection to
-	// .msg-list; search rows have no checkbox, so they must stay outside it.
-	mustNotContain(t, out, `msg-list`, `results-header`, `type="checkbox"`)
+	if !sawKey {
+		t.Error("no x-on attribute carried the list key")
+	}
+	mustNotContain(t, out, `a'b`, `c<d>`)
+	mustContain(t, out, `data-bulk-url="/search/bulk?q=a%27b%22c%3Cd%3Ee"`)
+}
+
+// The Move control is for search only: a folder's bulk bar is unchanged.
+func TestBulkToolbarMoveOnlyWithTargets(t *testing.T) {
+	mustNotContain(t, renderToString(t, BulkToolbar("INBOX", nil)), `bulkMoveTo`, `bulkMove(`)
+	mustContain(t, renderToString(t, BulkToolbar("INBOX", []string{"Work"})), `x-model="bulkMoveTo"`)
 }
 
 const sidebarOpenAside = `<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">`
 
 func TestSearchNoSnippetOmitsPreview(t *testing.T) {
-	out := renderToString(t, SearchPage("x", []SearchResult{{UID: 1, Mailbox: "INBOX", Subject: "s"}}, 1, 1))
+	out := renderToString(t, SearchPage("x", []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}, 1, 1, nil, false))
 	mustNotContain(t, out, `msg-preview`)
+}
+
+// A query the index refuses shows the error alone: no count, no list and no
+// empty subtitle element.
+func TestSearchFailedShowsErrorOnly(t *testing.T) {
+	out := renderToString(t, SearchPage("budget", nil, 1, 1, []string{"INBOX"}, true))
+	mustContain(t, out, translated("search.error"), `class="empty-text search-error"`)
+	mustNotContain(t, out, `results-query`, `id="search-results"`, `<p class="empty-text"></p>`,
+		translated("search.noMatches"))
 }
 
 func TestImportPagesAdoptShellAndKeepForm(t *testing.T) {
@@ -139,7 +183,7 @@ func TestEmojiReplacementsRenderIcons(t *testing.T) {
 
 // The pagination links of a search escape the query, so "a&b=c" stays one value.
 func TestSearchPaginationEscapesQuery(t *testing.T) {
-	results := []SearchResult{{UID: 1, Mailbox: "INBOX", Subject: "s"}}
-	out := renderToString(t, SearchPage("a&b=c d", results, 1, 3))
+	results := []MessageSummary{{UID: 1, Mailbox: "INBOX", Subject: "s"}}
+	out := renderToString(t, SearchPage("a&b=c d", results, 1, 3, nil, false))
 	mustContain(t, out, `href="/search?q=a%26b%3Dc+d&amp;page=2"`)
 }
