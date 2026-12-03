@@ -688,3 +688,6 @@ Not planned:
 - (v0.19 verification) The notes for `storage.compress_blobs`,
   `storage.min_free_inodes` and `storage.max_open_search_indexes` do not say
   that an older binary refuses a config file that sets them.
+- (v0.19 CI) `TestSplitParamsLinear` (internal/attpolicy) failed twice in CI
+  on one timing sample (9.6x for 4x the input); time each size several times
+  and compare the best runs.
