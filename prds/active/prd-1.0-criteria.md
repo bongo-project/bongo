@@ -408,19 +408,20 @@ temporary-failure path").
 - [ ] Results include the before and after of Phases S and P.
 
 #### US-Q2: An external security review of the single-node server
-**Size:** L (mostly waiting). Open question 4.
+**Size:** L (mostly waiting). Decision 10: a community review, asked for
+publicly; 1.0 is not blocked on it.
 
 **Acceptance Criteria:**
-- [ ] A review by someone outside the project covers the mail edge, web
-      authentication, sharing and the admin pages; findings are fixed or
-      listed in `SECURITY.md`.
+- [ ] A public call for review is made. A review by someone outside the
+      project covers the mail edge, web authentication, sharing and the
+      admin pages; findings are fixed or listed in `SECURITY.md`.
 
 #### US-Q3: Translations are reviewed
 **Size:** S (mostly waiting).
 
 **Acceptance Criteria:**
-- [ ] pt-BR has had its native-speaker review (bongo-project/bongo#268), or
-      stays labelled beta in 1.0 by decision.
+- [ ] pt-BR has had its native-speaker review (bongo-project/bongo#268);
+      without one it still ships unlabelled (decision 11).
 - [ ] de, es and fr have had a native-speaker pass on strings added since
       their last review.
 
@@ -512,21 +513,14 @@ Not planned:
 
 ## 8. Open Questions
 
-1. The storage targets. Proposed: set them from US-S1's figures, with the
-   first guesses in section 7 as the starting point.
-2. Are mailing lists part of 1.0? They are a feature small organisations ask
-   for, but groups and shared inboxes cover much of it.
-3. Which releases can upgrade straight to 1.0? Proposed: v0.17.0 and later,
-   with older installs upgrading to v0.17 first. There are no users yet, so a
-   short path costs nothing today.
-4. Who does the external security review (US-Q2), and is 1.0 blocked on it?
-5. Does pt-BR ship in 1.0 as beta if no reviewer turns up?
-6. Blob compression: what saving makes it worth the read cost (US-S5)?
-7. If per-user Bleve cannot meet the space and speed targets, which
-   replacement is studied: one shared index per node, or SQLite FTS5 per
-   user? This would be a separate research PRD.
-8. Pack files for small blobs: build them in 1.x if the US-S6 study shows a
-   large saving, or leave them to 2.0 with object storage?
+1. (Decided 2026-12-03: see 8.1 decision 7.)
+2. (Decided 2026-12-03: see 8.1 decision 8.)
+3. (Decided 2026-12-03: see 8.1 decision 9.)
+4. (Decided 2026-12-03: see 8.1 decision 10.)
+5. (Decided 2026-12-03: see 8.1 decision 11.)
+6. (Decided 2026-12-03: see 8.1 decision 12.)
+7. (Decided 2026-12-03: see 8.1 decision 13.)
+8. (Decided 2026-12-03: see 8.1 decision 14.)
 
 ### 8.1 Decisions
 
@@ -551,6 +545,28 @@ Not planned:
    extra inode and 4 KiB per blob on ext4, so the "at most 2 inodes a message"
    target is missed for small stores by decision; an adaptive second level
    was not built.
+7. (operator, 2026-12-03) The 1.0 storage targets are set from US-S1's
+   measured figures, starting from the section 7 guesses, and confirmed on
+   the full-scale Linux ext4 run.
+8. (operator, 2026-12-03) Mailing lists are not in 1.0; groups and shared
+   inboxes cover small organisations. Revisit for 1.x.
+9. (operator, 2026-12-03) v0.17.0 and later upgrade straight to 1.0; older
+   installs upgrade to v0.17 first.
+10. (operator, 2026-12-03) The security review for US-Q2 is a community
+    review, asked for publicly; 1.0 is not blocked on an external review.
+11. (operator, 2026-12-03) pt-BR ships in 1.0 like the other four
+    languages, without a beta label, reviewer or not.
+12. (operator, 2026-12-03) Blobs are stored compressed only if, on the
+    measured mix, compression saves at least 20% of blob bytes in blocks
+    and US-P1 fetch latency (small and large, p50 and p99) is not worse by
+    more than 10% (`report-compare`). Otherwise US-S5 records the figures
+    and closes without a change.
+13. (operator, 2026-12-03) If per-user Bleve cannot meet the targets, the
+    replacement studied (a separate research PRD) is SQLite FTS5 in the
+    per-user database.
+14. (operator, 2026-12-03) Pack files for small blobs are left to 2.0, with
+    object storage: block rounding is 2.8% of the blob store and the
+    two-level layout holds at scale.
 
 ### 8.2 Candidates for later
 
