@@ -17,10 +17,22 @@ import (
 	"github.com/blevesearch/bleve/v2/index/scorch"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
+	zapx "github.com/blevesearch/zapx/v16"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/bongo-project/bongo/internal/observability"
 )
+
+// Zapx sizes the buffer for a new in-memory segment as the previous segment's
+// bytes per document times (documents + NewSegmentBufferNumResultsBump), and
+// the segment keeps that buffer until it is persisted. The default bump of
+// 100 makes a one-message segment, which is what the live indexer writes,
+// reserve about 101 times its size: with large bodies, hundreds of megabytes
+// per message. A rebuild on a 4 GB server was killed for it. Without the bump
+// the estimate fits, and the buffer still grows when a segment needs more.
+func init() {
+	zapx.NewSegmentBufferNumResultsBump = 0
+}
 
 // MailDocument is the document structure indexed in Bleve for mail search.
 type MailDocument struct {
@@ -718,6 +730,55 @@ func (sm *SearchManager) OpenCount() int {
 // It is valid until the release function returned with it is called.
 type BorrowedMailIndex struct {
 	idx bleve.Index
+
+	pending []pendingMail
+	bytes   int
+}
+
+// borrowedBatchBytes caps the text in one rebuild batch. Analysing a batch
+// costs many times its text in memory, so it is well under DefaultBatchBytes:
+// the rebuild runs on the server, not on a loader machine.
+var borrowedBatchBytes = 2 << 20
+
+// QueueMail buffers a mail document and writes the buffer as one Bleve batch
+// once it holds DefaultBatchDocs documents or borrowedBatchBytes of text. A
+// rebuild indexes a whole mailbox: one Index call per message makes Scorch
+// write and merge a segment per message, which is slow and leaves the merger
+// far behind. The caller calls Flush before releasing the index. A failed
+// write drops the buffered documents and returns the error, so the caller can
+// count them.
+func (b *BorrowedMailIndex) QueueMail(guid, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string) error {
+	b.pending = append(b.pending, pendingMail{guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, nil)})
+	b.bytes += len(body) + len(subject) + len(from)
+	if len(b.pending) >= DefaultBatchDocs || b.bytes >= borrowedBatchBytes {
+		return b.Flush()
+	}
+	return nil
+}
+
+// Pending returns how many queued documents a Flush would write.
+func (b *BorrowedMailIndex) Pending() int { return len(b.pending) }
+
+// Flush writes the queued documents as one batch. The buffer is emptied
+// whether or not the write succeeds.
+func (b *BorrowedMailIndex) Flush() error {
+	if len(b.pending) == 0 {
+		return nil
+	}
+	pending := b.pending
+	b.pending, b.bytes = nil, 0
+	// Error text names the operation only: documents hold message bodies.
+	batch := b.idx.NewBatch()
+	for _, p := range pending {
+		if err := batch.Index(p.guid, p.doc); err != nil {
+			return fmt.Errorf("mail batch: add document: %w", err)
+		}
+	}
+	if err := b.idx.Batch(batch); err != nil {
+		return fmt.Errorf("mail batch: write %d documents: %w", len(pending), err)
+	}
+	observability.CountIndexBleveBatch()
+	return nil
 }
 
 // IndexMail indexes a mail message, with the same document as

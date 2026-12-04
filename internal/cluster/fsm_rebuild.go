@@ -202,10 +202,21 @@ func (sc *rebuildMailScope) close() {
 	if sc.releaseSQL != nil {
 		sc.releaseSQL()
 	}
+	if sc.bleve != nil {
+		sc.flush()
+	}
 	if sc.releaseIdx != nil {
 		sc.releaseIdx()
 	}
 	sc.sqlite, sc.releaseSQL, sc.bleve, sc.releaseIdx = nil, nil, nil, nil
+}
+
+// flush writes the current user's queued mail documents.
+func (sc *rebuildMailScope) flush() {
+	n := sc.bleve.Pending()
+	if err := sc.bleve.Flush(); err != nil {
+		sc.logger.Warn("fsm rebuild: failed to index mail in bleve", "user", sc.userID, "messages", n, "error", err)
+	}
 }
 
 // use makes userID the current user, borrowing its databases.
@@ -352,7 +363,9 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 			var err error
 			switch {
 			case scope.bleve != nil:
-				err = scope.bleve.IndexMail(guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags)
+				// Batched: one Bleve write per DefaultBatchDocs messages, and
+				// the rest when the scan moves to the next user.
+				err = scope.bleve.QueueMail(guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags)
 			case scope.borrower == nil:
 				err = search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags)
 			default:
