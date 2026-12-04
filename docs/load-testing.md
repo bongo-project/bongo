@@ -420,6 +420,7 @@ While any stage runs, watch `/metrics` (through the tunnel) for:
 | Metric | What it shows |
 |---|---|
 | `bongo_queue_depth`, `bongo_queue_oldest_pending_seconds` | Outbound queue backlog. |
+| `bongo_pipeline_incoming` | Accepted mail waiting for local delivery. A rising value means delivery is slower than acceptance; at `pipeline.max_incoming` SMTP defers with 451. Count delivered mail by this, not by SMTP replies. |
 | `bongo_search_index_backlog` | Search indexing falling behind. |
 | `bongo_raft_commit_lag_entries`, `bongo_raft_apply_seconds` | Write path pressure. |
 | `bongo_pebble_wal_fsync_seconds`, `bongo_pebble_write_stalls_total`, `bongo_pebble_compaction_debt_bytes` | Disk sync and compaction. |

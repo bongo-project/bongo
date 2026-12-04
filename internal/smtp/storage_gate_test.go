@@ -64,3 +64,42 @@ func TestMailNilGateAccepts(t *testing.T) {
 		t.Fatalf("Mail() = %v", err)
 	}
 }
+
+type fakeBacklog struct{ full bool }
+
+func (g *fakeBacklog) Full() bool { return g.full }
+
+func TestMailDeferredWhenBacklogFull(t *testing.T) {
+	tests := []struct {
+		name       string
+		submission bool
+		authed     bool
+		full       bool
+		wantCode   int
+	}{
+		{"mx full", false, false, true, 451},
+		{"mx ok", false, false, false, 0},
+		{"submission authed full", true, true, true, 451},
+		{"submission unauthenticated full keeps 530", true, false, true, 530},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, _, _ := testBackend("staff@example.com")
+			b.SetBacklogGate(&fakeBacklog{full: tt.full})
+			s := &Session{backend: b, logger: b.logger, submission: tt.submission, authed: tt.authed}
+			from := "a@remote.example"
+			if tt.authed {
+				s.userID = "uid-me@example.com"
+				from = "me@example.com"
+			}
+			err := s.Mail(from, nil)
+			if got := smtpCode(err); got != tt.wantCode {
+				t.Fatalf("Mail() = %v (code %d), want code %d", err, got, tt.wantCode)
+			}
+			var se *gosmtp.SMTPError
+			if tt.wantCode == 451 && (!errors.As(err, &se) || se.EnhancedCode != (gosmtp.EnhancedCode{4, 3, 2})) {
+				t.Fatalf("Mail() = %+v, want enhanced code 4.3.2", err)
+			}
+		})
+	}
+}

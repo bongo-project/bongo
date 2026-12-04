@@ -121,7 +121,7 @@ var restartKeys = []string{
 	"antispam.dmarc_disabled", "antispam.dmarc_monitor_only",
 	"antivirus.clamav.enabled", "antivirus.clamav.socket",
 	"pipeline.workers", "pipeline.poll_interval", "pipeline.error_retention",
-	"pipeline.quarantine_retention", "pipeline.message_timeout",
+	"pipeline.quarantine_retention", "pipeline.message_timeout", "pipeline.max_incoming",
 	"pipeline.forward_max_per_hour", "pipeline.forward_verify_max_per_hour",
 	"pipeline.stage.name", "pipeline.stage.enabled", "pipeline.stage.backend",
 	"queue.poll_interval", "queue.bounce_copy_postmaster",

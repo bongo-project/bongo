@@ -1510,6 +1510,10 @@ type PipelineConfig struct {
 	ErrorRetention      string `hcl:"error_retention,optional" mapstructure:"error_retention"`
 	QuarantineRetention string `hcl:"quarantine_retention,optional" mapstructure:"quarantine_retention"`
 	MessageTimeout      string `hcl:"message_timeout,optional" mapstructure:"message_timeout"`
+	// MaxIncoming is how many accepted messages may wait for local delivery
+	// before SMTP answers MAIL with 451 4.3.2 until the backlog falls. Zero
+	// means no limit.
+	MaxIncoming int `hcl:"max_incoming,optional" mapstructure:"max_incoming"`
 	// ForwardMaxPerHour caps messages forwarded off-server per user per hour;
 	// ForwardVerifyMaxPerHour caps forward-verification mails per user per
 	// hour. Zero disables the limit. Both limits are hourly only (there is no
@@ -1734,6 +1738,9 @@ func (c *PipelineConfig) Validate() error {
 	if c.Workers < 1 {
 		return fmt.Errorf("pipeline.workers must be >= 1, got %d", c.Workers)
 	}
+	if c.MaxIncoming < 0 {
+		return fmt.Errorf("pipeline.max_incoming must be >= 0, got %d", c.MaxIncoming)
+	}
 	for _, stage := range c.Stages {
 		if !knownStageNames[stage.Name] {
 			return fmt.Errorf("pipeline: unknown stage %q (valid: antispam, antivirus, attachment_policy, rules)", stage.Name)
@@ -1935,6 +1942,7 @@ func Defaults() *Config {
 		},
 		Pipeline: PipelineConfig{
 			Workers:                 5,
+			MaxIncoming:             50000,
 			PollInterval:            "1s",
 			ErrorRetention:          "30d",
 			QuarantineRetention:     "30d",

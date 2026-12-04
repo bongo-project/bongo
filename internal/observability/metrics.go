@@ -39,6 +39,15 @@ var QueueDepth = factory.NewGauge(
 	},
 )
 
+// PipelineIncoming is the number of accepted messages waiting in the inbound
+// pipeline spool (incoming/) for local delivery.
+var PipelineIncoming = factory.NewGauge(
+	prometheus.GaugeOpts{
+		Name: "bongo_pipeline_incoming",
+		Help: "Number of accepted messages waiting in the inbound pipeline spool for local delivery.",
+	},
+)
+
 // QueueOldestPendingSeconds is the age of the oldest pending message. A rising
 // value indicates the queue is backing up (delivery stalled).
 var QueueOldestPendingSeconds = factory.NewGauge(

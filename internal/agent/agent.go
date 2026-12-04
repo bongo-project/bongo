@@ -1122,6 +1122,9 @@ func (a *Agent) newServerSMTPBackend(deliverer bongosmtp.Deliverer, resolver *st
 		backend.SetQuotaChecker(a.DomainQuota)
 	}
 	backend.SetStorageGate(a.storageGate())
+	if a.Spool != nil {
+		backend.SetBacklogGate(pipeline.NewBacklogLimit(a.Spool, a.Config.Pipeline.MaxIncoming, a.logger))
+	}
 	if a.Greylist != nil {
 		backend.SetGreylister(a.Greylist)
 	}
