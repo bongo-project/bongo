@@ -76,6 +76,7 @@ type Backend struct {
 	resolver      RecipientResolver
 	quotaChecker  QuotaChecker
 	storage       atomic.Pointer[StorageGate]
+	backlog       atomic.Pointer[BacklogGate]
 	relayQueue    RelayQueuer
 	senderPolicy  SenderPolicy
 	srs           SRSVerifier
@@ -276,6 +277,28 @@ func (b *Backend) SetStorageGate(g StorageGate) {
 func (b *Backend) storageLow() bool {
 	g := b.storage.Load()
 	return g != nil && (*g).Low()
+}
+
+// BacklogGate reports whether more accepted mail is waiting for local
+// delivery than the server should take on. *pipeline.BacklogLimit satisfies
+// it; a nil gate never refuses.
+type BacklogGate interface {
+	Full() bool
+}
+
+// SetBacklogGate installs the delivery-backlog gate checked at MAIL on every
+// listener. Safe to call after Listen.
+func (b *Backend) SetBacklogGate(g BacklogGate) {
+	if g == nil {
+		b.backlog.Store(nil)
+		return
+	}
+	b.backlog.Store(&g)
+}
+
+func (b *Backend) backlogFull() bool {
+	g := b.backlog.Load()
+	return g != nil && (*g).Full()
 }
 
 // SetRelayQueue sets the outbound queue used to relay mail from authenticated
@@ -702,6 +725,12 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 	if s.backend.storageLow() {
 		s.logger.Debug("smtp: MAIL refused, storage low", "ip", s.remoteIP)
 		return &gosmtp.SMTPError{Code: 452, EnhancedCode: gosmtp.EnhancedCode{4, 3, 1}, Message: "Insufficient system storage"}
+	}
+	// Refuse, temporarily, while too much accepted mail waits for delivery,
+	// so a sender retries later instead of the spool growing without bound.
+	if s.backend.backlogFull() {
+		s.logger.Debug("smtp: MAIL refused, delivery backlog full", "ip", s.remoteIP)
+		return &gosmtp.SMTPError{Code: 451, EnhancedCode: gosmtp.EnhancedCode{4, 3, 2}, Message: "Too much mail waiting for delivery, try again later"}
 	}
 
 	if s.submission && s.authed {

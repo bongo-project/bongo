@@ -802,6 +802,11 @@ pipeline {
   # large attachments. It stops stages waiting on rspamd or clamd, not CPU-bound
   # work. Changing it needs a restart.
   message_timeout      = "2m"
+  # Accepted messages that may wait for local delivery (spool incoming/). At
+  # this many, SMTP answers MAIL with 451 4.3.2 so senders retry later, until
+  # the backlog falls. Default 50000; 0 means no limit. Watch
+  # bongo_pipeline_incoming. An older binary refuses a config that sets it.
+  max_incoming         = 50000
   # Messages forwarded to external addresses per user per hour (account
   # forwarding and rule forward actions). Forwards over the limit are dropped
   # and the local copy is still delivered. 0 disables the limit. The limit is

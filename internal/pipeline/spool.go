@@ -1,17 +1,22 @@
 package pipeline
 
 import (
+	"container/heap"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/observability"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
@@ -78,7 +83,29 @@ type SpoolStore struct {
 	// each envelope's file read. Tests use it to move an envelope inside that
 	// window, which cannot otherwise be hit deterministically.
 	beforeListRead func(dir, id string)
+
+	// mu guards batch. batch holds the names of the oldest envelopes in
+	// incoming/ as of the last scan, oldest first; Dequeue serves from it and
+	// scans again only when it is empty. See Dequeue.
+	mu    sync.Mutex
+	batch []string
+
+	// incoming counts the envelopes in incoming/. Every scan sets it to the
+	// exact number and each write, move and removal through the store adjusts
+	// it in between, so it may drift only until the next scan.
+	incoming atomic.Int64
+
+	// scans counts scans of incoming/; tests read it.
+	scans atomic.Int64
 }
+
+// dequeueBatch is how many of the oldest envelopes one scan of incoming/ keeps
+// for Dequeue to serve. It bounds both the memory a scan holds and how often a
+// backlog is scanned.
+const dequeueBatch = 1024
+
+// scanChunk is how many directory entries a scan reads at a time.
+const scanChunk = 4096
 
 // NewSpoolStore creates the spool directory structure and returns a SpoolStore.
 // It calls RecoverCrashed to move any messages left in processing/ back to incoming/.
@@ -113,6 +140,10 @@ func NewSpoolStore(baseDir string, logger *slog.Logger) (*SpoolStore, error) {
 		return nil, err
 	} else if n > 0 {
 		logger.Info("spool: removed delivered envelopes", "count", n)
+	}
+
+	if _, _, err := s.scanIncoming(0); err != nil {
+		return nil, err
 	}
 
 	return s, nil
@@ -157,50 +188,142 @@ func (s *SpoolStore) Enqueue(env *bongov1.QueueEnvelope) error {
 // (hours, in the load-test soak). Enqueue writes by rename, so the time is when
 // the message was queued; RecoverCrashed and the shutdown return also move by
 // rename and keep it.
+//
+// One scan keeps the dequeueBatch oldest envelopes and Dequeue serves them
+// before scanning again. Scanning for every message made a backlog of n
+// messages cost n squared stats: in the v0.19.0 load test 616,000 queued
+// messages drained at one every 15 seconds. An envelope that arrives while a
+// batch is being served is newer than all of it, so order is kept; one moved
+// back into incoming/ with an older time (a retry, a quarantine release) waits
+// at most until the batch is served.
 func (s *SpoolStore) Dequeue() (*bongov1.QueueEnvelope, error) {
-	entries, err := os.ReadDir(filepath.Join(s.baseDir, "incoming"))
-	if err != nil {
-		return nil, fmt.Errorf("spool: read incoming: %w", err)
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	var (
-		oldest    string
-		oldestMod time.Time
-	)
-	for _, e := range entries {
-		if !isEnvelopeFile(e) {
-			continue
+	for {
+		if len(s.batch) == 0 {
+			oldest, _, err := s.scanIncoming(dequeueBatch)
+			if err != nil {
+				return nil, err
+			}
+			if len(oldest) == 0 {
+				return nil, nil
+			}
+			s.batch = oldest
 		}
-		info, err := e.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		name := s.batch[0]
+		s.batch = s.batch[1:]
+		id := name[:len(name)-len(envSuffix)]
+
+		src := filepath.Join(s.baseDir, "incoming", name)
+		dst := filepath.Join(s.baseDir, "processing", name)
+		if err := os.Rename(src, dst); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				// Removed or moved since the scan.
+				continue
+			}
+			return nil, fmt.Errorf("spool: dequeue rename %s: %w", id, err)
+		}
+		s.addIncoming(-1)
+
+		env, err := s.ReadEnvelope("processing", id)
+		if err != nil {
+			return nil, fmt.Errorf("spool: dequeue read %s: %w", id, err)
+		}
+		return env, nil
+	}
+}
+
+// IncomingDepth returns the number of envelopes waiting in incoming/.
+func (s *SpoolStore) IncomingDepth() int64 {
+	return max(s.incoming.Load(), 0)
+}
+
+func (s *SpoolStore) addIncoming(delta int64) {
+	observability.PipelineIncoming.Set(float64(max(s.incoming.Add(delta), 0)))
+}
+
+// scanIncoming reads incoming/ in chunks and returns the names of the keep
+// oldest envelopes, oldest first, and the number of envelopes it saw, which it
+// also stores as the incoming count. Memory is bounded by keep and scanChunk,
+// not by the size of the directory.
+func (s *SpoolStore) scanIncoming(keep int) ([]string, int, error) {
+	f, err := os.Open(filepath.Join(s.baseDir, "incoming"))
+	if err != nil {
+		return nil, 0, fmt.Errorf("spool: read incoming: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	s.scans.Add(1)
+	h := &newestFirst{}
+	total := 0
+	for {
+		entries, err := f.ReadDir(scanChunk)
+		for _, e := range entries {
+			if !isEnvelopeFile(e) {
+				continue
+			}
+			info, err := e.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("spool: stat incoming/%s: %w", e.Name(), err)
+			}
+			total++
+			if keep == 0 {
+				continue
+			}
+			c := queued{name: e.Name(), mod: info.ModTime()}
+			if h.Len() < keep {
+				heap.Push(h, c)
+			} else if c.before((*h)[0]) {
+				(*h)[0] = c
+				heap.Fix(h, 0)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("spool: stat incoming/%s: %w", e.Name(), err)
-		}
-		mod := info.ModTime()
-		if oldest == "" || mod.Before(oldestMod) || (mod.Equal(oldestMod) && e.Name() < oldest) {
-			oldest, oldestMod = e.Name(), mod
+			return nil, 0, fmt.Errorf("spool: read incoming: %w", err)
 		}
 	}
-	if oldest == "" {
-		return nil, nil
+
+	s.incoming.Store(int64(total))
+	observability.PipelineIncoming.Set(float64(total))
+
+	oldest := make([]string, h.Len())
+	for i := len(oldest) - 1; i >= 0; i-- {
+		oldest[i] = heap.Pop(h).(queued).name
 	}
-	id := oldest[:len(oldest)-len(envSuffix)]
+	return oldest, total, nil
+}
 
-	src := filepath.Join(s.baseDir, "incoming", oldest)
-	dst := filepath.Join(s.baseDir, "processing", oldest)
+// queued is one envelope seen by a scan.
+type queued struct {
+	name string
+	mod  time.Time
+}
 
-	if err := os.Rename(src, dst); err != nil {
-		return nil, fmt.Errorf("spool: dequeue rename %s: %w", id, err)
-	}
+// before orders envelopes by queue time, ties broken by name.
+func (q queued) before(o queued) bool {
+	return q.mod.Before(o.mod) || (q.mod.Equal(o.mod) && q.name < o.name)
+}
 
-	env, err := s.ReadEnvelope("processing", id)
-	if err != nil {
-		return nil, fmt.Errorf("spool: dequeue read %s: %w", id, err)
-	}
+// newestFirst is a max-heap: its root is the newest envelope kept, the one a
+// scan drops when it finds an older one.
+type newestFirst []queued
 
-	return env, nil
+func (h newestFirst) Len() int           { return len(h) }
+func (h newestFirst) Less(i, j int) bool { return h[j].before(h[i]) }
+func (h newestFirst) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *newestFirst) Push(x any)        { *h = append(*h, x.(queued)) }
+func (h *newestFirst) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }
 
 // Move moves {id}.env from the named from directory to the named to directory atomically.
@@ -210,6 +333,12 @@ func (s *SpoolStore) Move(id string, from string, to string) error {
 	dst := filepath.Join(s.baseDir, to, filename)
 	if err := os.Rename(src, dst); err != nil {
 		return fmt.Errorf("spool: move %s from %s to %s: %w", id, from, to, err)
+	}
+	if to == "incoming" {
+		s.addIncoming(1)
+	}
+	if from == "incoming" {
+		s.addIncoming(-1)
 	}
 	return nil
 }
@@ -290,6 +419,9 @@ func (s *SpoolStore) WriteEnvelope(dir string, env *bongov1.QueueEnvelope) error
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("spool: rename temp to final %s: %w", env.Id, err)
 	}
+	if dir == "incoming" {
+		s.addIncoming(1)
+	}
 
 	return nil
 }
@@ -299,6 +431,9 @@ func (s *SpoolStore) Remove(dir string, id string) error {
 	path := filepath.Join(s.baseDir, dir, id+envSuffix)
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("spool: remove %s/%s: %w", dir, id, err)
+	}
+	if dir == "incoming" {
+		s.addIncoming(-1)
 	}
 	return nil
 }
