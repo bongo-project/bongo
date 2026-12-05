@@ -20,8 +20,8 @@ type pendingMail struct {
 // MailBatcher buffers mail documents and writes them to a user's Bleve index
 // as one batch, so Scorch persists and merges once per batch instead of once
 // per message. It exists for the offline bulk loader only: the running server
-// indexes each message on its own, and nothing outside the loader may
-// construct one (a source-scan test enforces that). It assumes a single
+// batches through SearchManager.IndexMailBatch instead, and nothing outside
+// the loader may construct one (a source-scan test enforces that). It assumes a single
 // writer per user, which the loader guarantees by loading a user on one shard.
 //
 // It satisfies the FSM's search interface. Mail documents are deferred;
