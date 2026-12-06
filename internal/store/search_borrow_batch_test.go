@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/blevesearch/bleve/v2"
 	zapx "github.com/blevesearch/zapx/v16"
 )
 
@@ -68,5 +69,50 @@ func TestQueueMailWritesInBatches(t *testing.T) {
 				t.Errorf("Pending after Flush = %d, want 0", b.Pending())
 			}
 		})
+	}
+}
+
+// TestIndexMailBatch checks the live indexer's batch write: every document is
+// indexed with the same fields IndexMail writes, including the spam score, and
+// a GUID given twice keeps one document.
+func TestIndexMailBatch(t *testing.T) {
+	sm, err := NewSearchManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sm.Close()
+
+	if err := sm.IndexMailBatch("u1", nil); err != nil {
+		t.Fatalf("empty batch: %v", err)
+	}
+	docs := []MailIndexDoc{
+		{GUID: "g1", Subject: "first", From: "a@example.com", Body: "kumquat harvest", SpamScore: 7},
+		{GUID: "g2", Subject: "second", From: "b@example.com", Body: "plain note"},
+		{GUID: "g2", Subject: "second again", From: "b@example.com", Body: "plain note"},
+	}
+	if err := sm.IndexMailBatch("u1", docs); err != nil {
+		t.Fatalf("IndexMailBatch: %v", err)
+	}
+
+	idx, release, err := sm.acquireRead("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := idx.DocCount()
+	release()
+	if err != nil || n != 2 {
+		t.Fatalf("DocCount = %d (%v), want 2", n, err)
+	}
+
+	hits, err := sm.Search("u1", "kumquat", 10)
+	if err != nil || len(hits) != 1 || hits[0].GUID != "g1" {
+		t.Fatalf("body search = %+v (%v), want g1", hits, err)
+	}
+	min := 5.0
+	q := bleve.NewNumericRangeQuery(&min, nil)
+	q.SetField("spam_score")
+	res, err := sm.SearchWithRequest("u1", bleve.NewSearchRequest(q))
+	if err != nil || res.Total != 1 || res.Hits[0].ID != "g1" {
+		t.Fatalf("spam score search = %v (%v), want g1 only", res, err)
 	}
 }

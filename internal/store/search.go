@@ -168,6 +168,49 @@ func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to
 	return nil
 }
 
+// MailIndexDoc is one mail message for IndexMailBatch, with the same fields
+// IndexMail takes.
+type MailIndexDoc struct {
+	GUID          string
+	Subject       string
+	From          string
+	To            []string
+	Body          string
+	ReceivedAt    int64
+	HasAttachment bool
+	Tags          []string
+	SpamScore     float64
+}
+
+// IndexMailBatch indexes several of a user's messages as one Bleve batch, so
+// Scorch writes one segment for all of them instead of one per message. The
+// live indexer uses it for whatever is already queued when it is behind.
+// Documents with the same GUID keep the last one.
+func (sm *SearchManager) IndexMailBatch(userID string, docs []MailIndexDoc) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	idx, release, err := sm.acquire(userID, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	// Error text names the operation only: documents hold message bodies.
+	batch := idx.NewBatch()
+	for _, d := range docs {
+		doc := newMailDocument(d.Subject, d.From, d.To, d.Body, d.ReceivedAt, d.HasAttachment, d.Tags, []float64{d.SpamScore})
+		if err := batch.Index(d.GUID, doc); err != nil {
+			return fmt.Errorf("mail batch: add document: %w", err)
+		}
+	}
+	if err := idx.Batch(batch); err != nil {
+		return fmt.Errorf("mail batch: write %d documents: %w", len(docs), err)
+	}
+	observability.CountIndexBleveBatch()
+	return nil
+}
+
 // newMailDocument builds the indexed document. The per-message path and the
 // loader's batch path both call it, so the two indexes cannot differ in
 // content.

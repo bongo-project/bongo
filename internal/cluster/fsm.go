@@ -185,20 +185,122 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 				for {
 					select {
 					case cmd := <-queue:
-						observability.SearchIndexBacklog.Dec()
-						f.runDerivedIndexes(cmd)
-						f.indexInflight.Add(-1)
+						f.indexChunk(takeIndexChunk(cmd, queue))
 					default:
 						return
 					}
 				}
 			case cmd := <-queue:
-				observability.SearchIndexBacklog.Dec()
-				f.runDerivedIndexes(cmd)
-				f.indexInflight.Add(-1)
+				f.indexChunk(takeIndexChunk(cmd, queue))
 			}
 		}
 	}()
+}
+
+// indexChunkMax bounds how many queued commands the worker takes at once, and
+// so the documents in one Bleve batch.
+const indexChunkMax = store.DefaultBatchDocs
+
+// liveBatchBytes caps the text held in one chunk's pending Bleve documents,
+// as borrowedBatchBytes does for the rebuild: analysing a batch costs many
+// times its text in memory.
+const liveBatchBytes = 2 << 20
+
+// takeIndexChunk returns first plus whatever else is already queued, up to
+// indexChunkMax. It never waits: when the indexer keeps up, a chunk is one
+// command and nothing is delayed.
+func takeIndexChunk(first *bongov1.RaftCommand, queue chan *bongov1.RaftCommand) []*bongov1.RaftCommand {
+	chunk := []*bongov1.RaftCommand{first}
+	for len(chunk) < indexChunkMax {
+		select {
+		case cmd := <-queue:
+			chunk = append(chunk, cmd)
+		default:
+			return chunk
+		}
+	}
+	return chunk
+}
+
+// mailBatchIndexer is implemented by a search index that can write several of
+// a user's mail documents as one batch (store.SearchManager).
+type mailBatchIndexer interface {
+	IndexMailBatch(userID string, docs []store.MailIndexDoc) error
+}
+
+// liveMailBatch holds the Bleve documents of one chunk, per user, in arrival
+// order.
+type liveMailBatch struct {
+	users []string
+	docs  map[string][]store.MailIndexDoc
+	bytes int
+}
+
+func (b *liveMailBatch) add(userID string, doc store.MailIndexDoc) {
+	if b.docs == nil {
+		b.docs = map[string][]store.MailIndexDoc{}
+	}
+	if _, ok := b.docs[userID]; !ok {
+		b.users = append(b.users, userID)
+	}
+	b.docs[userID] = append(b.docs[userID], doc)
+	b.bytes += len(doc.Body) + len(doc.Subject) + len(doc.From)
+}
+
+// indexChunk runs the derived-index work for a chunk taken off the queue.
+// Every message's SQLite work runs as before; the chunk's Bleve mail documents
+// are written as one batch per user. Indexing one Bleve document per call
+// makes Scorch write and merge a segment per message, which made search
+// indexing the delivery limit under load (about 16 messages/s on a 2-vCPU
+// server). A chunk of one, or a search index without batching, takes the
+// per-message path unchanged.
+//
+// Order is kept: the batch is flushed before any command that is not a mail
+// put (a delete must not overtake the put it follows), and the commands are
+// counted done only after the flush, so WaitIdle and shutdown wait for it.
+func (f *FSM) indexChunk(chunk []*bongov1.RaftCommand) {
+	for range chunk {
+		observability.SearchIndexBacklog.Dec()
+	}
+	defer f.indexInflight.Add(-int64(len(chunk)))
+
+	bi, ok := f.searchIndexer().(mailBatchIndexer)
+	if !ok || len(chunk) == 1 {
+		for _, cmd := range chunk {
+			f.runDerivedIndexes(cmd)
+		}
+		return
+	}
+	batch := &liveMailBatch{}
+	for _, cmd := range chunk {
+		if cmd.Op != bongov1.Op_OP_PUT || !isMailKey(cmd.Key) {
+			f.flushLiveBatch(bi, batch)
+		}
+		f.runDerivedIndexesInto(cmd, batch)
+		if batch.bytes >= liveBatchBytes {
+			f.flushLiveBatch(bi, batch)
+		}
+	}
+	f.flushLiveBatch(bi, batch)
+}
+
+// flushLiveBatch writes and empties the batch. A failed write is logged like
+// a failed per-message write: the messages stay delivered and the next
+// rebuild indexes them.
+func (f *FSM) flushLiveBatch(bi mailBatchIndexer, batch *liveMailBatch) {
+	for _, userID := range batch.users {
+		docs := batch.docs[userID]
+		if err := bi.IndexMailBatch(userID, docs); err != nil {
+			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "messages", len(docs))
+		}
+	}
+	*batch = liveMailBatch{}
+}
+
+// isMailKey reports whether key is /user/{id}/mail/{guid}.
+func isMailKey(key []byte) bool {
+	parts := strings.SplitN(string(key), "/", 5)
+	return len(parts) == 5 && parts[1] == "user" && parts[3] == "mail"
 }
 
 // StopIndexer waits for the background indexer to finish draining. Call after
@@ -663,6 +765,12 @@ func isDeferrableIndexKey(key []byte) bool {
 // runDerivedIndexes performs the actual derived-index maintenance. It runs on
 // the background worker when one is started, and inline otherwise.
 func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
+	f.runDerivedIndexesInto(cmd, nil)
+}
+
+// runDerivedIndexesInto is runDerivedIndexes with an optional batch for the
+// mail's Bleve document (see indexChunk).
+func (f *FSM) runDerivedIndexesInto(cmd *bongov1.RaftCommand, batch *liveMailBatch) {
 	start := time.Now()
 	defer func() {
 		// Derived indexing used to be invisible, which is why an 85s stall in
@@ -688,9 +796,9 @@ func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
 
 			switch objType {
 			case "mail":
-				f.indexStoreObject(userID, guid, store.DocTypeMail, cmd)
+				f.indexStoreObject(userID, guid, store.DocTypeMail, cmd, batch)
 			case "event":
-				f.indexStoreObject(userID, guid, store.DocTypeEvent, cmd)
+				f.indexStoreObject(userID, guid, store.DocTypeEvent, cmd, batch)
 			}
 		}
 
@@ -707,8 +815,10 @@ func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
 	}
 }
 
-// indexStoreObject updates the per-user SQLite and Bleve indexes for a mail or event.
-func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.RaftCommand) {
+// indexStoreObject updates the per-user SQLite and Bleve indexes for a mail or
+// event. With a batch, a mail's Bleve document is added to it instead of being
+// written; the caller flushes the batch.
+func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.RaftCommand, batch *liveMailBatch) {
 	if f.metadata == nil {
 		return
 	}
@@ -758,6 +868,14 @@ func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.Ra
 			if err := f.metadata.SetMailPreview(userID, guid, preview, hasAtt); err != nil {
 				f.logger.Warn("fsm: failed to store mail preview", "error", err, "user", userID, "guid", guid)
 			}
+		}
+		if batch != nil {
+			batch.add(userID, store.MailIndexDoc{
+				GUID: guid, Subject: meta.Subject, From: meta.From, To: meta.To, Body: body,
+				ReceivedAt: meta.ReceivedAt, HasAttachment: hasAttachment, Tags: meta.Tags,
+				SpamScore: float64(meta.SpamScore),
+			})
+			return
 		}
 		if err := search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags, float64(meta.SpamScore)); err != nil {
 			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "guid", guid)
