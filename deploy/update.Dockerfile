@@ -49,7 +49,10 @@ RUN apk add --no-cache ca-certificates && \
 
 COPY --from=build /out/bongo-update /usr/local/bin/bongo-update
 
-EXPOSE 8080
+# 8080 is the public listener. 9090 is the metrics listener, which is meant
+# to be private; set BONGO_UPDATE_METRICS_LISTEN=0.0.0.0:9090 for a scraper
+# outside the container to reach it, and do not route it publicly.
+EXPOSE 8080 9090
 
 USER 10001:10001
 
