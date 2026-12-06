@@ -79,12 +79,15 @@ type FSM struct {
 	// indexQueue carries derived-index work off the Raft apply path. Guarded by
 	// depsMu for the same reason as the fields above: StartIndexer assigns it
 	// from Agent.Run while the apply goroutine is already reading it. Read it
-	// only via indexChan. It is
+	// only via indexWorker. It is
 	// nil until StartIndexer is called, and while nil the work runs inline —
 	// so any caller that never starts the worker (every unit test, and any
 	// embedder that wants synchronous indexes) keeps the original behaviour.
 	indexQueue chan *bongov1.RaftCommand
-	indexWG    sync.WaitGroup
+	// indexDone is closed when the worker returns, so an apply waiting for
+	// queue space never waits for a worker that is gone. Set with indexQueue.
+	indexDone chan struct{}
+	indexWG   sync.WaitGroup
 	// indexInflight counts applies in progress plus items queued but not yet
 	// processed, so WaitIdle can tell "drained" from "still working".
 	indexInflight atomic.Int64
@@ -104,7 +107,7 @@ const indexFullWarnInterval = time.Minute
 // noteIndexQueueFull logs the queue-full warning at most once per
 // indexFullWarnInterval; the next line that is logged carries how many were
 // suppressed in between. It runs on the apply goroutine, so it only takes a
-// short mutex. The inline indexing fallback is the caller's and always runs.
+// short mutex. The caller still waits for queue space every time.
 func (f *FSM) noteIndexQueueFull(key string) {
 	now := time.Now
 	if f.now != nil {
@@ -121,7 +124,7 @@ func (f *FSM) noteIndexQueueFull(key string) {
 	f.indexFullSuppressed = 0
 	f.indexFullLast = t
 	f.indexFullMu.Unlock()
-	f.logger.Warn("fsm: derived index queue full, indexing inline",
+	f.logger.Warn("fsm: derived index queue full, waiting for the indexer",
 		"depth", indexQueueDepth,
 		"key", key,
 		"suppressed", suppressed,
@@ -130,9 +133,9 @@ func (f *FSM) noteIndexQueueFull(key string) {
 
 // indexQueueDepth bounds the derived-index backlog. Sized generously: the work
 // per item is milliseconds once a user's handles are open, so the queue only
-// fills if indexing genuinely cannot keep up, at which point falling back to
-// inline indexing (see updateDerivedIndexes) is the safe answer.
-const indexQueueDepth = 4096
+// fills if indexing genuinely cannot keep up, at which point the apply waits
+// for space (see updateDerivedIndexes).
+var indexQueueDepth = 4096 // a var so tests can fill it cheaply
 
 // slowIndexThreshold is the point at which derived indexing is considered
 // anomalous and gets logged. Opening a user's SQLite and Bleve handles for the
@@ -168,7 +171,9 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 		return
 	}
 	queue := make(chan *bongov1.RaftCommand, indexQueueDepth)
+	done := make(chan struct{})
 	f.indexQueue = queue
+	f.indexDone = done
 	f.depsMu.Unlock()
 
 	// The worker closes over `queue` rather than reading f.indexQueue, so it
@@ -176,6 +181,7 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 	f.indexWG.Add(1)
 	go func() {
 		defer f.indexWG.Done()
+		defer close(done)
 		for {
 			select {
 			case <-ctx.Done():
@@ -393,12 +399,13 @@ func (f *FSM) blobSyncer() BlobEnqueuer {
 	return f.blobSync
 }
 
-// indexChan returns the derived-index queue, or nil while the indexer has not
-// been started (in which case callers index inline).
-func (f *FSM) indexChan() chan *bongov1.RaftCommand {
+// indexWorker returns the derived-index queue and the channel closed when its
+// worker returns; both nil until StartIndexer, in which case callers index
+// inline.
+func (f *FSM) indexWorker() (chan *bongov1.RaftCommand, chan struct{}) {
 	f.depsMu.RLock()
 	defer f.depsMu.RUnlock()
-	return f.indexQueue
+	return f.indexQueue, f.indexDone
 }
 
 // mailboxNotifier returns the current notifier, or nil if none is set.
@@ -715,8 +722,8 @@ func (f *FSM) indexNewMail(newMail *store.MailboxNewMail) {
 // inline too: it is a non-blocking channel send, already fast, with nothing to
 // gain from deferral.
 func (f *FSM) updateDerivedIndexes(cmd *bongov1.RaftCommand) {
-	queue := f.indexChan()
-	if queue == nil || !isDeferrableIndexKey(cmd.Key) {
+	queue, done := f.indexWorker()
+	if queue == nil || !isDeferrableIndexKey(cmd.Key) || workerGone(done) {
 		f.runDerivedIndexes(cmd)
 		return
 	}
@@ -735,15 +742,37 @@ func (f *FSM) updateDerivedIndexes(cmd *bongov1.RaftCommand) {
 	observability.SearchIndexBacklog.Inc()
 	select {
 	case queue <- queued:
+		return
 	default:
+	}
+	// Backlog full. Wait for space rather than drop or index here: a dropped
+	// update would leave a message unsearchable until the next rebuild, and
+	// the entry is already committed. Indexing here instead, as this did
+	// before, blocks the apply just the same but writes one Bleve segment per
+	// message, which is the cost the worker's batches exist to avoid: in the
+	// mixed-traffic load test the apply path then indexed most mail itself
+	// and delivery fell to about 14 messages/s. Waiting blocks the apply for
+	// one slot while the worker writes a whole batch. Logged as the capacity
+	// signal it is.
+	f.noteIndexQueueFull(string(cmd.Key))
+	select {
+	case queue <- queued:
+	case <-done:
+		// The worker has returned (shutdown), so nothing would take it.
 		observability.SearchIndexBacklog.Dec()
-		// Backlog full. Index inline rather than drop: a dropped update would
-		// leave a message unsearchable until the next rebuild, and the entry
-		// is already committed. This reintroduces the original blocking
-		// behaviour, so it is logged as the capacity signal it is.
 		f.indexInflight.Add(-1)
-		f.noteIndexQueueFull(string(cmd.Key))
 		f.runDerivedIndexes(cmd)
+	}
+}
+
+// workerGone reports whether the index worker has returned. Nothing reads the
+// queue after that, so work must run inline rather than wait in it.
+func workerGone(done chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
 	}
 }
 

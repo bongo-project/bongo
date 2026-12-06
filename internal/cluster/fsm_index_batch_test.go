@@ -148,3 +148,76 @@ func TestIsMailKey(t *testing.T) {
 		}
 	}
 }
+
+// TestFullIndexQueueWaitsInsteadOfIndexingInline checks the back-pressure: an
+// apply that finds the queue full waits for space and leaves the message to
+// the worker, rather than indexing it on the apply path one message at a time.
+func TestFullIndexQueueWaitsInsteadOfIndexingInline(t *testing.T) {
+	old := indexQueueDepth
+	indexQueueDepth = 2
+	t.Cleanup(func() { indexQueueDepth = old })
+
+	env := newFSMTestEnv(t)
+	rec := &batchRecorder{gate: make(chan struct{}), started: make(chan struct{})}
+	env.fsm.SetSearchManager(rec)
+	ctx, cancel := context.WithCancel(context.Background())
+	env.fsm.StartIndexer(ctx)
+	t.Cleanup(func() { cancel(); env.fsm.StopIndexer() })
+
+	env.fsm.Apply(mailPutLog(t, 1, "u1", "first"))
+	<-rec.started
+	env.fsm.Apply(mailPutLog(t, 2, "u1", "a"))
+	env.fsm.Apply(mailPutLog(t, 3, "u1", "b")) // queue now full
+
+	applied := make(chan struct{})
+	go func() {
+		env.fsm.Apply(mailPutLog(t, 4, "u1", "c"))
+		close(applied)
+	}()
+	select {
+	case <-applied:
+		t.Fatal("Apply returned with the index queue full; it must wait for space")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if got := rec.seen(); len(got) != 0 {
+		t.Fatalf("index writes while the worker was held: %q; the apply path must not index", got)
+	}
+
+	close(rec.gate)
+	select {
+	case <-applied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply still blocked after the worker freed space")
+	}
+	if !env.fsm.WaitIdle(10 * time.Second) {
+		t.Fatal("derived index backlog did not drain")
+	}
+	var guids []string
+	for _, op := range rec.seen() {
+		_, list, _ := strings.Cut(op, " ")
+		if strings.HasPrefix(op, "batch ") {
+			_, list, _ = strings.Cut(list, " ")
+		}
+		guids = append(guids, strings.Split(list, ",")...)
+	}
+	if want := []string{"first", "a", "b", "c"}; !slices.Equal(guids, want) {
+		t.Fatalf("indexed %q, want %q in order", guids, want)
+	}
+}
+
+// TestApplyAfterIndexerStopsIndexesInline checks that once the worker has
+// returned, an apply indexes inline instead of queueing work nothing reads.
+func TestApplyAfterIndexerStopsIndexesInline(t *testing.T) {
+	env := newFSMTestEnv(t)
+	rec := &orderRecorder{}
+	env.fsm.SetSearchManager(rec)
+	ctx, cancel := context.WithCancel(context.Background())
+	env.fsm.StartIndexer(ctx)
+	cancel()
+	env.fsm.StopIndexer()
+
+	env.fsm.Apply(mailPutLog(t, 1, "u1", "late"))
+	if got := rec.seen(); !slices.Equal(got, []string{"late"}) {
+		t.Fatalf("indexed %q after the worker stopped, want [late]", got)
+	}
+}

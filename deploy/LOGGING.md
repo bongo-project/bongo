@@ -106,10 +106,11 @@ hours later and after retries, `queue: message retry scheduled`, once per failed
 attempt, and `fetch: run`, once per remote-account run however many messages it
 collects.
 
-The derived-index queue-full warning (`fsm: derived index queue full, indexing
-inline`) is logged at most once a minute. The next line carries `suppressed`,
-the number of occurrences left out since the last one. Indexing still runs
-inline for every one of them.
+The derived-index queue-full warning (`fsm: derived index queue full, waiting
+for the indexer`) is logged at most once a minute. The next line carries
+`suppressed`, the number of occurrences left out since the last one. Every one
+of them still waits for queue space, which slows mail delivery until the
+indexer catches up.
 
 Components: `acme`, `address-verify`, `admin`, `agent`, `antispam`, `antivirus`, `attachment-policy`, `auth`, `backup`, `blob-gc`, `blobsync`, `bounce`, `caldav`, `calendar`, `calendar-grants`, `calendar-share`, `calendar-subscriptions`, `calendars`, `carddav`, `cluster`, `compose`, `control`, `dav`, `dedup`, `deliver`, `disclaimer`, `disk-usage`, `dispatch`, `dkim`, `dmarc`, `dnsbl`, `dry-run`, `export`, `fetch`, `folders`, `forward-verify`, `fsm`, `greylist`, `groups`, `header-backfill`, `i18n`, `imap`, `imaps`, `index`, `journal`, `ldap`, `ldap-directory`, `login`, `logout`, `memberlist`, `mimesafe`, `orphan-gc`, `pebble`, `peer`, `pipeline`, `pop3`, `pop3s`, `preview-backfill`, `quarantine`, `queue`, `raft`, `relay`, `reminders`, `rules`, `rules-migration`, `scan`, `session`, `settings`, `sharedsub-cleanup`, `shutdown`, `smtp`, `spamassassin`, `spool`, `startup`, `storage-layout`, `tasks`, `tasks-migration`, `tls`, `update-check`, `usage-recompute`, `vacation`, `web`.
 
