@@ -460,8 +460,9 @@ the finding. `bongo_pebble_compactions_total` moved after a few thousand
 messages.
 `bongo_search_index_backlog` counts the commands waiting in the indexer's queue
 of 4096 and cannot read above that. Once the queue is full the state machine
-indexes inline and slows the Raft apply (the log says `derived index queue
-full, indexing inline`), so a flat 4095 means "at least this far behind".
+waits for space and slows the Raft apply (the log says `derived index queue
+full, waiting for the indexer`), so a flat 4095 means "at least this far
+behind".
 
 Also watch the machines themselves: CPU, memory, disk latency (`iostat -x 5`)
 and free space on both.
