@@ -5,7 +5,9 @@ current release and counts how many distinct installations run each version.
 `docs/privacy.md` describes the check from the server's side.
 
 It is one small binary that speaks plain HTTP and stores its counts in
-PostgreSQL. Run it behind a reverse proxy that terminates TLS.
+PostgreSQL. Run it behind a reverse proxy that terminates TLS. A second,
+private listener serves aggregate counts for a Prometheus scraper (see
+Metrics).
 
 ## Requests
 
@@ -34,21 +36,38 @@ The reply is `200` with exactly:
 
 ## What is stored
 
-Two tables, created at startup if missing (`schema.go`):
+Three tables, created at startup if missing (`schema.go`). Startup also adds
+the `new_instances` column to a `daily_counts` table created by an earlier
+version; existing rows read 0 in it.
 
 - `seen (day, version, instance_id)`: the UTC day, the reported version and the
   random instance ID, one row per distinct combination. This is the day's set
   that makes distinct counting possible. It is deleted once the day's count is
   written.
-- `daily_counts (day, version, instances)`: distinct instance IDs per version
-  per UTC day. Rows are kept 13 months, then deleted.
+- `instances (instance_id, first_day, last_day, version)`: per instance ID, the
+  first and last UTC day it was seen and the version of its latest check.
+  Written on every counted check. A row is deleted 30 days after the
+  instance's last check, so an instance that checks in again after that counts
+  as new.
+- `daily_counts (day, version, instances, new_instances)`: distinct instance IDs
+  per version per UTC day, and how many of them were first seen that day (not
+  seen in the 30 days before). Rows are kept 13 months, then deleted.
 
-An in-process job runs at startup and then every hour. It counts every
-completed UTC day into `daily_counts`, deletes those days' `seen` rows in the
-same transaction, and deletes counts older than 13 months. It is safe to run
-on several replicas at once: each row is counted exactly once.
+An in-process job runs at startup and then every hour. In one transaction it
+counts every completed UTC day into `daily_counts`, deletes those days' `seen`
+rows, deletes `instances` rows last seen more than 30 days ago and deletes
+counts older than 13 months. It is safe to run on several replicas at once:
+each row is counted exactly once.
 
-An instance that upgrades during a day is counted once under each version.
+An instance that upgrades during a day is counted once under each version, in
+both `instances` and `new_instances` of `daily_counts`.
+
+The all-zero instance ID (`00000000000000000000000000000000`) is for trying the
+endpoint by hand. Its checks are answered and kept in the day's `seen` set like
+any other, but it is never counted and never written to `instances`.
+
+The `instances` table starts empty when an existing deployment upgrades, so on
+the first days after the upgrade every instance counts as new.
 
 ## Limits on counting
 
@@ -67,8 +86,8 @@ UTC day and no access log. The code never reads the connecting address or any
 request header, and `privacy_test.go` fails if it starts to. The standard
 library's own error log is discarded, because it would otherwise print client
 addresses. The only log lines are startup, shutdown, a failed startup database
-connection, a failed count and a failed rollup, without request data and without
-the connection string. A proxy in front of the service sees the connecting
+connection, a failed count, a failed rollup and a failed metrics query,
+without request data and without the connection string. A proxy in front of the service sees the connecting
 address as for any HTTPS service; the service does not.
 
 The endpoint takes unauthenticated requests, so anyone can send random IDs.
@@ -82,6 +101,7 @@ Flags, each with an environment fallback (the flag wins):
 | Flag | Environment | Meaning |
 |---|---|---|
 | `--listen` | `BONGO_UPDATE_LISTEN` | Address to listen on. Default `:8080`. |
+| `--metrics-listen` | `BONGO_UPDATE_METRICS_LISTEN` | Address of the private metrics listener. Default `127.0.0.1:9090`. The service refuses to start if it could share a socket with `--listen`: the same port on the same host, or the same port with an unspecified host (`:9090`, `0.0.0.0:9090`, `[::]:9090`) on either side. |
 | `--latest` | `BONGO_UPDATE_LATEST` | Latest release, e.g. `0.17.0` (a leading `v` is removed). Default: the version this binary was built with. A build that is not a final release (`dev`, an untagged commit or a pre-release such as `0.17.0-rc.1`) refuses to start without it, so a release candidate never advertises itself. |
 | `--release-notes-url` | `BONGO_UPDATE_RELEASE_NOTES_URL` | An `https` URL. Default `https://update.bongo-project.org/releases/{latest}`. |
 | `--security` | `BONGO_UPDATE_SECURITY` | `true` or `false` (nothing else). Set `true` for a release that fixes a security issue, and back to `false` for the next release that does not: the setting outlives the image. Default `false`. |
@@ -91,6 +111,45 @@ Invalid settings, a missing DSN or a database that is still unreachable after
 about 30 seconds stop the service with a non-zero exit status. Error messages
 never contain the connection string.
 
+## Metrics
+
+The metrics listener serves `GET /metrics` (and `HEAD`) in the Prometheus text
+format. It is meant to be private: reachable by the scraper, never routed
+publicly. It is a separate `http.Server` with the same timeouts and limits as
+the main one, and `/metrics` answers 404 on the main listener.
+
+- Only the path `/metrics` is served, compared exactly. Any other path answers
+  404 and any other method on it answers 405 with `Allow: GET, HEAD`. The
+  handler reads the request method and path only and takes no parameters.
+- The output holds no instance ID and no request data.
+- Values are read from the database on every scrape; nothing is cached. A
+  database error answers 500 with a fixed body and logs one line without the
+  driver's message.
+
+All metrics are gauges with integer values. The labelled families have one
+series per version, ordered by version. The `_all` families have no labels, so
+an alert needs no sum.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `bongo_update_instances_seen_yesterday` | `version` | Instances seen on the last completed UTC day. |
+| `bongo_update_instances_new_yesterday` | `version` | Instances first seen on that day, not seen in the 30 days before it. |
+| `bongo_update_instances_active_30d` | `version` | Instances last seen on or after the day 30 days before today (31 calendar days including today), by the version of their latest check. |
+| `bongo_update_instances_seen_yesterday_all` | none | Sum of `bongo_update_instances_seen_yesterday`. |
+| `bongo_update_instances_new_yesterday_all` | none | Sum of `bongo_update_instances_new_yesterday`. |
+| `bongo_update_instances_active_30d_all` | none | Sum of `bongo_update_instances_active_30d`: distinct instances. |
+
+- An instance that upgrades during a day is counted under each version it
+  reported, so the `*_yesterday_all` totals can exceed the number of distinct
+  instances. The `*_active_30d` figures count each instance once.
+- The all-zero test instance ID is in none of them.
+- There is no date label. Only yesterday is exposed; the scraper keeps the
+  history.
+- Yesterday's figures are written by the hourly rollup, so for up to an hour
+  after 00:00 UTC they can read 0. A check that arrives late can raise the
+  figure of a past day slightly. The 30-day figures include today and are read
+  live.
+
 ## Running
 
 ```
@@ -98,8 +157,14 @@ docker build -f deploy/update.Dockerfile -t bongo-update .
 docker run --rm -p 8080:8080 \
   -e BONGO_UPDATE_DSN='postgres://user:password@db/updates?sslmode=verify-full' \
   -e BONGO_UPDATE_LATEST=0.17.0 \
+  -e BONGO_UPDATE_METRICS_LISTEN=0.0.0.0:9090 \
   bongo-update
 ```
+
+Inside a container, `127.0.0.1:9090` is reachable only from the container
+itself. The example binds the metrics listener to `0.0.0.0:9090` in the
+container and does not publish that port, so only a scraper on the same
+container network reaches it.
 
 or `make build` and `bin/bongo-update`. `SIGTERM` shuts it down gracefully.
 
@@ -107,5 +172,5 @@ or `make build` and `bin/bongo-update`. `SIGTERM` shuts it down gracefully.
 
 `go test -race ./cmd/bongo-update/` runs everything except the PostgreSQL
 tests, which run when `BONGO_UPDATE_TEST_DSN` points at a database whose
-`seen` and `daily_counts` tables may be emptied. CI runs them against a
+`seen`, `daily_counts` and `instances` tables may be emptied and recreated. CI runs them against a
 PostgreSQL service container.

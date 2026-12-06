@@ -82,6 +82,72 @@ func TestServerTimeouts(t *testing.T) {
 	}
 }
 
+// allowedColumns is every column the service may store, as table.column.
+// instance_id, the random ID a Bongo server sends, is the only value that
+// comes from a client besides the version; it lives in seen (the day's set)
+// and instances (first and last day seen and latest version, deleted 30 days
+// after the last check). Adding a column here is a change to docs/privacy.md.
+var allowedColumns = map[string]bool{
+	"seen.day": true, "seen.version": true, "seen.instance_id": true,
+	"daily_counts.day": true, "daily_counts.version": true,
+	"daily_counts.instances": true, "daily_counts.new_instances": true,
+	"instances.instance_id": true, "instances.first_day": true,
+	"instances.last_day": true, "instances.version": true,
+}
+
+var (
+	createTableRe = regexp.MustCompile("CREATE TABLE IF NOT EXISTS (\\w+) \\(\n((?:.*\n)*?)\\)`")
+	addColumnRe   = regexp.MustCompile(`ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) `)
+	anyDDLRe      = regexp.MustCompile(`(?i)\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW)`)
+)
+
+// schemaColumns parses the tables and columns that schema.go creates.
+func schemaColumns(t *testing.T, src string) map[string]bool {
+	t.Helper()
+	got := map[string]bool{}
+	creates := createTableRe.FindAllStringSubmatch(src, -1)
+	for _, m := range creates {
+		for line := range strings.SplitSeq(m[2], "\n") {
+			f := strings.Fields(strings.TrimSuffix(strings.TrimSpace(line), ","))
+			if len(f) == 0 || f[0] == "PRIMARY" {
+				continue
+			}
+			got[m[1]+"."+f[0]] = true
+		}
+	}
+	adds := addColumnRe.FindAllStringSubmatch(src, -1)
+	for _, m := range adds {
+		got[m[1]+"."+m[2]] = true
+	}
+	// Every DDL statement must be one the parser understood.
+	if n := len(anyDDLRe.FindAllString(src, -1)); n != len(creates)+len(adds) {
+		t.Errorf("schema.go has %d DDL statements, parsed %d", n, len(creates)+len(adds))
+	}
+	return got
+}
+
+// TestSchemaColumnsAreExactlyAllowed pins what is stored: exactly the
+// columns in allowedColumns, and no DDL outside schema.go.
+func TestSchemaColumnsAreExactlyAllowed(t *testing.T) {
+	src := sources(t)
+	got := schemaColumns(t, src["schema.go"])
+	for c := range got {
+		if !allowedColumns[c] {
+			t.Errorf("schema stores %s, which is not allowed", c)
+		}
+	}
+	for c := range allowedColumns {
+		if !got[c] {
+			t.Errorf("schema lacks %s", c)
+		}
+	}
+	for name, s := range src {
+		if name != "schema.go" && anyDDLRe.MatchString(s) {
+			t.Errorf("%s holds DDL; keep the schema in schema.go", name)
+		}
+	}
+}
+
 // TestSchemaHasNoIdentifyingColumns is the port of the Worker's migration
 // check: nothing about the client is stored besides the random ID.
 func TestSchemaHasNoIdentifyingColumns(t *testing.T) {
@@ -97,11 +163,6 @@ func TestSchemaHasNoIdentifyingColumns(t *testing.T) {
 	}
 	if m := bad.FindString(strings.Join(code, "\n")); m != "" {
 		t.Errorf("schema mentions %q", m)
-	}
-	for _, want := range []string{"seen", "daily_counts", "instance_id", "instances"} {
-		if !strings.Contains(src, want) {
-			t.Errorf("schema lacks %q", want)
-		}
 	}
 }
 

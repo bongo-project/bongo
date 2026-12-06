@@ -16,6 +16,17 @@ const dayLayout = "2006-01-02"
 // move a count to another day.
 func utcDay(t time.Time) string { return t.UTC().Format(dayLayout) }
 
+// activeDays is how many days before today an instance's last check may be
+// and still count as active. Instances last seen earlier are deleted.
+const activeDays = 30
+
+// activeCutoff is the day activeDays before t's UTC day. Instances last seen
+// on or after it are active (31 calendar days including today); earlier ones
+// are deleted. AddDate is safe here: it only moves whole days.
+func activeCutoff(t time.Time) string {
+	return utcDay(t.UTC().AddDate(0, 0, -activeDays))
+}
+
 // retentionCutoff is the same day of the month 13 months earlier, clamped to
 // that month's last day. Days strictly before it are deleted. time.AddDate
 // is not used: it normalises an overflowing day into the next month.
@@ -37,7 +48,7 @@ func rollupOnce(ctx context.Context, st store, now func() time.Time, logf func(s
 	t := now()
 	ctx, cancel := context.WithTimeout(ctx, rollupTimeout)
 	defer cancel()
-	if err := st.Rollup(ctx, utcDay(t), retentionCutoff(t)); err != nil {
+	if err := st.Rollup(ctx, utcDay(t), activeCutoff(t), retentionCutoff(t)); err != nil {
 		logf("rollup failed: %s", describeErr(err))
 	}
 }
