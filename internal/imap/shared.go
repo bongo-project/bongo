@@ -227,6 +227,7 @@ func (s *session) checkSelected() error {
 	lost := func() error {
 		s.cachedMsgs = nil
 		s.reportedUIDs = nil
+		s.selUIDValidity = 0
 		return errNoSuchMailbox
 	}
 	if s.acl == nil {
