@@ -262,7 +262,7 @@ note is and the rule that most often goes wrong.
 - Header views and participants are node-local SQLite; `SetMailHeaders` owns the participants table.
 
 **Authentication** (`docs/design/auth.md`): app passwords, device links, client certificates, LDAP.
-- Protocol credentials are verified only through `LocalAuth.AuthenticateProtocol` (one bcrypt compare on every branch); log protocol user names only through `auth.LogUsername`.
+- Protocol credentials are verified only through `LocalAuth.AuthenticateProtocol` (one bcrypt compare on every branch, except a DAV request whose exact credential verified within the last five minutes: `AuthenticateDAV`, docs/design/auth.md); log protocol user names only through `auth.LogUsername`.
 - App password last-used and device-link redemption are conditional composite commands, never a Put of the record.
 - Client-certificate login is decided in the application; the listener requests and never verifies, and no proxy header is read.
 - LDAP: a local account never touches the directory; the admin flag syncs only through `/__profile_admin__/`; the directory listener's BER decoder is hand written and bounded.

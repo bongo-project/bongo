@@ -50,6 +50,9 @@ type LocalAuth struct {
 	mailboxes MailboxEnsurer
 	// provLocks serialise auto-provisioning of one address on this node.
 	provLocks [64]sync.Mutex
+	// davVerified caches successful bcrypt comparisons for AuthenticateDAV
+	// only (davcache.go); nil means no cache.
+	davVerified *verifiedCache
 }
 
 // SetAppPasswords enables app passwords on the protocol path. Call it before
@@ -77,7 +80,7 @@ func CheckStanding(profile *bongov1.UserProfile) error {
 
 // NewLocalAuth creates a new LocalAuth authenticator.
 func NewLocalAuth(s KeyGetter, metadata *store.MetadataManager) *LocalAuth {
-	return &LocalAuth{store: s, metadata: metadata}
+	return &LocalAuth{store: s, metadata: metadata, davVerified: newVerifiedCache()}
 }
 
 // Authenticate checks the username/password against the stored profile.
@@ -160,7 +163,8 @@ func (a *LocalAuth) resolveLogin(username, password string) (userID string, prof
 // re-authentication, accept the account password only and stay the
 // restrictive default for any call site not moved here.
 //
-// Every branch costs exactly one bcrypt comparison, so an attempt does not
+// Every branch costs exactly one bcrypt comparison (AuthenticateDAV: at most
+// one, see there), so an attempt does not
 // reveal whether the user exists, has app passwords, or matched a lookup id:
 //   - unknown user or missing profile: the dummy hash;
 //   - password not shaped like an app password: the account hash;
@@ -183,6 +187,24 @@ func (a *LocalAuth) resolveLogin(username, password string) (userID string, prof
 // old session would then count as live. It stays the same user, so this is
 // accepted rather than compared by hash.
 func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (string, *bongov1.UserProfile, string, error) {
+	return a.authenticateProtocol(feature, username, password, nil)
+}
+
+// AuthenticateDAV is AuthenticateProtocol for CalDAV/CardDAV Basic auth
+// (store.FeatureDAV), whose clients resend the credential on every request.
+// It differs in one respect: a local account password or app password that
+// verified against the same stored hash within the last five minutes skips the
+// bcrypt comparison (verifiedCache). Every other check runs as in
+// AuthenticateProtocol. It is a separate entry point rather than a test on the
+// feature name because the LDAP directory listener also authenticates with
+// store.FeatureDAV and must keep paying the comparison.
+func (a *LocalAuth) AuthenticateDAV(username, password string) (string, *bongov1.UserProfile, string, error) {
+	return a.authenticateProtocol(store.FeatureDAV, username, password, a.davVerified)
+}
+
+// authenticateProtocol implements both entry points; cache is nil except for
+// AuthenticateDAV.
+func (a *LocalAuth) authenticateProtocol(feature, username, password string, cache *verifiedCache) (string, *bongov1.UserProfile, string, error) {
 	userID, profile, verified, err := a.resolveLogin(username, password)
 	if err != nil {
 		return "", nil, "", err
@@ -202,7 +224,7 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 			_ = compareHash(dummyBcryptHash, []byte(password))
 			return "", nil, "", ErrBadCredentials
 		case found:
-			if compareHash(rec.PasswordHash, []byte(secret)) != nil {
+			if compareVerified(cache, userID, credAppPassword, id, rec.PasswordHash, secret) != nil {
 				return "", nil, "", ErrBadCredentials
 			}
 			used = rec
@@ -212,12 +234,12 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 				return "", nil, "", ErrBadCredentials
 			}
 		default:
-			if _, err := a.verifyPassword(profile, password); err != nil {
+			if a.verifyProtocolPassword(cache, userID, profile, password) != nil {
 				return "", nil, "", ErrBadCredentials
 			}
 		}
 	default:
-		if _, err := a.verifyPassword(profile, password); err != nil {
+		if a.verifyProtocolPassword(cache, userID, profile, password) != nil {
 			return "", nil, "", ErrBadCredentials
 		}
 	}
@@ -252,6 +274,20 @@ func (a *LocalAuth) AuthenticateProtocol(feature, username, password string) (st
 		appPasswordID = id
 	}
 	return userID, profile, appPasswordID, nil
+}
+
+// verifyProtocolPassword is verifyPassword with the DAV cache in front of the
+// local account hash. A directory account always goes to the directory:
+// directory passwords are never cached.
+func (a *LocalAuth) verifyProtocolPassword(cache *verifiedCache, userID string, profile *bongov1.UserProfile, password string) error {
+	if cache == nil || profile.AuthSource == AuthSourceLDAP {
+		_, err := a.verifyPassword(profile, password)
+		return err
+	}
+	if compareVerified(cache, userID, credAccount, "", profile.PasswordHash, password) != nil {
+		return ErrBadCredentials
+	}
+	return nil
 }
 
 // LookupProfile finds the local account named username and returns its stored

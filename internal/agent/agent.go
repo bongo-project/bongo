@@ -5895,7 +5895,10 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn *auth.LocalAuth,
 		return "", false
 	}
 
-	userID, _, appPassword, err := authn.AuthenticateProtocol(store.FeatureDAV, username, password)
+	// AuthenticateDAV may skip the bcrypt comparison for a credential that
+	// verified in the last five minutes; every other check, and the limiter
+	// here, still runs on every request (docs/design/auth.md).
+	userID, _, appPassword, err := authn.AuthenticateDAV(username, password)
 	if err != nil {
 		if limiter.Fail(ip, username) {
 			logger.Warn("dav: basic auth locked out after repeated failures", "ip", ip)
