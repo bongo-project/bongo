@@ -101,3 +101,38 @@ func TestOpenSQLiteDBContendedWriteWaits(t *testing.T) {
 		t.Fatal("contended write did not finish")
 	}
 }
+
+// TestOpenSQLiteDBSyncsNormal: every pooled connection runs synchronous=NORMAL.
+// The databases are derived indexes; in WAL mode NORMAL can lose the last
+// commits on power loss but never corrupts the file, and a start after an
+// unclean shutdown rebuilds them from Pebble (DerivedIndexMarkerName). FULL
+// made the single index worker wait on an fsync per commit.
+func TestOpenSQLiteDBSyncsNormal(t *testing.T) {
+	db, err := openSQLiteDB(filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	var conns []*sql.Conn
+	for i := 0; i < 3; i++ {
+		c, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for i, c := range conns {
+		var sync int
+		if err := c.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&sync); err != nil {
+			t.Fatal(err)
+		}
+		if sync != 1 {
+			t.Errorf("connection %d: synchronous = %d, want 1 (NORMAL)", i, sync)
+		}
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
