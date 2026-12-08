@@ -1541,7 +1541,9 @@ func (s *session) loadMailContent(owner, guid string) (*bongov1.MailMeta, []byte
 }
 
 func (s *session) buildEnvelope(meta *bongov1.MailMeta, rawMsg []byte) *imap.Envelope {
-	env, _, err := mimesafe.ReadEnvelope(rawMsg)
+	// ENVELOPE comes from the header alone; parsing the body would only cost
+	// CPU (mimesafe.ReadHeaderEnvelope).
+	env, err := mimesafe.ReadHeaderEnvelope(rawMsg)
 	if err != nil {
 		// Fall back to proto metadata.
 		return &imap.Envelope{
