@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -1145,6 +1146,64 @@ func (ms *MailboxStore) ListMessages(userID, mailbox string) ([]*bongov1.Mailbox
 		msgs = append(msgs, &msg)
 	}
 	return msgs, nil
+}
+
+// ListMessagesAfter returns the messages in a mailbox whose UID is greater
+// than afterUID, ordered by UID. It reads only those keys, so its cost is the
+// number of messages returned rather than the size of the mailbox; IMAP IDLE
+// uses it to pick up new mail.
+//
+// Message keys carry the UID as ten zero-padded digits (mailboxMsgKey), which
+// is the full width of a uint32, so key order is numeric UID order and the
+// scan can start at afterUID+1. A key under the prefix that is not exactly a
+// ten-digit UID belongs to a child mailbox whose name ends in "msg" (its meta
+// and messages share this prefix) and is skipped.
+//
+// Unlike ListMessages, an unreadable message is an error rather than skipped:
+// a caller relying on this for an incremental view needs to know it is not
+// complete, and can fall back to ListMessages.
+func (ms *MailboxStore) ListMessagesAfter(userID, mailbox string, afterUID uint32) ([]*bongov1.MailboxMessage, error) {
+	if afterUID == math.MaxUint32 {
+		return nil, nil
+	}
+	prefix := mailboxMsgPrefix(userID, mailbox)
+	iter, err := ms.store.RangeScan(mailboxMsgKey(userID, mailbox, afterUID+1), prefixUpperBound(prefix))
+	if err != nil {
+		return nil, fmt.Errorf("listing messages after uid %d: %w", afterUID, err)
+	}
+	defer iter.Close()
+
+	var msgs []*bongov1.MailboxMessage
+	for iter.Next() {
+		if !isMailboxMsgKey(iter.Key(), len(prefix)) {
+			continue
+		}
+		val, err := iter.Value()
+		if err != nil {
+			return nil, fmt.Errorf("reading message: %w", err)
+		}
+		var msg bongov1.MailboxMessage
+		if err := proto.Unmarshal(val, &msg); err != nil {
+			return nil, fmt.Errorf("parsing mailbox message: %w", err)
+		}
+		msgs = append(msgs, &msg)
+	}
+	return msgs, nil
+}
+
+// isMailboxMsgKey reports whether key is a message key: the prefix (of length
+// prefixLen) followed by exactly ten decimal digits.
+func isMailboxMsgKey(key []byte, prefixLen int) bool {
+	suffix := key[prefixLen:]
+	if len(suffix) != 10 {
+		return false
+	}
+	for _, c := range suffix {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ListMessagesPaged returns a page of messages in a mailbox, ordered by UID descending (newest first).
