@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ func TestDAVCachePasswordChangeInvalidates(t *testing.T) {
 
 func TestDAVCacheAppPasswordRevoked(t *testing.T) {
 	e := newAppEnv(t)
+	t.Cleanup(e.apps.Wait) // the async touch must finish before Pebble closes
 	e.user(t, "u1", "a@example.com", "pw")
 	app := e.create(t, "u1", "phone")
 	if id := e.mustDAV(t, "a@example.com", app, 1); id != app[:6] {
@@ -153,6 +155,7 @@ func TestDAVCacheAppPasswordRevoked(t *testing.T) {
 
 func TestDAVCacheAppPasswordRotated(t *testing.T) {
 	e := newAppEnv(t)
+	t.Cleanup(e.apps.Wait)
 	e.user(t, "u1", "a@example.com", "pw")
 	app := e.create(t, "u1", "phone")
 	e.mustDAV(t, "a@example.com", app, 1)
@@ -279,6 +282,7 @@ func TestDAVCacheNotUsedByOtherProtocols(t *testing.T) {
 	for _, f := range features {
 		t.Run(f, func(t *testing.T) {
 			e := newAppEnv(t)
+			t.Cleanup(e.apps.Wait)
 			e.user(t, "u1", "a@example.com", "pw")
 			app := e.create(t, "u1", "phone")
 			for _, pw := range []string{"pw", app} {
@@ -364,6 +368,7 @@ func TestVerifiedCacheKeySeparatesFields(t *testing.T) {
 
 func TestDAVCacheHoldsNoPlaintext(t *testing.T) {
 	e := newAppEnv(t)
+	t.Cleanup(e.apps.Wait)
 	e.user(t, "u1", "a@example.com", "correct horse battery")
 	app := e.create(t, "u1", "phone")
 	_, secret, _ := ParseAppPassword(app)
@@ -435,8 +440,91 @@ func TestDAVCacheConcurrent(t *testing.T) {
 	}
 }
 
+func TestDAVCacheSkipsSecretsLongerThanBcryptReads(t *testing.T) {
+	e := newAppEnv(t)
+	pw := strings.Repeat("p", bcryptMaxPassword)
+	e.user(t, "u1", "a@example.com", pw)
+	e.mustDAV(t, "a@example.com", pw, 1)
+	e.mustDAV(t, "a@example.com", pw, 0)
+	// bcrypt ignores everything after byte 72, so each of these verifies; none
+	// may take a cache slot.
+	for _, suffix := range []string{"a", "b", "c", "dd", strings.Repeat("x", 100)} {
+		for range 2 {
+			e.mustDAV(t, "a@example.com", pw+suffix, 1)
+		}
+	}
+	if n := e.la.davVerified.len(); n != 1 {
+		t.Fatalf("cache holds %d entries, want 1 (the 72-byte password)", n)
+	}
+}
+
+func TestDAVCacheInsertSweepsExpired(t *testing.T) {
+	e := newAppEnv(t)
+	clk := e.clock()
+	e.user(t, "u1", "a@example.com", "pw-a")
+	e.user(t, "u2", "b@example.com", "pw-b")
+	e.mustDAV(t, "a@example.com", "pw-a", 1)
+	keyA := e.la.davVerified.key("u1", credAccount, "", "pw-a")
+	clk.advance(verifiedCacheTTL)
+	e.mustDAV(t, "b@example.com", "pw-b", 1)
+
+	c := e.la.davVerified
+	c.mu.Lock()
+	_, stillThere := c.entries[keyA]
+	n := len(c.entries)
+	c.mu.Unlock()
+	if stillThere || n != 1 {
+		t.Fatalf("expired entry kept after an insert: present=%v entries=%d", stillThere, n)
+	}
+}
+
+func TestDAVCacheAppPasswordIDInKey(t *testing.T) {
+	e := newAppEnv(t)
+	t.Cleanup(e.apps.Wait)
+	e.user(t, "u1", "a@example.com", "pw")
+	first := e.create(t, "u1", "phone")
+	e.apps.Wait()
+	id1, secret, _ := ParseAppPassword(first)
+
+	// A second record with another lookup id, the same secret and the same
+	// hash bytes: only the id tells the two credentials apart in the key.
+	rec, found, err := e.recs.Get("u1", id1)
+	if err != nil || !found {
+		t.Fatalf("record: found=%v err=%v", found, err)
+	}
+	id2 := "aaaaaa"
+	if id1 == id2 {
+		id2 = "bbbbbb"
+	}
+	dup := &bongov1.AppPassword{Id: id2, Label: "tablet", PasswordHash: rec.PasswordHash, CreatedAt: rec.CreatedAt}
+	if err := e.recs.Put("u1", dup); err != nil {
+		t.Fatal(err)
+	}
+	second := FormatAppPassword(id2 + secret)
+
+	if got := e.mustDAV(t, "a@example.com", first, 1); got != id1 {
+		t.Fatalf("first: id %q", got)
+	}
+	if got := e.mustDAV(t, "a@example.com", second, 1); got != id2 {
+		t.Fatalf("second: id %q", got)
+	}
+	if n := e.la.davVerified.len(); n != 2 {
+		t.Fatalf("cache holds %d entries, want one per app password", n)
+	}
+
+	if err := e.apps.Revoke("u1", id1); err != nil {
+		t.Fatal(err)
+	}
+	e.mustRefuseDAV(t, "a@example.com", first, 1)
+	if got := e.mustDAV(t, "a@example.com", second, 0); got != id2 {
+		t.Fatalf("second after revoke: id %q", got)
+	}
+	e.apps.Wait()
+}
+
 func TestDAVCacheAppPasswordOfDroppedDirectoryUser(t *testing.T) {
 	e := newDirEnv(t, nil, dirEntries())
+	t.Cleanup(e.apps.Wait)
 	e.ldapUser(t, "u-alice", "alice@example.com")
 	pw := e.create(t, "u-alice", "phone")
 	e.mustDAV(t, "alice@example.com", pw, 1)

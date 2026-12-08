@@ -24,6 +24,10 @@ const (
 	verifiedCacheTTL = 5 * time.Minute
 	// verifiedCacheMax bounds the entries held per process.
 	verifiedCacheMax = 4096
+	// bcryptMaxPassword is the length beyond which bcrypt ignores bytes. A
+	// longer secret is never cached: one valid credential with varying
+	// ignored suffixes would otherwise fill the cache.
+	bcryptMaxPassword = 72
 )
 
 // Credential kinds in the cache key.
@@ -105,36 +109,32 @@ func (c *verifiedCache) hit(k [sha256.Size]byte, storedHash []byte) bool {
 
 // add records a successful comparison of k against storedHash. Only call it
 // after bcrypt accepted the credential: failures are never cached.
+//
+// Every insert first drops all expired entries, so no entry outlives its TTL
+// by more than the time to the next insert. The scan is bounded by max and
+// only runs on a miss that already paid for a bcrypt comparison, which costs
+// far more. If the cache is still full, the oldest entry goes.
 func (c *verifiedCache) add(k [sha256.Size]byte, storedHash []byte) {
 	now := c.now()
 	e := verifiedEntry{hashDigest: sha256.Sum256(storedHash), expires: now.Add(c.ttl), added: now}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, exists := c.entries[k]; !exists && len(c.entries) >= c.max {
-		c.evictLocked(now)
-	}
-	c.entries[k] = e
-}
-
-// evictLocked frees at least one slot: every expired entry, or else the
-// oldest. It scans the map, which is bounded and only reached on a miss that
-// already paid for a bcrypt comparison.
-func (c *verifiedCache) evictLocked(now time.Time) {
 	var oldest [sha256.Size]byte
 	var oldestAt time.Time
 	first := true
-	for k, e := range c.entries {
-		if !now.Before(e.expires) {
-			delete(c.entries, k)
+	for ek, ev := range c.entries {
+		if !now.Before(ev.expires) {
+			delete(c.entries, ek)
 			continue
 		}
-		if first || e.added.Before(oldestAt) {
-			oldest, oldestAt, first = k, e.added, false
+		if first || ev.added.Before(oldestAt) {
+			oldest, oldestAt, first = ek, ev.added, false
 		}
 	}
-	if len(c.entries) >= c.max {
+	if _, exists := c.entries[k]; !exists && len(c.entries) >= c.max {
 		delete(c.entries, oldest)
 	}
+	c.entries[k] = e
 }
 
 func (c *verifiedCache) len() int {
@@ -145,9 +145,9 @@ func (c *verifiedCache) len() int {
 
 // compareVerified is compareHash with the cache in front: a hit skips the
 // comparison, a successful comparison is recorded, a failure is not. A nil
-// cache always compares.
+// cache, or a secret longer than bcrypt reads, always compares.
 func compareVerified(c *verifiedCache, userID, kind, credID string, storedHash []byte, secret string) error {
-	if c == nil {
+	if c == nil || len(secret) > bcryptMaxPassword {
 		return compareHash(storedHash, []byte(secret))
 	}
 	k := c.key(userID, kind, credID, secret)
