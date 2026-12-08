@@ -221,3 +221,41 @@ func TestApplyAfterIndexerStopsIndexesInline(t *testing.T) {
 		t.Fatalf("indexed %q after the worker stopped, want [late]", got)
 	}
 }
+
+// queueRecorder is a batchRecorder that can also queue (as
+// store.SearchManager.QueueMail does).
+type queueRecorder struct{ batchRecorder }
+
+func (r *queueRecorder) QueueMail(userID string, docs []store.MailIndexDoc) error {
+	guids := make([]string, len(docs))
+	for i, d := range docs {
+		guids[i] = d.GUID
+	}
+	r.record("queue " + userID + " " + strings.Join(guids, ","))
+	return nil
+}
+
+// TestIndexerQueuesLoneMail checks that a message taken alone, as it is
+// whenever the indexer keeps up, goes to QueueMail rather than the
+// per-message IndexMail, which wrote a Bleve segment per message.
+func TestIndexerQueuesLoneMail(t *testing.T) {
+	env := newFSMTestEnv(t)
+	rec := &queueRecorder{}
+	env.fsm.SetSearchManager(rec)
+	ctx, cancel := context.WithCancel(context.Background())
+	env.fsm.StartIndexer(ctx)
+	t.Cleanup(func() { cancel(); env.fsm.StopIndexer() })
+
+	env.fsm.Apply(mailPutLog(t, 1, "u1", "a"))
+	if !env.fsm.WaitIdle(10 * time.Second) {
+		t.Fatal("derived index backlog did not drain")
+	}
+	env.fsm.Apply(makeProtoLog(2, mailDeleteCmd("u1", "a")))
+	if !env.fsm.WaitIdle(10 * time.Second) {
+		t.Fatal("derived index backlog did not drain")
+	}
+	want := []string{"queue u1 a", "delete a"}
+	if got := rec.seen(); !slices.Equal(got, want) {
+		t.Fatalf("index writes:\n got %q\nwant %q", got, want)
+	}
+}
