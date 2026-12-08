@@ -71,6 +71,10 @@ type SearchManager struct {
 	dataDir  string
 	usersDir string
 
+	// queue holds mail documents from QueueMail until they are written
+	// (search_pending.go).
+	queue mailQueue
+
 	mu      sync.Mutex
 	cond    *sync.Cond // tied to mu; signalled when a pin is released or an entry leaves
 	cache   map[string]*list.Element
@@ -155,6 +159,7 @@ func NewSearchManager(dataDir string, opts ...SearchManagerOption) (*SearchManag
 
 // IndexMail indexes a mail message for a user.
 func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
@@ -243,6 +248,7 @@ func (e *SearchError) Unwrap() error { return e.Err }
 
 // Search performs a full-text search in a user's index.
 func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult, error) {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, &SearchError{Class: "index", Err: err}
@@ -526,6 +532,7 @@ func (sm *SearchManager) DeleteEventIndex(userID, guid string) error {
 // DeleteMailIndex removes a mail document from a user's search index. Mail is
 // indexed under the bare guid (see IndexMail), so deletion uses the guid directly.
 func (sm *SearchManager) DeleteMailIndex(userID, guid string) error {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
@@ -584,6 +591,7 @@ func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventS
 // (withoutPhrases), so the caller's request is changed; build a fresh request
 // per call.
 func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
+	sm.flushBeforeUse(userID)
 	// The index keeps no term vectors, so phrases in any query string inside
 	// the request are served as all-words matches (see withoutPhrases).
 	q, err := withoutPhrases(req.Query)
@@ -605,6 +613,7 @@ func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchReque
 // Close closes all open indexes. It does not wait for pinned entries:
 // shutdown stops every worker before it runs, and a leaked pin must not hang it.
 func (sm *SearchManager) Close() error {
+	sm.closeQueue()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -838,6 +847,7 @@ func (b *BorrowedMailIndex) IndexMail(guid, subject, from string, to []string, b
 // promoting it, and closes it again on release when it had to open it. See
 // MetadataManager.Borrow for the rules the caller keeps.
 func (sm *SearchManager) BorrowMail(userID string) (*BorrowedMailIndex, func(), error) {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, true)
 	if err != nil {
 		return nil, nil, err
@@ -858,6 +868,7 @@ func (sm *SearchManager) DeleteUser(userID string) error {
 		return fmt.Errorf("invalid user id")
 	}
 
+	sm.dropQueuedMail(userID)
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	for {

@@ -234,6 +234,26 @@ type mailBatchIndexer interface {
 	IndexMailBatch(userID string, docs []store.MailIndexDoc) error
 }
 
+// mailQueueIndexer is implemented by a search index that holds mail documents
+// briefly so a user's mail shares a batch even when it arrives one message at
+// a time (store.SearchManager.QueueMail, store.MailQueueDelay).
+type mailQueueIndexer interface {
+	QueueMail(userID string, docs []store.MailIndexDoc) error
+}
+
+// batchWriter returns how indexChunk writes a user's documents: queued when
+// the search index can hold them, as one batch otherwise. queued reports the
+// first, which also takes a chunk of one.
+func batchWriter(search any) (write func(string, []store.MailIndexDoc) error, queued, ok bool) {
+	if q, isQ := search.(mailQueueIndexer); isQ {
+		return q.QueueMail, true, true
+	}
+	if bi, isB := search.(mailBatchIndexer); isB {
+		return bi.IndexMailBatch, false, true
+	}
+	return nil, false, false
+}
+
 // liveMailBatch holds the Bleve documents of one chunk, per user, in arrival
 // order.
 type liveMailBatch struct {
@@ -258,8 +278,10 @@ func (b *liveMailBatch) add(userID string, doc store.MailIndexDoc) {
 // are written as one batch per user. Indexing one Bleve document per call
 // makes Scorch write and merge a segment per message, which made search
 // indexing the delivery limit under load (about 16 messages/s on a 2-vCPU
-// server). A chunk of one, or a search index without batching, takes the
-// per-message path unchanged.
+// server). The documents go to QueueMail when the search index has it, which
+// also batches a user's mail across chunks (store.MailQueueDelay), so a chunk
+// of one takes this path too; otherwise a chunk of one, or a search index
+// without batching, takes the per-message path unchanged.
 //
 // Order is kept: the batch is flushed before any command that is not a mail
 // put (a delete must not overtake the put it follows), and the commands are
@@ -270,8 +292,8 @@ func (f *FSM) indexChunk(chunk []*bongov1.RaftCommand) {
 	}
 	defer f.indexInflight.Add(-int64(len(chunk)))
 
-	bi, ok := f.searchIndexer().(mailBatchIndexer)
-	if !ok || len(chunk) == 1 {
+	write, queued, ok := batchWriter(f.searchIndexer())
+	if !ok || (len(chunk) == 1 && !queued) {
 		for _, cmd := range chunk {
 			f.runDerivedIndexes(cmd)
 		}
@@ -280,23 +302,23 @@ func (f *FSM) indexChunk(chunk []*bongov1.RaftCommand) {
 	batch := &liveMailBatch{}
 	for _, cmd := range chunk {
 		if cmd.Op != bongov1.Op_OP_PUT || !isMailKey(cmd.Key) {
-			f.flushLiveBatch(bi, batch)
+			f.flushLiveBatch(write, batch)
 		}
 		f.runDerivedIndexesInto(cmd, batch)
 		if batch.bytes >= liveBatchBytes {
-			f.flushLiveBatch(bi, batch)
+			f.flushLiveBatch(write, batch)
 		}
 	}
-	f.flushLiveBatch(bi, batch)
+	f.flushLiveBatch(write, batch)
 }
 
 // flushLiveBatch writes and empties the batch. A failed write is logged like
 // a failed per-message write: the messages stay delivered and the next
 // rebuild indexes them.
-func (f *FSM) flushLiveBatch(bi mailBatchIndexer, batch *liveMailBatch) {
+func (f *FSM) flushLiveBatch(write func(string, []store.MailIndexDoc) error, batch *liveMailBatch) {
 	for _, userID := range batch.users {
 		docs := batch.docs[userID]
-		if err := bi.IndexMailBatch(userID, docs); err != nil {
+		if err := write(userID, docs); err != nil {
 			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "messages", len(docs))
 		}
 	}
