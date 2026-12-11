@@ -13,7 +13,7 @@ ARG DATE=unknown
 # `docker buildx imagetools inspect <image:tag>`). No templ step: the binary
 # imports only the standard library, internal/updatecheck, internal/version
 # and pgx.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 ARG VERSION
 ARG COMMIT
 ARG DATE
@@ -49,7 +49,10 @@ RUN apk add --no-cache ca-certificates && \
 
 COPY --from=build /out/bongo-update /usr/local/bin/bongo-update
 
-EXPOSE 8080
+# 8080 is the public listener. 9090 is the metrics listener, which is meant
+# to be private; set BONGO_UPDATE_METRICS_LISTEN=0.0.0.0:9090 for a scraper
+# outside the container to reach it, and do not route it publicly.
+EXPOSE 8080 9090
 
 USER 10001:10001
 

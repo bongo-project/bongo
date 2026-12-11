@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
+	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,7 +34,7 @@ func TestResolve(t *testing.T) {
 	}{
 		{
 			name: "defaults from the release build", version: "v0.17.0",
-			want: settings{listen: ":8080", cfg: config{Latest: "0.17.0", ReleaseNotesURL: "https://update.bongo-project.org/releases/0.17.0"}},
+			want: settings{listen: ":8080", metricsListen: "127.0.0.1:9090", cfg: config{Latest: "0.17.0", ReleaseNotesURL: "https://update.bongo-project.org/releases/0.17.0"}},
 		},
 		{name: "dev build refuses", version: "dev", wantErr: "latest is not set"},
 		{name: "describe build refuses", version: "v0.17.0-3-gabcdef", wantErr: "latest is not set"},
@@ -38,22 +42,29 @@ func TestResolve(t *testing.T) {
 		{
 			name: "pre-release build with explicit latest", version: "v0.17.0-rc.1",
 			args: []string{"--latest", "0.16.2"},
-			want: settings{listen: ":8080", cfg: config{Latest: "0.16.2", ReleaseNotesURL: "https://update.bongo-project.org/releases/0.16.2"}},
+			want: settings{listen: ":8080", metricsListen: "127.0.0.1:9090", cfg: config{Latest: "0.16.2", ReleaseNotesURL: "https://update.bongo-project.org/releases/0.16.2"}},
 		},
 		{name: "double v latest names latest", version: "dev", args: []string{"--latest", "vv0.17.0"}, wantErr: "latest is not a semantic version"},
 		{
 			name: "env used when no flag", version: "dev",
 			env: map[string]string{
 				"BONGO_UPDATE_LATEST": "v1.2.3", "BONGO_UPDATE_LISTEN": "127.0.0.1:9", "BONGO_UPDATE_SECURITY": "true",
-				"BONGO_UPDATE_RELEASE_NOTES_URL": "https://n.example/x",
+				"BONGO_UPDATE_RELEASE_NOTES_URL": "https://n.example/x", "BONGO_UPDATE_METRICS_LISTEN": "10.0.0.5:9100",
 			},
-			want: settings{listen: "127.0.0.1:9", cfg: config{Latest: "1.2.3", ReleaseNotesURL: "https://n.example/x", Security: true}},
+			want: settings{listen: "127.0.0.1:9", metricsListen: "10.0.0.5:9100", cfg: config{Latest: "1.2.3", ReleaseNotesURL: "https://n.example/x", Security: true}},
 		},
 		{
 			name: "flag beats env", version: "dev",
-			args: []string{"--latest", "2.0.0", "--security=false", "--listen", ":1"},
-			env:  map[string]string{"BONGO_UPDATE_LATEST": "1.0.0", "BONGO_UPDATE_SECURITY": "true", "BONGO_UPDATE_LISTEN": ":2"},
-			want: settings{listen: ":1", cfg: config{Latest: "2.0.0", ReleaseNotesURL: "https://update.bongo-project.org/releases/2.0.0"}},
+			args: []string{"--latest", "2.0.0", "--security=false", "--listen", ":1", "--metrics-listen", "127.0.0.1:3"},
+			env:  map[string]string{"BONGO_UPDATE_LATEST": "1.0.0", "BONGO_UPDATE_SECURITY": "true", "BONGO_UPDATE_LISTEN": ":2", "BONGO_UPDATE_METRICS_LISTEN": "127.0.0.1:4"},
+			want: settings{listen: ":1", metricsListen: "127.0.0.1:3", cfg: config{Latest: "2.0.0", ReleaseNotesURL: "https://update.bongo-project.org/releases/2.0.0"}},
+		},
+		{name: "metrics on the listen address refused", version: "v1.0.0", args: []string{"--listen", "127.0.0.1:8080", "--metrics-listen", "127.0.0.1:8080"}, wantErr: "metrics-listen must differ"},
+		{name: "metrics on the default listen port refused", version: "v1.0.0", args: []string{"--metrics-listen", "127.0.0.1:8080"}, wantErr: "metrics-listen must differ"},
+		{name: "metrics env on the listen address refused", version: "v1.0.0", env: map[string]string{"BONGO_UPDATE_LISTEN": ":9090"}, wantErr: "metrics-listen must differ"},
+		{
+			name: "metrics on another port", version: "v1.0.0", args: []string{"--listen", "127.0.0.1:8080", "--metrics-listen", "127.0.0.1:8081"},
+			want: settings{listen: "127.0.0.1:8080", metricsListen: "127.0.0.1:8081", cfg: config{Latest: "1.0.0", ReleaseNotesURL: "https://update.bongo-project.org/releases/1.0.0"}},
 		},
 		{name: "security 1 refused", version: "v1.0.0", args: []string{"--security", "1"}, wantErr: "security"},
 		{name: "security env garbage refused", version: "v1.0.0", env: map[string]string{"BONGO_UPDATE_SECURITY": "yes"}, wantErr: "security"},
@@ -78,6 +89,35 @@ func TestResolve(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSameListener(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{":8080", ":8080", true},
+		{"127.0.0.1:9090", "127.0.0.1:9090", true},
+		{":9090", "127.0.0.1:9090", true},
+		{"0.0.0.0:9090", "127.0.0.1:9090", true},
+		{"10.0.0.5:9090", "[::]:9090", true},
+		{"127.0.0.1:8080", "127.0.0.1:9090", false},
+		{"127.0.0.1:9090", "10.0.0.5:9090", false},
+		{":0", ":0", false},
+		{"127.0.0.1:0", "127.0.0.1:0", false},
+		{"not an address", "not an address", true},
+		{"not an address", ":9090", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.a+" "+tc.b, func(t *testing.T) {
+			if got := sameListener(tc.a, tc.b); got != tc.want {
+				t.Errorf("got %t, want %t", got, tc.want)
+			}
+			if got := sameListener(tc.b, tc.a); got != tc.want {
+				t.Errorf("reversed: got %t, want %t", got, tc.want)
 			}
 		})
 	}
@@ -124,4 +164,82 @@ func TestRunNeverEchoesDSN(t *testing.T) {
 			t.Errorf("DSN leaked: err %q stderr %q", err, stderr.String())
 		}
 	}
+}
+
+// freeAddr returns a loopback address with a port that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// TestRunServesMetricsOnItsOwnListener runs the service against the test
+// database: /metrics answers on the metrics listener and 404 on the public
+// one, and both stop on cancel.
+func TestRunServesMetricsOnItsOwnListener(t *testing.T) {
+	dsn := os.Getenv("BONGO_UPDATE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("BONGO_UPDATE_TEST_DSN is not set")
+	}
+	withVersion(t, "v1.0.0")
+	public, private := freeAddr(t), freeAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	var stderr lockedBuffer
+	go func() {
+		done <- run(ctx, []string{"--listen", public, "--metrics-listen", private},
+			env(map[string]string{"BONGO_UPDATE_DSN": dsn}), &stderr)
+	}()
+	get := func(addr string) int {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err != nil {
+			return 0
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for get(private) != http.StatusOK {
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("metrics listener never answered; log %s", stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if code := get(public); code != http.StatusNotFound {
+		t.Errorf("public listener /metrics = %d, want 404", code)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("run: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not stop")
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

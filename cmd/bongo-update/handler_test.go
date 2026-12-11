@@ -17,7 +17,7 @@ type fakeStore struct {
 	mu      sync.Mutex
 	seen    map[[3]string]bool
 	err     error
-	rollups [][2]string
+	rollups [][3]string
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{seen: map[[3]string]bool{}} }
@@ -32,10 +32,10 @@ func (f *fakeStore) Record(_ context.Context, day, version, id string) error {
 	return nil
 }
 
-func (f *fakeStore) Rollup(_ context.Context, today, cutoff string) error {
+func (f *fakeStore) Rollup(_ context.Context, today, active, cutoff string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rollups = append(f.rollups, [2]string{today, cutoff})
+	f.rollups = append(f.rollups, [3]string{today, active, cutoff})
 	return f.err
 }
 

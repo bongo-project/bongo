@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,6 +118,11 @@ type session struct {
 	// cache is not telling the client anything. A handler that assigns to this
 	// field re-creates the original bug.
 	reportedUIDs []uint32
+
+	// selUIDValidity is the UIDVALIDITY the selected mailbox had at SELECT.
+	// IDLE extends its view incrementally only while it still matches; zero
+	// means unknown and always forces a full listing.
+	selUIDValidity uint32
 }
 
 // setReported records that the client has now been shown exactly these
@@ -447,6 +453,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 	// SELECT is the moment the client is told the whole truth about a mailbox,
 	// so it is also where the client's view is (re)established.
 	s.setReported(s.cachedMsgs)
+	s.selUIDValidity = meta.UidValidity
 
 	total, recent, unseen, err := s.mailboxes.CountMessages(rm.owner, rm.name)
 	if err != nil {
@@ -1197,15 +1204,9 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 			}
 			switch notif.Type {
 			case NotifNewMail:
-				// Refresh cached messages to get accurate count.
-				owner, name := s.sel()
-				msgs, err := s.mailboxes.ListMessages(owner, name)
-				if err == nil {
-					s.cachedMsgs = msgs
-					// The EXISTS below tells the client about these, so the
-					// next Poll must not announce them a second time.
-					s.setReported(msgs)
-				}
+				// The EXISTS below tells the client about these, so the next
+				// Poll must not announce them a second time.
+				s.refreshForArrival(notif.ExistsCount)
 				if err := w.WriteNumMessages(notif.ExistsCount); err != nil {
 					return err
 				}
@@ -1266,7 +1267,94 @@ func (s *session) Unselect() error {
 	s.selShared, s.selOwner, s.selName, s.selID, s.selAddr, s.selRights = false, "", "", "", "", ""
 	s.cachedMsgs = nil
 	s.reportedUIDs = nil
+	s.selUIDValidity = 0
 	return nil
+}
+
+// refreshForArrival brings the session's view up to date after a new-mail
+// notification and records it as reported, because the caller is about to
+// send the EXISTS for it.
+//
+// With hundreds of sessions idling and mail arriving steadily, re-reading the
+// whole mailbox here on every arrival dominated server CPU, so it reads only
+// the messages after the newest one the session already holds. It falls back
+// to the full listing whenever that tail cannot be trusted (arrivalTail). A
+// failed full listing leaves the view as it was, as it always has.
+func (s *session) refreshForArrival(existsCount uint32) {
+	owner, name := s.sel()
+	msgs, ok := s.arrivalTail(owner, name, existsCount)
+	if !ok {
+		var err error
+		msgs, err = s.mailboxes.ListMessages(owner, name)
+		if err != nil {
+			return
+		}
+	}
+	s.cachedMsgs = msgs
+	s.setReported(msgs)
+}
+
+// arrivalTail returns the session's view extended by the messages that
+// arrived after it, or ok=false when the result might differ from a full
+// ListMessages and the caller must list the mailbox instead. It refuses when:
+//
+//   - the session holds nothing, or does not know the mailbox's UIDVALIDITY;
+//   - the server cache and the client's view disagree, which is what an
+//     expunge or arrival not yet folded into both looks like;
+//   - the cached UIDs are not strictly ascending;
+//   - UIDVALIDITY has changed, or the newest cached message is no longer at
+//     its UID (the mailbox was replaced and UIDs started again);
+//   - any new UID is not above the last known one;
+//   - the resulting count differs from existsCount, the count the store took
+//     when it announced the arrival -- a removal the session has not seen, or
+//     a later arrival already visible, both land here, and so does a count
+//     of zero, which is what the store sends when its own scan failed;
+//   - any read fails.
+//
+// Flags of messages already held are not re-read. Nothing reads them from the
+// cache without listing again first, and a change is announced separately
+// (NotifFlagChange).
+func (s *session) arrivalTail(owner, name string, existsCount uint32) ([]*bongov1.MailboxMessage, bool) {
+	if len(s.cachedMsgs) == 0 || s.selUIDValidity == 0 {
+		return nil, false
+	}
+	if !slices.EqualFunc(s.cachedMsgs, s.reportedUIDs, func(msg *bongov1.MailboxMessage, uid uint32) bool {
+		return msg != nil && msg.Uid == uid
+	}) {
+		return nil, false
+	}
+	var last uint32
+	for _, msg := range s.cachedMsgs {
+		if msg.Uid <= last {
+			return nil, false
+		}
+		last = msg.Uid
+	}
+
+	meta, err := s.mailboxes.GetMailbox(owner, name)
+	if err != nil || meta.UidValidity != s.selUIDValidity {
+		return nil, false
+	}
+	newest, err := s.mailboxes.GetMessage(owner, name, last)
+	if err != nil || newest.MailGuid != s.cachedMsgs[len(s.cachedMsgs)-1].MailGuid {
+		return nil, false
+	}
+
+	fresh, err := s.mailboxes.ListMessagesAfter(owner, name, last)
+	if err != nil {
+		return nil, false
+	}
+	for _, msg := range fresh {
+		if msg.Uid <= last {
+			return nil, false
+		}
+		last = msg.Uid
+	}
+	if len(s.cachedMsgs)+len(fresh) != int(existsCount) {
+		return nil, false
+	}
+	// A new slice, so removeFromCache's in-place edits never reach the old one.
+	return slices.Concat(s.cachedMsgs, fresh), true
 }
 
 // Expunge removes messages marked as deleted.
@@ -1541,7 +1629,9 @@ func (s *session) loadMailContent(owner, guid string) (*bongov1.MailMeta, []byte
 }
 
 func (s *session) buildEnvelope(meta *bongov1.MailMeta, rawMsg []byte) *imap.Envelope {
-	env, _, err := mimesafe.ReadEnvelope(rawMsg)
+	// ENVELOPE comes from the header alone; parsing the body would only cost
+	// CPU (mimesafe.ReadHeaderEnvelope).
+	env, err := mimesafe.ReadHeaderEnvelope(rawMsg)
 	if err != nil {
 		// Fall back to proto metadata.
 		return &imap.Envelope{

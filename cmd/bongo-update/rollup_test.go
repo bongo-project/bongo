@@ -29,6 +29,27 @@ func TestUTCDay(t *testing.T) {
 	}
 }
 
+func TestActiveCutoff(t *testing.T) {
+	zone := time.FixedZone("x", 5*3600)
+	tests := []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		{"mid month", time.Date(2026, 12, 4, 0, 30, 0, 0, time.UTC), "2026-11-04"},
+		{"across a year", time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC), "2025-12-16"},
+		{"leap February", time.Date(2028, 3, 1, 12, 0, 0, 0, time.UTC), "2028-01-31"},
+		{"local ahead of utc", time.Date(2026, 12, 5, 2, 0, 0, 0, zone), "2026-11-04"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := activeCutoff(tc.in); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRetentionCutoff(t *testing.T) {
 	d := func(y int, m time.Month, day int) time.Time { return time.Date(y, m, day, 10, 0, 0, 0, time.UTC) }
 	tests := []struct {
@@ -92,10 +113,10 @@ func TestRollupLoop(t *testing.T) {
 	if len(st.rollups) < 3 {
 		t.Fatalf("rollups: %v", st.rollups)
 	}
-	if st.rollups[0] != [2]string{"2026-11-27", "2025-10-27"} {
+	if st.rollups[0] != [3]string{"2026-11-27", "2026-10-28", "2025-10-27"} {
 		t.Errorf("first rollup %v", st.rollups[0])
 	}
-	if st.rollups[2] != [2]string{"2026-11-28", "2025-10-28"} {
+	if st.rollups[2] != [3]string{"2026-11-28", "2026-10-29", "2025-10-28"} {
 		t.Errorf("third rollup %v", st.rollups[2])
 	}
 }
@@ -112,7 +133,7 @@ func TestRollupFailureLogsNoRequestData(t *testing.T) {
 
 type blockingStore struct{ fakeStore }
 
-func (b *blockingStore) Rollup(ctx context.Context, _, _ string) error {
+func (b *blockingStore) Rollup(ctx context.Context, _, _, _ string) error {
 	<-ctx.Done()
 	return ctx.Err()
 }

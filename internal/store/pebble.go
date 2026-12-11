@@ -182,6 +182,18 @@ func (s *PebbleStore) PrefixScan(prefix []byte) (Iterator, error) {
 	return &pebbleIterator{iter: iter, started: false}, nil
 }
 
+// RangeScan returns an iterator over the keys in [lower, upper).
+func (s *PebbleStore) RangeScan(lower, upper []byte) (Iterator, error) {
+	iter, err := s.db.NewIter(&pebble.IterOptions{
+		LowerBound: lower,
+		UpperBound: upper,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pebble range scan: %w", err)
+	}
+	return &pebbleIterator{iter: iter}, nil
+}
+
 // PebbleSnapshot is a point-in-time, read-only view of the store. Every read
 // through it sees the same state, whatever is written afterwards. It is O(1)
 // to take, but while it is open Pebble keeps the files it can still see, so

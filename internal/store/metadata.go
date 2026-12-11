@@ -114,10 +114,16 @@ func openSQLiteDB(path string) (*sql.DB, error) {
 	// it opens. busy_timeout is per connection and *sql.DB is a pool: setting
 	// it once with db.Exec reached only the connection that ran the statement,
 	// and the others still failed at once under contention.
+	//
+	// synchronous(NORMAL): these databases are derived indexes. In WAL mode
+	// NORMAL may lose the last commits on power loss but never corrupts the
+	// file, and a start after an unclean shutdown rebuilds them from Pebble
+	// (cluster.DerivedIndexMarkerName). SQLite's default, FULL, made the single
+	// index worker wait for an fsync on every commit.
 	if err := initSQLiteFile(path); err != nil {
 		return nil, err
 	}
-	dsn := fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(%d)&_pragma=wal_autocheckpoint(%d)",
+	dsn := fmt.Sprintf("%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(%d)&_pragma=synchronous(NORMAL)&_pragma=wal_autocheckpoint(%d)",
 		path, sqliteJournalSizeLimit, sqliteWALAutocheckpoint)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

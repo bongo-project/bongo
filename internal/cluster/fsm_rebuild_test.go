@@ -2,11 +2,13 @@ package cluster
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/blevesearch/bleve/v2"
 	"google.golang.org/protobuf/proto"
 
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -484,5 +486,50 @@ func TestReconcileOrphanUsers(t *testing.T) {
 	}
 	if logBuf.Len() != 0 {
 		t.Errorf("reconcile logged: %s", logBuf.String())
+	}
+}
+
+// TestRebuildIndexesEveryMailInBatches runs the rebuild against a real search
+// index. Mail is written in batches, so the documents still queued when the
+// scan moves to the next user, and at the end of the scan, must be written
+// too.
+func TestRebuildIndexesEveryMailInBatches(t *testing.T) {
+	env := newFSMTestEnv(t)
+	hash, err := env.fsm.blobs.Put([]byte(rawTestMessage))
+	if err != nil {
+		t.Fatalf("Put raw message: %v", err)
+	}
+	want := map[string]int{"u1": store.DefaultBatchDocs + 5, "u2": 3}
+	var logIndex uint64
+	for _, user := range []string{"u1", "u2"} {
+		for i := range want[user] {
+			guid := fmt.Sprintf("m%04d", i)
+			mail, _ := proto.Marshal(&bongov1.MailMeta{
+				Guid: guid, Subject: "Hello", From: "sender@example.com", ReceivedAt: 1700000000,
+				RawMessage: &bongov1.BlobRef{Hash: hash, Size: int64(len(rawTestMessage))},
+			})
+			logIndex++
+			env.fsm.Apply(makeProtoLog(logIndex, &bongov1.RaftCommand{
+				Op: bongov1.Op_OP_PUT, Key: []byte("/user/" + user + "/mail/" + guid), Value: mail,
+			}))
+		}
+	}
+
+	sm, err := store.NewSearchManager(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewSearchManager: %v", err)
+	}
+	defer sm.Close()
+	if err := rebuildDerivedIndexes(env.fsm.store, env.fsm.blobs, env.fsm.metadata, sm, testLogger()); err != nil {
+		t.Fatalf("rebuildDerivedIndexes: %v", err)
+	}
+	for user, n := range want {
+		res, err := sm.SearchWithRequest(user, bleve.NewSearchRequest(bleve.NewMatchAllQuery()))
+		if err != nil {
+			t.Fatalf("search %s: %v", user, err)
+		}
+		if res.Total != uint64(n) {
+			t.Errorf("%s: %d messages indexed, want %d", user, res.Total, n)
+		}
 	}
 }

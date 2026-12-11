@@ -197,6 +197,19 @@ func ReadEnvelope(raw []byte) (env *enmime.Envelope, degraded bool, err error) {
 	return env, true, err
 }
 
+// ReadHeaderEnvelope parses only the top-level header block of raw, for
+// callers that need headers and addresses but never the body, such as the IMAP
+// ENVELOPE. The body is not read, so no part is decoded and no charset is
+// guessed: in a load-test profile that guessing, run for every FETCH ENVELOPE,
+// was a quarter of the server's CPU. Text, HTML and attachments are empty.
+func ReadHeaderEnvelope(raw []byte) (*enmime.Envelope, error) {
+	hdrEnd, _ := splitHeader(raw)
+	hdr := stripContentHeaders(raw[:hdrEnd])
+	// A declared charset keeps enmime from guessing one for the empty body.
+	hdr = append(hdr, "Content-Type: text/plain; charset=utf-8\r\n\r\n"...)
+	return enmime.ReadEnvelope(bytes.NewReader(hdr))
+}
+
 // warnInterval is the minimum gap between Warn lines about degraded parses.
 const warnInterval = time.Minute
 

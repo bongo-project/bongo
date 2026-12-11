@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -60,8 +61,30 @@ func newServer(addr string, h http.Handler) *http.Server {
 
 // settings holds the resolved flags and environment.
 type settings struct {
-	listen string
-	cfg    config
+	listen        string
+	metricsListen string
+	cfg           config
+}
+
+// sameListener reports whether two listen addresses could be the same
+// socket: the same non-zero port on the same host, or on a host that is
+// unspecified on either side (":9090" overlaps "127.0.0.1:9090"). Port 0 asks
+// the system for a free port, so two of them never collide. An address that
+// does not parse is compared as text.
+func sameListener(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(a)
+	hb, pb, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	if pa != pb || pa == "0" {
+		return false
+	}
+	unspecified := func(h string) bool {
+		ip := net.ParseIP(h)
+		return h == "" || (ip != nil && ip.IsUnspecified())
+	}
+	return ha == hb || unspecified(ha) || unspecified(hb)
 }
 
 // resolve reads flags with environment fallbacks (a flag wins). The DSN is
@@ -70,6 +93,7 @@ func resolve(args []string, getenv func(string) string, stderr io.Writer) (setti
 	fs := flag.NewFlagSet("bongo-update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8080", "address to listen on (env BONGO_UPDATE_LISTEN)")
+	metricsListen := fs.String("metrics-listen", "127.0.0.1:9090", "address of the private metrics listener; must differ from --listen (env BONGO_UPDATE_METRICS_LISTEN)")
 	latest := fs.String("latest", "", "latest release version (env BONGO_UPDATE_LATEST; default: this binary's version)")
 	notes := fs.String("release-notes-url", "", "release notes URL (env BONGO_UPDATE_RELEASE_NOTES_URL; default https://update.bongo-project.org/releases/{latest})")
 	security := fs.String("security", "false", "true when the latest release fixes a security issue (env BONGO_UPDATE_SECURITY)")
@@ -86,9 +110,15 @@ func resolve(args []string, getenv func(string) string, stderr io.Writer) (setti
 		}
 	}
 	pick("listen", "BONGO_UPDATE_LISTEN", listen)
+	pick("metrics-listen", "BONGO_UPDATE_METRICS_LISTEN", metricsListen)
 	pick("latest", "BONGO_UPDATE_LATEST", latest)
 	pick("release-notes-url", "BONGO_UPDATE_RELEASE_NOTES_URL", notes)
 	pick("security", "BONGO_UPDATE_SECURITY", security)
+
+	// One shared address would put /metrics on the public port.
+	if sameListener(*listen, *metricsListen) {
+		return settings{}, errors.New("metrics-listen must differ from listen")
+	}
 
 	var sec bool
 	switch *security {
@@ -119,7 +149,7 @@ func resolve(args []string, getenv func(string) string, stderr io.Writer) (setti
 	if !cfg.valid() {
 		return settings{}, errors.New("release notes URL must be an https URL")
 	}
-	return settings{listen: *listen, cfg: cfg}, nil
+	return settings{listen: *listen, metricsListen: *metricsListen, cfg: cfg}, nil
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, stderr io.Writer) error {
@@ -145,6 +175,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 	}
 
 	srv := newServer(s.listen, newHandler(s.cfg, st, time.Now, logf))
+	msrv := newServer(s.metricsListen, newMetricsHandler(st, time.Now, logf))
 	rollCtx, cancelRoll := context.WithCancel(ctx)
 	defer cancelRoll()
 	ticker := time.NewTicker(time.Hour)
@@ -156,22 +187,32 @@ func run(ctx context.Context, args []string, getenv func(string) string, stderr 
 		rollupLoop(rollCtx, st, time.Now, ticker.C, logf)
 	}()
 
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	logf("listening on %s, latest %s, security %t", s.listen, s.cfg.Latest, s.cfg.Security)
+	servers := []*http.Server{srv, msrv}
+	errc := make(chan error, len(servers))
+	for _, sv := range servers {
+		go func() { errc <- sv.ListenAndServe() }()
+	}
+	logf("listening on %s, metrics on %s, latest %s, security %t", s.listen, s.metricsListen, s.cfg.Latest, s.cfg.Security)
 
+	// Either server stopping on its own stops the service: a public listener
+	// without metrics, or metrics without the public listener, is not a
+	// state to keep running in.
 	var serveErr error
 	select {
 	case <-ctx.Done():
 		logf("shutting down")
-		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		serveErr = srv.Shutdown(shutCtx)
-		cancel()
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
 			serveErr = errors.New("server stopped")
 		}
 	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	for _, sv := range servers {
+		if err := sv.Shutdown(shutCtx); err != nil && serveErr == nil {
+			serveErr = err
+		}
+	}
+	cancel()
 	cancelRoll()
 	wg.Wait()
 	return serveErr

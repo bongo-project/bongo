@@ -129,6 +129,7 @@ func (sm *SearchManager) MarkMappingCurrent() error {
 // the old indexes afterwards and the GAL index is untouched. It does not mark
 // the mapping current.
 func (sm *SearchManager) ResetUserIndexes() error {
+	sm.dropQueuedMail("")
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	for {

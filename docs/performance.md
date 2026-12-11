@@ -516,9 +516,10 @@ The last two are not fsync counts, and neither is the whole cost of its engine.
 The SQLite figure counts `UserIndex.IndexMail` only: the FSM indexer also runs
 `SetMailHeaders` (its own transaction) and `SetMailPreview` (an autocommit
 `UPDATE`) for every delivered mail, so a delivery makes further SQLite commits
-that this figure leaves out. Per-user SQLite runs in WAL mode without a
-`synchronous` pragma, so SQLite's default (FULL) syncs the WAL on every one of
-those commits. The search figure counts `Index` calls: scorch introduces each
+that this figure leaves out. Per-user SQLite ran in WAL mode without a
+`synchronous` pragma when these figures were taken, so SQLite's default (FULL)
+synced the WAL on every one of those commits. It now runs `synchronous=NORMAL`
+(see docs/storage.md, "The WAL"). The search figure counts `Index` calls: scorch introduces each
 into memory and persists asynchronously, so several calls can share one bbolt
 commit, and its merger adds commits of its own. No fsync count of either engine
 was measured, so the WAL fsync figure undercounts the fsyncs a delivery

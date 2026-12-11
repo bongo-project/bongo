@@ -17,10 +17,22 @@ import (
 	"github.com/blevesearch/bleve/v2/index/scorch"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
+	zapx "github.com/blevesearch/zapx/v16"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/bongo-project/bongo/internal/observability"
 )
+
+// Zapx sizes the buffer for a new in-memory segment as the previous segment's
+// bytes per document times (documents + NewSegmentBufferNumResultsBump), and
+// the segment keeps that buffer until it is persisted. The default bump of
+// 100 makes a one-message segment, which is what the live indexer writes,
+// reserve about 101 times its size: with large bodies, hundreds of megabytes
+// per message. A rebuild on a 4 GB server was killed for it. Without the bump
+// the estimate fits, and the buffer still grows when a segment needs more.
+func init() {
+	zapx.NewSegmentBufferNumResultsBump = 0
+}
 
 // MailDocument is the document structure indexed in Bleve for mail search.
 type MailDocument struct {
@@ -58,6 +70,10 @@ type galDocument struct {
 type SearchManager struct {
 	dataDir  string
 	usersDir string
+
+	// queue holds mail documents from QueueMail until they are written
+	// (search_pending.go).
+	queue mailQueue
 
 	mu      sync.Mutex
 	cond    *sync.Cond // tied to mu; signalled when a pin is released or an entry leaves
@@ -143,6 +159,7 @@ func NewSearchManager(dataDir string, opts ...SearchManagerOption) (*SearchManag
 
 // IndexMail indexes a mail message for a user.
 func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string, spamScore ...float64) error {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
@@ -151,6 +168,49 @@ func (sm *SearchManager) IndexMail(userID, guid string, subject, from string, to
 
 	if err := idx.Index(guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, spamScore)); err != nil {
 		return err
+	}
+	observability.CountIndexBleveBatch()
+	return nil
+}
+
+// MailIndexDoc is one mail message for IndexMailBatch, with the same fields
+// IndexMail takes.
+type MailIndexDoc struct {
+	GUID          string
+	Subject       string
+	From          string
+	To            []string
+	Body          string
+	ReceivedAt    int64
+	HasAttachment bool
+	Tags          []string
+	SpamScore     float64
+}
+
+// IndexMailBatch indexes several of a user's messages as one Bleve batch, so
+// Scorch writes one segment for all of them instead of one per message. The
+// live indexer uses it for whatever is already queued when it is behind.
+// Documents with the same GUID keep the last one.
+func (sm *SearchManager) IndexMailBatch(userID string, docs []MailIndexDoc) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	idx, release, err := sm.acquire(userID, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	// Error text names the operation only: documents hold message bodies.
+	batch := idx.NewBatch()
+	for _, d := range docs {
+		doc := newMailDocument(d.Subject, d.From, d.To, d.Body, d.ReceivedAt, d.HasAttachment, d.Tags, []float64{d.SpamScore})
+		if err := batch.Index(d.GUID, doc); err != nil {
+			return fmt.Errorf("mail batch: add document: %w", err)
+		}
+	}
+	if err := idx.Batch(batch); err != nil {
+		return fmt.Errorf("mail batch: write %d documents: %w", len(docs), err)
 	}
 	observability.CountIndexBleveBatch()
 	return nil
@@ -188,6 +248,7 @@ func (e *SearchError) Unwrap() error { return e.Err }
 
 // Search performs a full-text search in a user's index.
 func (sm *SearchManager) Search(userID, query string, limit int) ([]SearchResult, error) {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquireRead(userID)
 	if err != nil {
 		return nil, &SearchError{Class: "index", Err: err}
@@ -471,6 +532,7 @@ func (sm *SearchManager) DeleteEventIndex(userID, guid string) error {
 // DeleteMailIndex removes a mail document from a user's search index. Mail is
 // indexed under the bare guid (see IndexMail), so deletion uses the guid directly.
 func (sm *SearchManager) DeleteMailIndex(userID, guid string) error {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, false)
 	if err != nil {
 		return err
@@ -529,6 +591,7 @@ func (sm *SearchManager) SearchEvents(userID, query string, limit int) ([]EventS
 // (withoutPhrases), so the caller's request is changed; build a fresh request
 // per call.
 func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
+	sm.flushBeforeUse(userID)
 	// The index keeps no term vectors, so phrases in any query string inside
 	// the request are served as all-words matches (see withoutPhrases).
 	q, err := withoutPhrases(req.Query)
@@ -550,6 +613,7 @@ func (sm *SearchManager) SearchWithRequest(userID string, req *bleve.SearchReque
 // Close closes all open indexes. It does not wait for pinned entries:
 // shutdown stops every worker before it runs, and a leaked pin must not hang it.
 func (sm *SearchManager) Close() error {
+	sm.closeQueue()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -718,6 +782,55 @@ func (sm *SearchManager) OpenCount() int {
 // It is valid until the release function returned with it is called.
 type BorrowedMailIndex struct {
 	idx bleve.Index
+
+	pending []pendingMail
+	bytes   int
+}
+
+// borrowedBatchBytes caps the text in one rebuild batch. Analysing a batch
+// costs many times its text in memory, so it is well under DefaultBatchBytes:
+// the rebuild runs on the server, not on a loader machine.
+var borrowedBatchBytes = 2 << 20
+
+// QueueMail buffers a mail document and writes the buffer as one Bleve batch
+// once it holds DefaultBatchDocs documents or borrowedBatchBytes of text. A
+// rebuild indexes a whole mailbox: one Index call per message makes Scorch
+// write and merge a segment per message, which is slow and leaves the merger
+// far behind. The caller calls Flush before releasing the index. A failed
+// write drops the buffered documents and returns the error, so the caller can
+// count them.
+func (b *BorrowedMailIndex) QueueMail(guid, subject, from string, to []string, body string, receivedAt int64, hasAttachment bool, tags []string) error {
+	b.pending = append(b.pending, pendingMail{guid, newMailDocument(subject, from, to, body, receivedAt, hasAttachment, tags, nil)})
+	b.bytes += len(body) + len(subject) + len(from)
+	if len(b.pending) >= DefaultBatchDocs || b.bytes >= borrowedBatchBytes {
+		return b.Flush()
+	}
+	return nil
+}
+
+// Pending returns how many queued documents a Flush would write.
+func (b *BorrowedMailIndex) Pending() int { return len(b.pending) }
+
+// Flush writes the queued documents as one batch. The buffer is emptied
+// whether or not the write succeeds.
+func (b *BorrowedMailIndex) Flush() error {
+	if len(b.pending) == 0 {
+		return nil
+	}
+	pending := b.pending
+	b.pending, b.bytes = nil, 0
+	// Error text names the operation only: documents hold message bodies.
+	batch := b.idx.NewBatch()
+	for _, p := range pending {
+		if err := batch.Index(p.guid, p.doc); err != nil {
+			return fmt.Errorf("mail batch: add document: %w", err)
+		}
+	}
+	if err := b.idx.Batch(batch); err != nil {
+		return fmt.Errorf("mail batch: write %d documents: %w", len(pending), err)
+	}
+	observability.CountIndexBleveBatch()
+	return nil
 }
 
 // IndexMail indexes a mail message, with the same document as
@@ -734,6 +847,7 @@ func (b *BorrowedMailIndex) IndexMail(guid, subject, from string, to []string, b
 // promoting it, and closes it again on release when it had to open it. See
 // MetadataManager.Borrow for the rules the caller keeps.
 func (sm *SearchManager) BorrowMail(userID string) (*BorrowedMailIndex, func(), error) {
+	sm.flushBeforeUse(userID)
 	idx, release, err := sm.acquire(userID, true)
 	if err != nil {
 		return nil, nil, err
@@ -754,6 +868,7 @@ func (sm *SearchManager) DeleteUser(userID string) error {
 		return fmt.Errorf("invalid user id")
 	}
 
+	sm.dropQueuedMail(userID)
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	for {

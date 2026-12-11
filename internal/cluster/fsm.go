@@ -79,12 +79,15 @@ type FSM struct {
 	// indexQueue carries derived-index work off the Raft apply path. Guarded by
 	// depsMu for the same reason as the fields above: StartIndexer assigns it
 	// from Agent.Run while the apply goroutine is already reading it. Read it
-	// only via indexChan. It is
+	// only via indexWorker. It is
 	// nil until StartIndexer is called, and while nil the work runs inline —
 	// so any caller that never starts the worker (every unit test, and any
 	// embedder that wants synchronous indexes) keeps the original behaviour.
 	indexQueue chan *bongov1.RaftCommand
-	indexWG    sync.WaitGroup
+	// indexDone is closed when the worker returns, so an apply waiting for
+	// queue space never waits for a worker that is gone. Set with indexQueue.
+	indexDone chan struct{}
+	indexWG   sync.WaitGroup
 	// indexInflight counts applies in progress plus items queued but not yet
 	// processed, so WaitIdle can tell "drained" from "still working".
 	indexInflight atomic.Int64
@@ -104,7 +107,7 @@ const indexFullWarnInterval = time.Minute
 // noteIndexQueueFull logs the queue-full warning at most once per
 // indexFullWarnInterval; the next line that is logged carries how many were
 // suppressed in between. It runs on the apply goroutine, so it only takes a
-// short mutex. The inline indexing fallback is the caller's and always runs.
+// short mutex. The caller still waits for queue space every time.
 func (f *FSM) noteIndexQueueFull(key string) {
 	now := time.Now
 	if f.now != nil {
@@ -121,7 +124,7 @@ func (f *FSM) noteIndexQueueFull(key string) {
 	f.indexFullSuppressed = 0
 	f.indexFullLast = t
 	f.indexFullMu.Unlock()
-	f.logger.Warn("fsm: derived index queue full, indexing inline",
+	f.logger.Warn("fsm: derived index queue full, waiting for the indexer",
 		"depth", indexQueueDepth,
 		"key", key,
 		"suppressed", suppressed,
@@ -130,9 +133,9 @@ func (f *FSM) noteIndexQueueFull(key string) {
 
 // indexQueueDepth bounds the derived-index backlog. Sized generously: the work
 // per item is milliseconds once a user's handles are open, so the queue only
-// fills if indexing genuinely cannot keep up, at which point falling back to
-// inline indexing (see updateDerivedIndexes) is the safe answer.
-const indexQueueDepth = 4096
+// fills if indexing genuinely cannot keep up, at which point the apply waits
+// for space (see updateDerivedIndexes).
+var indexQueueDepth = 4096 // a var so tests can fill it cheaply
 
 // slowIndexThreshold is the point at which derived indexing is considered
 // anomalous and gets logged. Opening a user's SQLite and Bleve handles for the
@@ -168,7 +171,9 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 		return
 	}
 	queue := make(chan *bongov1.RaftCommand, indexQueueDepth)
+	done := make(chan struct{})
 	f.indexQueue = queue
+	f.indexDone = done
 	f.depsMu.Unlock()
 
 	// The worker closes over `queue` rather than reading f.indexQueue, so it
@@ -176,6 +181,7 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 	f.indexWG.Add(1)
 	go func() {
 		defer f.indexWG.Done()
+		defer close(done)
 		for {
 			select {
 			case <-ctx.Done():
@@ -185,20 +191,144 @@ func (f *FSM) StartIndexer(ctx context.Context) {
 				for {
 					select {
 					case cmd := <-queue:
-						observability.SearchIndexBacklog.Dec()
-						f.runDerivedIndexes(cmd)
-						f.indexInflight.Add(-1)
+						f.indexChunk(takeIndexChunk(cmd, queue))
 					default:
 						return
 					}
 				}
 			case cmd := <-queue:
-				observability.SearchIndexBacklog.Dec()
-				f.runDerivedIndexes(cmd)
-				f.indexInflight.Add(-1)
+				f.indexChunk(takeIndexChunk(cmd, queue))
 			}
 		}
 	}()
+}
+
+// indexChunkMax bounds how many queued commands the worker takes at once, and
+// so the documents in one Bleve batch.
+const indexChunkMax = store.DefaultBatchDocs
+
+// liveBatchBytes caps the text held in one chunk's pending Bleve documents,
+// as borrowedBatchBytes does for the rebuild: analysing a batch costs many
+// times its text in memory.
+const liveBatchBytes = 2 << 20
+
+// takeIndexChunk returns first plus whatever else is already queued, up to
+// indexChunkMax. It never waits: when the indexer keeps up, a chunk is one
+// command and nothing is delayed.
+func takeIndexChunk(first *bongov1.RaftCommand, queue chan *bongov1.RaftCommand) []*bongov1.RaftCommand {
+	chunk := []*bongov1.RaftCommand{first}
+	for len(chunk) < indexChunkMax {
+		select {
+		case cmd := <-queue:
+			chunk = append(chunk, cmd)
+		default:
+			return chunk
+		}
+	}
+	return chunk
+}
+
+// mailBatchIndexer is implemented by a search index that can write several of
+// a user's mail documents as one batch (store.SearchManager).
+type mailBatchIndexer interface {
+	IndexMailBatch(userID string, docs []store.MailIndexDoc) error
+}
+
+// mailQueueIndexer is implemented by a search index that holds mail documents
+// briefly so a user's mail shares a batch even when it arrives one message at
+// a time (store.SearchManager.QueueMail, store.MailQueueDelay).
+type mailQueueIndexer interface {
+	QueueMail(userID string, docs []store.MailIndexDoc) error
+}
+
+// batchWriter returns how indexChunk writes a user's documents: queued when
+// the search index can hold them, as one batch otherwise. queued reports the
+// first, which also takes a chunk of one.
+func batchWriter(search any) (write func(string, []store.MailIndexDoc) error, queued, ok bool) {
+	if q, isQ := search.(mailQueueIndexer); isQ {
+		return q.QueueMail, true, true
+	}
+	if bi, isB := search.(mailBatchIndexer); isB {
+		return bi.IndexMailBatch, false, true
+	}
+	return nil, false, false
+}
+
+// liveMailBatch holds the Bleve documents of one chunk, per user, in arrival
+// order.
+type liveMailBatch struct {
+	users []string
+	docs  map[string][]store.MailIndexDoc
+	bytes int
+}
+
+func (b *liveMailBatch) add(userID string, doc store.MailIndexDoc) {
+	if b.docs == nil {
+		b.docs = map[string][]store.MailIndexDoc{}
+	}
+	if _, ok := b.docs[userID]; !ok {
+		b.users = append(b.users, userID)
+	}
+	b.docs[userID] = append(b.docs[userID], doc)
+	b.bytes += len(doc.Body) + len(doc.Subject) + len(doc.From)
+}
+
+// indexChunk runs the derived-index work for a chunk taken off the queue.
+// Every message's SQLite work runs as before; the chunk's Bleve mail documents
+// are written as one batch per user. Indexing one Bleve document per call
+// makes Scorch write and merge a segment per message, which made search
+// indexing the delivery limit under load (about 16 messages/s on a 2-vCPU
+// server). The documents go to QueueMail when the search index has it, which
+// also batches a user's mail across chunks (store.MailQueueDelay), so a chunk
+// of one takes this path too; otherwise a chunk of one, or a search index
+// without batching, takes the per-message path unchanged.
+//
+// Order is kept: the batch is flushed before any command that is not a mail
+// put (a delete must not overtake the put it follows), and the commands are
+// counted done only after the flush, so WaitIdle and shutdown wait for it.
+func (f *FSM) indexChunk(chunk []*bongov1.RaftCommand) {
+	for range chunk {
+		observability.SearchIndexBacklog.Dec()
+	}
+	defer f.indexInflight.Add(-int64(len(chunk)))
+
+	write, queued, ok := batchWriter(f.searchIndexer())
+	if !ok || (len(chunk) == 1 && !queued) {
+		for _, cmd := range chunk {
+			f.runDerivedIndexes(cmd)
+		}
+		return
+	}
+	batch := &liveMailBatch{}
+	for _, cmd := range chunk {
+		if cmd.Op != bongov1.Op_OP_PUT || !isMailKey(cmd.Key) {
+			f.flushLiveBatch(write, batch)
+		}
+		f.runDerivedIndexesInto(cmd, batch)
+		if batch.bytes >= liveBatchBytes {
+			f.flushLiveBatch(write, batch)
+		}
+	}
+	f.flushLiveBatch(write, batch)
+}
+
+// flushLiveBatch writes and empties the batch. A failed write is logged like
+// a failed per-message write: the messages stay delivered and the next
+// rebuild indexes them.
+func (f *FSM) flushLiveBatch(write func(string, []store.MailIndexDoc) error, batch *liveMailBatch) {
+	for _, userID := range batch.users {
+		docs := batch.docs[userID]
+		if err := write(userID, docs); err != nil {
+			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "messages", len(docs))
+		}
+	}
+	*batch = liveMailBatch{}
+}
+
+// isMailKey reports whether key is /user/{id}/mail/{guid}.
+func isMailKey(key []byte) bool {
+	parts := strings.SplitN(string(key), "/", 5)
+	return len(parts) == 5 && parts[1] == "user" && parts[3] == "mail"
 }
 
 // StopIndexer waits for the background indexer to finish draining. Call after
@@ -291,12 +421,13 @@ func (f *FSM) blobSyncer() BlobEnqueuer {
 	return f.blobSync
 }
 
-// indexChan returns the derived-index queue, or nil while the indexer has not
-// been started (in which case callers index inline).
-func (f *FSM) indexChan() chan *bongov1.RaftCommand {
+// indexWorker returns the derived-index queue and the channel closed when its
+// worker returns; both nil until StartIndexer, in which case callers index
+// inline.
+func (f *FSM) indexWorker() (chan *bongov1.RaftCommand, chan struct{}) {
 	f.depsMu.RLock()
 	defer f.depsMu.RUnlock()
-	return f.indexQueue
+	return f.indexQueue, f.indexDone
 }
 
 // mailboxNotifier returns the current notifier, or nil if none is set.
@@ -613,8 +744,8 @@ func (f *FSM) indexNewMail(newMail *store.MailboxNewMail) {
 // inline too: it is a non-blocking channel send, already fast, with nothing to
 // gain from deferral.
 func (f *FSM) updateDerivedIndexes(cmd *bongov1.RaftCommand) {
-	queue := f.indexChan()
-	if queue == nil || !isDeferrableIndexKey(cmd.Key) {
+	queue, done := f.indexWorker()
+	if queue == nil || !isDeferrableIndexKey(cmd.Key) || workerGone(done) {
 		f.runDerivedIndexes(cmd)
 		return
 	}
@@ -633,15 +764,37 @@ func (f *FSM) updateDerivedIndexes(cmd *bongov1.RaftCommand) {
 	observability.SearchIndexBacklog.Inc()
 	select {
 	case queue <- queued:
+		return
 	default:
+	}
+	// Backlog full. Wait for space rather than drop or index here: a dropped
+	// update would leave a message unsearchable until the next rebuild, and
+	// the entry is already committed. Indexing here instead, as this did
+	// before, blocks the apply just the same but writes one Bleve segment per
+	// message, which is the cost the worker's batches exist to avoid: in the
+	// mixed-traffic load test the apply path then indexed most mail itself
+	// and delivery fell to about 14 messages/s. Waiting blocks the apply for
+	// one slot while the worker writes a whole batch. Logged as the capacity
+	// signal it is.
+	f.noteIndexQueueFull(string(cmd.Key))
+	select {
+	case queue <- queued:
+	case <-done:
+		// The worker has returned (shutdown), so nothing would take it.
 		observability.SearchIndexBacklog.Dec()
-		// Backlog full. Index inline rather than drop: a dropped update would
-		// leave a message unsearchable until the next rebuild, and the entry
-		// is already committed. This reintroduces the original blocking
-		// behaviour, so it is logged as the capacity signal it is.
 		f.indexInflight.Add(-1)
-		f.noteIndexQueueFull(string(cmd.Key))
 		f.runDerivedIndexes(cmd)
+	}
+}
+
+// workerGone reports whether the index worker has returned. Nothing reads the
+// queue after that, so work must run inline rather than wait in it.
+func workerGone(done chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -663,6 +816,12 @@ func isDeferrableIndexKey(key []byte) bool {
 // runDerivedIndexes performs the actual derived-index maintenance. It runs on
 // the background worker when one is started, and inline otherwise.
 func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
+	f.runDerivedIndexesInto(cmd, nil)
+}
+
+// runDerivedIndexesInto is runDerivedIndexes with an optional batch for the
+// mail's Bleve document (see indexChunk).
+func (f *FSM) runDerivedIndexesInto(cmd *bongov1.RaftCommand, batch *liveMailBatch) {
 	start := time.Now()
 	defer func() {
 		// Derived indexing used to be invisible, which is why an 85s stall in
@@ -688,9 +847,9 @@ func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
 
 			switch objType {
 			case "mail":
-				f.indexStoreObject(userID, guid, store.DocTypeMail, cmd)
+				f.indexStoreObject(userID, guid, store.DocTypeMail, cmd, batch)
 			case "event":
-				f.indexStoreObject(userID, guid, store.DocTypeEvent, cmd)
+				f.indexStoreObject(userID, guid, store.DocTypeEvent, cmd, batch)
 			}
 		}
 
@@ -707,8 +866,10 @@ func (f *FSM) runDerivedIndexes(cmd *bongov1.RaftCommand) {
 	}
 }
 
-// indexStoreObject updates the per-user SQLite and Bleve indexes for a mail or event.
-func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.RaftCommand) {
+// indexStoreObject updates the per-user SQLite and Bleve indexes for a mail or
+// event. With a batch, a mail's Bleve document is added to it instead of being
+// written; the caller flushes the batch.
+func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.RaftCommand, batch *liveMailBatch) {
 	if f.metadata == nil {
 		return
 	}
@@ -758,6 +919,14 @@ func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.Ra
 			if err := f.metadata.SetMailPreview(userID, guid, preview, hasAtt); err != nil {
 				f.logger.Warn("fsm: failed to store mail preview", "error", err, "user", userID, "guid", guid)
 			}
+		}
+		if batch != nil {
+			batch.add(userID, store.MailIndexDoc{
+				GUID: guid, Subject: meta.Subject, From: meta.From, To: meta.To, Body: body,
+				ReceivedAt: meta.ReceivedAt, HasAttachment: hasAttachment, Tags: meta.Tags,
+				SpamScore: float64(meta.SpamScore),
+			})
+			return
 		}
 		if err := search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags, float64(meta.SpamScore)); err != nil {
 			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "guid", guid)
