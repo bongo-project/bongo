@@ -380,3 +380,5 @@ Source: [prd-1.0-criteria.md](active/prd-1.0-criteria.md). US-A1 first: the oper
 | 60.8 | Close the 13 coverage gaps from the Phase 58 sweep (PKG-1, PKG-3, PKG-4, INV-1, INV-2, INV-4, INV-7 and six config-check items, progress.md 2026-12-19) | [prd-1.0-criteria.md](active/prd-1.0-criteria.md) | DONE (2026-12-19) | 2026-12-19. All 13 gaps have tests that fail under the sweep's break: package-release.sh defaults, README guard and a new host-binary version self-check (PKG-1/3/4); upgrade test fails under CI instead of skipping, -run/-skip names, compatibility doc floor tied to upgradeFromTag (INV-1/2/4); six config-check items. INV-7 was an equivalent mutant (cluster.raft.data_dir is a no-op: the Raft log lives in Pebble); the test now asserts the new build's Raft log and applied index reach the old ones, caught with an in-memory log store |
 
 ## Phase 61: 1.0 verification gaps (from 60.3) — 5 tasks completed 2026-12-20 (see [TASKS-archive.md](TASKS-archive.md))
+
+## Phase 62: Flaky CI tests (1.0) — 4 tasks completed 2026-12-21 (see [TASKS-archive.md](TASKS-archive.md))
