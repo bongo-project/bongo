@@ -192,6 +192,7 @@ var keyValidation = map[string]string{
 	"smtp.relay.allow_insecure_auth":                "any value valid: a switch; both values are supported settings",
 	"smtp.relay.mta_sts_enabled":                    "any value valid: a switch; both values are supported settings",
 	"smtp.relay.dane_enabled":                       "any value valid: a switch; both values are supported settings",
+	"smtp.relay.allow_private_networks":             "any value valid: a switch; both values are supported settings",
 	"smtp.relay.dnssec_resolver":                    "unvalidated: host:port is not checked",
 	"smtp.dkim.selector":                            "any value valid: a free label",
 	"smtp.dkim.domain":                              "any value valid: a free domain name",

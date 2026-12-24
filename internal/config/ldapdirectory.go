@@ -42,8 +42,9 @@ type LDAPDirectoryConfig struct {
 	// MaxConnections is the concurrent connection cap per listener; 0 means
 	// 200 (ldapd.DefaultMaxConnections, below the other listeners' 1024).
 	MaxConnections int `hcl:"max_connections,optional" mapstructure:"max_connections"`
-	// MaxConnectionsPerIP caps concurrent connections from one source IP; 0
-	// means the shared default (50).
+	// MaxConnectionsPerIP caps concurrent connections from one source IP
+	// (an IPv6 /64 counts as one, a /48 gets eight times the limit); 0 means the
+	// shared default (50).
 	MaxConnectionsPerIP int `hcl:"max_connections_per_ip,optional" mapstructure:"max_connections_per_ip"`
 	// RequestsPerSecond is the per-connection request rate (default 10, burst
 	// twice that).

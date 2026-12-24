@@ -268,6 +268,7 @@ note is and the rule that most often goes wrong.
 - Attachment policy: a byte-span walker, never enmime directly; stripping makes a new blob.
 - Journaling happens at acceptance; a report that cannot be written fails the message with a temporary error.
 - Greylisting is in memory and gossip only, never Raft or Pebble.
+- Outbound: MX hosts are dialled only through `netx.NewMXDialer`; a DNSSEC error is never read as "unsigned"; recipients that have the message are pruned before a retry.
 - Header views and participants are node-local SQLite; `SetMailHeaders` owns the participants table.
 
 **Authentication** (`docs/design/auth.md`): app passwords, device links, client certificates, LDAP.

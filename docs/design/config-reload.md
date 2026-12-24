@@ -243,6 +243,7 @@ TLS as well as raft transport.
 | `smtp.relay.mta_sts_enabled` | `relay.go:41` (`NewRelay`) | ctor, decides whether a cache object exists | RESTART |
 | `smtp.relay.dane_enabled` | `relay.go:44` | ctor, decides whether a resolver exists | RESTART |
 | `smtp.relay.dnssec_resolver` | `relay.go:45` | ctor | RESTART |
+| `smtp.relay.allow_private_networks` | `relay.go` (`NewRelay`) | ctor, builds the MX dialer and the MTA-STS client | RESTART |
 | `smtp.dkim.selector` | `mail/dkim.go:44` (`NewDKIMSigner`), called `agent.go:1213` | ctor | RESTART |
 | `smtp.dkim.domain` | `agent.go:585,1209,1235,1251,2414` | ctor; several derived values | RESTART |
 | `smtp.dkim.private_key_file` | `mail/dkim.go:30,34` | ctor; key read once | RESTART |

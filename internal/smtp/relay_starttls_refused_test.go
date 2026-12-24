@@ -101,7 +101,7 @@ func TestRelayRequireTLSRefusedSTARTTLSNeverFallsBackToPlaintext(t *testing.T) {
 
 	t.Run("policy requires TLS", func(t *testing.T) {
 		srv := startRefusingSTARTTLS(t)
-		relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: srv.addr}, "mail.example.test", slog.Default())
+		relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: srv.addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 		_, err := relay.sendToHost(context.Background(), srv.addr, "alice@example.com",
 			[]string{"bob@external.com"}, raw, deliveryTLSPolicy{requireTLS: true})
 		if err == nil {
@@ -120,7 +120,7 @@ func TestRelayRequireTLSRefusedSTARTTLSNeverFallsBackToPlaintext(t *testing.T) {
 	// the policy stops delivery above.
 	t.Run("no policy continues without TLS", func(t *testing.T) {
 		srv := startRefusingSTARTTLS(t)
-		relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: srv.addr}, "mail.example.test", slog.Default())
+		relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: srv.addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 		if _, err := relay.sendToHost(context.Background(), srv.addr, "alice@example.com",
 			[]string{"bob@external.com"}, raw, deliveryTLSPolicy{}); err != nil {
 			t.Fatalf("opportunistic delivery failed: %v", err)

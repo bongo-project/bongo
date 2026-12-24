@@ -104,7 +104,7 @@ var restartKeys = []string{
 	"smtp.limits.outbound_recipients_per_hour", "smtp.limits.group_fanout_per_hour", "smtp.limits.send_as_verify_max_per_hour",
 	"imap.max_connections", "imap.max_connections_per_ip", "imap.other_users_prefix", "imap.shared_prefix", "pop3.max_connections", "pop3.max_connections_per_ip",
 	"smtp.relay.enabled", "smtp.relay.host", "smtp.relay.username", "smtp.relay.password",
-	"smtp.relay.allow_insecure_auth", "smtp.relay.mta_sts_enabled", "smtp.relay.dane_enabled",
+	"smtp.relay.allow_insecure_auth", "smtp.relay.mta_sts_enabled", "smtp.relay.dane_enabled", "smtp.relay.allow_private_networks",
 	"smtp.relay.dnssec_resolver",
 	"smtp.dkim.selector", "smtp.dkim.domain", "smtp.dkim.private_key_file",
 	"imap.enabled", "imap.port", "imap.port_tls", "imap.proxy_protocol",

@@ -83,7 +83,7 @@ func startMockSMTPTLS(t *testing.T, backend *mockRelayBackend, cert tls.Certific
 func TestRelayRequireTLSNeverFallsBackToPlaintext(t *testing.T) {
 	backend := &mockRelayBackend{messages: make(chan mockRelayMessage, 10)}
 	addr := startMockSMTP(t, backend) // deliberately no STARTTLS support
-	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
+	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 
 	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nhi")
 
@@ -158,7 +158,7 @@ func TestRelayDANEVerifiesCertificateAgainstTLSA(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := &mockRelayBackend{messages: make(chan mockRelayMessage, 10)}
 			addr := startMockSMTPTLS(t, backend, cert)
-			relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
+			relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 
 			_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",
 				[]string{"bob@external.com"}, raw,

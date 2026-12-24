@@ -24,13 +24,17 @@ func newDANEResolver(resolver string) *daneResolver {
 	return &daneResolver{v: dnssec.New(resolver)}
 }
 
-// secureMX resolves a domain's MX hosts (sorted by preference) and reports
-// whether the MX RRset is DNSSEC-secure. DANE is only applied to MX hosts
-// obtained from a secure MX lookup (RFC 7672 §2.2).
-func (d *daneResolver) secureMX(ctx context.Context, domain string) ([]string, bool) {
+// secureMX looks a domain's MX hosts up with DNSSEC, in order of preference.
+// secure false means that the domain is proven to be unsigned: DANE does not
+// apply and the caller asks the system resolver. An error means that the answer
+// could be shown to be neither, and delivery must wait (RFC 7672 section 2.1.1).
+func (d *daneResolver) secureMX(ctx context.Context, domain string) (hosts []string, secure bool, err error) {
 	rrs, secure, err := d.v.Lookup(ctx, domain, dns.TypeMX)
-	if err != nil || len(rrs) == 0 {
-		return nil, false
+	if err != nil || !secure {
+		return nil, false, err
+	}
+	if len(rrs) == 0 {
+		return []string{domain}, true, nil // implicit MX (RFC 5321 section 5.1)
 	}
 	mxs := make([]*dns.MX, 0, len(rrs))
 	for _, rr := range rrs {
@@ -39,21 +43,20 @@ func (d *daneResolver) secureMX(ctx context.Context, domain string) ([]string, b
 		}
 	}
 	sort.SliceStable(mxs, func(i, j int) bool { return mxs[i].Preference < mxs[j].Preference })
-	hosts := make([]string, 0, len(mxs))
 	for _, mx := range mxs {
 		hosts = append(hosts, strings.TrimSuffix(mx.Mx, "."))
 	}
-	return hosts, secure
+	return hosts, true, nil
 }
 
 // tlsaFor returns the DNSSEC-secure TLSA records for an MX host's SMTP port
-// (_25._tcp.<host>), or nil if none are securely published — in which case DANE
-// does not apply and delivery falls back to MTA-STS / opportunistic TLS.
-func (d *daneResolver) tlsaFor(ctx context.Context, mxHost string) []*dns.TLSA {
-	name := "_25._tcp." + dns.Fqdn(mxHost)
-	rrs, secure, err := d.v.Lookup(ctx, name, dns.TypeTLSA)
+// (_25._tcp.<host>). None without an error means that the host is proven to
+// publish none or to be in an unsigned zone, so DANE does not apply. With an
+// error the host must not be used (RFC 7672 section 2.2).
+func (d *daneResolver) tlsaFor(ctx context.Context, mxHost string) ([]*dns.TLSA, error) {
+	rrs, secure, err := d.v.Lookup(ctx, "_25._tcp."+dns.Fqdn(mxHost), dns.TypeTLSA)
 	if err != nil || !secure {
-		return nil
+		return nil, err
 	}
 	var out []*dns.TLSA
 	for _, rr := range rrs {
@@ -61,29 +64,47 @@ func (d *daneResolver) tlsaFor(ctx context.Context, mxHost string) []*dns.TLSA {
 			out = append(out, t)
 		}
 	}
-	return out
+	return out, nil
 }
 
-// tlsaMatches reports whether the presented certificate chain matches any TLSA
-// record. Only the DANE usages recommended for SMTP are honoured: DANE-EE (3)
-// matches the end-entity certificate, DANE-TA (2) matches a certificate used as
-// a trust anchor in the chain. PKIX usages (0/1) are ignored per RFC 7672 §3.1.3.
-func tlsaMatches(tlsa []*dns.TLSA, chain []*x509.Certificate) bool {
+// tlsaMatches reports whether the presented certificate chain is authenticated
+// by a TLSA record. Only the DANE usages recommended for SMTP are honoured.
+// DANE-EE (3) pins the server certificate itself. DANE-TA (2) names an issuer:
+// the server certificate must chain to it and be valid for one of names (RFC
+// 7672 section 3.2.2), because anyone can append a public CA certificate to a
+// chain. PKIX usages (0/1) are ignored per RFC 7672 section 3.1.3.
+func tlsaMatches(tlsa []*dns.TLSA, chain []*x509.Certificate, names ...string) bool {
 	if len(chain) == 0 {
 		return false
 	}
-	for _, t := range tlsa {
-		switch t.Usage {
-		case 3: // DANE-EE
-			if t.Verify(chain[0]) == nil {
+	anchors, rest := x509.NewCertPool(), x509.NewCertPool()
+	found := false
+	for i, c := range chain {
+		anchor := false
+		for _, t := range tlsa {
+			switch {
+			case t.Usage == 3 && i == 0 && t.Verify(c) == nil:
 				return true
+			case t.Usage == 2 && t.Verify(c) == nil:
+				anchor = true
 			}
-		case 2: // DANE-TA
-			for _, c := range chain {
-				if t.Verify(c) == nil {
-					return true
-				}
-			}
+		}
+		if anchor {
+			anchors.AddCert(c)
+			found = true
+		} else if i > 0 {
+			rest.AddCert(c)
+		}
+	}
+	if !found {
+		return false
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, err := chain[0].Verify(x509.VerifyOptions{DNSName: name, Roots: anchors, Intermediates: rest}); err == nil {
+			return true
 		}
 	}
 	return false

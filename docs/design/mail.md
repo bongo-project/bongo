@@ -85,3 +85,48 @@ Accepted limitation: any other label whose bytes all decode is trusted even when
   not trust them: reply headers go through `mail.CleanMsgID` and `mail.CleanReferences`.
 - Threads (`internal/store/threads.go`) follow ids the senders chose. Loops and shared
   message ids are normal input there: each message appears once and the depth is bounded.
+
+## Outbound delivery (`internal/queue/worker.go`, `internal/smtp/relay.go`)
+
+The recipient's domain chooses the hosts, the certificates and how fast they answer. Rules
+every change keeps:
+
+- **Deliveries are independent.** The dispatcher never waits for a batch. One sender (all
+  server reports together count as one) and one recipient domain hold at most half of
+  `queue.concurrency`. Messages that cannot start are passed over when the queue is read,
+  so they do not hide the ones behind them.
+- **Every exchange has an end.** Up to DATA a host has 3 minutes plus 5 seconds per
+  recipient (10 minutes at most), the message 15 minutes, an attempt 30 minutes and 5
+  hosts per domain. The library's own limits only bound the silence between two replies.
+- **A recipient domain that took the message is done.** The relay tries every domain, and
+  `smtp.PartialError` names the recipients that have the message; the worker removes them
+  before the retry. An error after the reply to the final dot (QUIT) is not a failure.
+- **MX hosts are dialled through `netx.NewMXDialer`**: public addresses only, checked after
+  DNS, unless `smtp.relay.allow_private_networks` is set. A refused address defers the
+  message and is logged with the name of the setting. The smarthost is the operator's own
+  choice and is exempt. An empty host name is refused, because Go dials this machine for
+  it. A null MX (RFC 7505) fails the recipients at once.
+- **AUTH goes to the smarthost only** (`deliveryTLSPolicy.smarthost`).
+
+An older binary refuses to start with `allow_private_networks` in its configuration, as
+with every unknown key.
+
+### DANE and MTA-STS (both off by default)
+
+- **`dnssec.Validator.Lookup` has three outcomes**: secure (also for "there is none"),
+  proven unsigned, and an error. Only the second means that DANE does not apply. An error
+  defers the domain (MX) or skips the host (TLSA), so removing signatures never leads to
+  delivery without DANE. The configured resolver must pass DNSSEC records on.
+- The validator walks from the root to the zone that signed the answer. Records count only
+  under the name that was asked for, and names in a response are never followed except
+  signed aliases. One lookup has 30 seconds, 40 queries and 100 signature checks. Cached
+  zones end with their TTL and signatures, after an hour at the latest; failures are not
+  cached.
+- For an unsigned domain the MX records come from the system resolver, never from the
+  unvalidated answer.
+- A DANE-TA record (usage 2) needs a certificate chain to the pinned issuer and the name of
+  the MX host or the recipient domain.
+- **A cached MTA-STS policy stays in force until its `max_age` ends** when the TXT record is
+  gone or a newer policy cannot be fetched. It is fetched again after 7 days, and a failed
+  fetch is remembered for 5 minutes. The cache is in memory: a restart forgets it. The
+  policy host is reached under the same address rule as an MX host.

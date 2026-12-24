@@ -267,6 +267,11 @@ When `enabled = false`, Bongo delivers directly to each recipient's MX. The
 `mta_sts_enabled` / `dane_enabled` options (also in the relay block) harden that
 direct-to-MX path and are ignored when a smarthost is in use.
 
+Direct delivery connects to public addresses only. If other mail servers of yours
+have private addresses in your DNS, set `allow_private_networks = true` in the
+relay block; until then mail to them stays in the queue and the log names the
+setting.
+
 ---
 
 ## 8. Create the first admin user

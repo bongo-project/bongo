@@ -292,7 +292,7 @@ func startFloodingClientEHLO(t *testing.T) string {
 // next reply.
 func TestRelayBoundsRepliesAfterProbe(t *testing.T) {
 	addr := startFloodingClientEHLO(t)
-	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, testHELO, slog.Default())
+	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, testHELO, slog.Default())
 	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nhi")
 
 	_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",

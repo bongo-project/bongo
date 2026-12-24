@@ -70,7 +70,7 @@ func mockChain(t *testing.T, root *zone, answers map[string][]dns.RR) *Validator
 	rootAnchors = []anchor{{keyTag: ds.KeyTag, algorithm: ds.Algorithm, digestType: ds.DigestType, digest: ds.Digest}}
 	t.Cleanup(func() { rootAnchors = prev })
 
-	v := &Validator{keyCache: map[string]keyCacheEntry{}, now: func() time.Time { return fixedTime }}
+	v := &Validator{zones: map[string]zoneState{}, now: func() time.Time { return fixedTime }}
 	v.query = func(_ context.Context, name string, qtype uint16) (*dns.Msg, error) {
 		m := new(dns.Msg)
 		m.Answer = answers[dns.Fqdn(name)+"/"+dns.TypeToString[qtype]]
