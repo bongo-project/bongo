@@ -5992,9 +5992,16 @@ type davAuthenticator interface {
 // false.
 func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator, limiter *authlimit.Limiter, realm string, logger *slog.Logger) (string, bool) {
 	ip := middleware.ClientIP(r)
-	if limiter.Blocked(ip) {
+	throttled := func() {
 		logger.Warn("dav: basic auth throttled after repeated failures", "ip", ip, "path", r.URL.Path)
 		http.Error(w, "Too many authentication failures, try again later", http.StatusTooManyRequests)
+	}
+	busy := func() {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
+	}
+	if limiter.Blocked(ip) {
+		throttled()
 		return "", false
 	}
 
@@ -6005,14 +6012,24 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator
 		return "", false
 	}
 
+	release, err := limiter.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
+		throttled()
+		return "", false
+	}
+	if err != nil {
+		busy()
+		return "", false
+	}
+	defer release()
+
 	// AuthenticateDAV may skip the bcrypt comparison for a credential that
 	// verified in the last five minutes; every other check, and the limiter
 	// here, still runs on every request (docs/design/auth.md).
 	userID, _, appPassword, err := authn.AuthenticateDAV(username, password)
 	if errors.Is(err, auth.ErrBusy) {
 		// No verdict on the credential: no limiter failure.
-		w.Header().Set("Retry-After", "5")
-		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
+		busy()
 		return "", false
 	}
 	if err != nil {

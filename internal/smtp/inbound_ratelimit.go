@@ -3,6 +3,8 @@ package smtp
 import (
 	"sync"
 	"time"
+
+	"github.com/bongo-project/bongo/internal/netx"
 )
 
 // inboundRateLimiter enforces per-source-IP message rate limits on the inbound
@@ -42,9 +44,10 @@ func (rl *inboundRateLimiter) now() time.Time {
 	return time.Now()
 }
 
-// Allow reports whether the given IP is within its rate limit, recording an
-// accepted-message timestamp if so. It prunes expired timestamps for this IP on
-// every call so the per-IP slice stays small.
+// Allow reports whether a message from ip is within the limits, recording an
+// accepted-message timestamp if so. An IPv6 address counts under its /64 and,
+// with netx.SiteAllowance times the limit, under its /48. Expired timestamps
+// are trimmed on every call so the slices stay small.
 func (rl *inboundRateLimiter) Allow(ip string) bool {
 	if rl.limit <= 0 {
 		return true
@@ -63,21 +66,32 @@ func (rl *inboundRateLimiter) Allow(ip string) bool {
 		rl.pruneLocked(cutoff)
 	}
 
-	// Trim expired timestamps for this IP.
+	host, site := netx.ClientKey(ip), netx.SiteKey(ip)
+	if !rl.roomLocked(host, rl.limit, cutoff) || (site != "" && !rl.roomLocked(site, rl.limit*netx.SiteAllowance, cutoff)) {
+		return false
+	}
+	rl.entries[host] = append(rl.entries[host], now)
+	if site != "" {
+		rl.entries[site] = append(rl.entries[site], now)
+	}
+	return true
+}
+
+// roomLocked trims the expired timestamps of key and reports whether another
+// message fits under limit. The caller must hold rl.mu.
+func (rl *inboundRateLimiter) roomLocked(key string, limit int, cutoff time.Time) bool {
 	var valid []time.Time
-	for _, ts := range rl.entries[ip] {
+	for _, ts := range rl.entries[key] {
 		if ts.After(cutoff) {
 			valid = append(valid, ts)
 		}
 	}
-
-	if len(valid) >= rl.limit {
-		rl.entries[ip] = valid
-		return false
+	if len(valid) == 0 {
+		delete(rl.entries, key)
+		return true
 	}
-
-	rl.entries[ip] = append(valid, now)
-	return true
+	rl.entries[key] = valid
+	return len(valid) < limit
 }
 
 // prune removes map entries whose timestamps have all fallen outside the window.

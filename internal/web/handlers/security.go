@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/authlimit"
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/security"
 	"github.com/bongo-project/bongo/internal/store"
@@ -47,6 +47,7 @@ type SecurityHandler struct {
 	sessionSecret []byte
 	tlsEnabled    bool
 	limiter       ReauthLimiter
+	wrongCodes    *authlimit.Limiter // per account, see consumeSecondFactor
 	appPasswords  *auth.AppPasswords // nil on a node without the service
 	// passwords checks the account password on re-authentication, so a
 	// directory account is verified against the directory. Nil checks the
@@ -68,7 +69,7 @@ type SecurityHandler struct {
 // AccountPasswordVerifier checks an account password for re-authentication.
 // *auth.LocalAuth satisfies it.
 type AccountPasswordVerifier interface {
-	VerifyAccountPassword(profile *bongov1.UserProfile, password string) bool
+	VerifyAccountPassword(profile *bongov1.UserProfile, password string) error
 }
 
 // SetPasswordVerifier wires the account password check used by
@@ -76,14 +77,14 @@ type AccountPasswordVerifier interface {
 func (h *SecurityHandler) SetPasswordVerifier(v AccountPasswordVerifier) { h.passwords = v }
 
 // verifyPassword is the account password check of re-authentication.
-func (h *SecurityHandler) verifyPassword(profile *bongov1.UserProfile, password string) bool {
+func (h *SecurityHandler) verifyPassword(profile *bongov1.UserProfile, password string) error {
 	if h.passwords != nil {
 		return h.passwords.VerifyAccountPassword(profile, password)
 	}
 	if profile.AuthSource == auth.AuthSourceLDAP {
-		return false
+		return auth.ErrBadCredentials
 	}
-	return bcrypt.CompareHashAndPassword(profile.PasswordHash, []byte(password)) == nil
+	return auth.ComparePassword(profile.PasswordHash, []byte(password))
 }
 
 // NewSecurityHandler creates a SecurityHandler.
@@ -93,6 +94,7 @@ func NewSecurityHandler(profiles ProfileLoader, applier store.RaftApplier, authe
 		applier:       applier,
 		authenticator: authenticator,
 		sessionSecret: sessionSecret,
+		wrongCodes:    newSecondFactorLimiter(),
 	}
 }
 
@@ -295,7 +297,7 @@ func (h *SecurityHandler) DisableTOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // hashPassword is a seam so tests can count calls to the expensive hash.
-var hashPassword = bcrypt.GenerateFromPassword
+var hashPassword = auth.HashPassword
 
 // ChangePassword handles password changes. Outcomes: SessionGeneration is
 // bumped and the hash replaced, so every other web session ends on its next
@@ -343,22 +345,9 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Throttled clients must not reach the hash: it is the expensive step and
-	// runs before the lock is taken.
-	if ip := middleware.ClientIP(r); h.limiter != nil && h.limiter.IsLimited(ip) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(h.limiter.Window().Seconds())))
-		http.Error(w, "Too many attempts. Please try again later.", http.StatusTooManyRequests)
-		return
-	}
-
-	// Hash outside the per-user lock; the profile is re-read inside it.
-	hash, err := hashPassword([]byte(newPassword), auth.PasswordHashCost)
-	if err != nil {
-		http.Error(w, "Failed to hash password", http.StatusInternalServerError)
-		return
-	}
-
-	// The lock covers the re-authentication and the profile write only.
+	// The lock covers the re-authentication, the hash and the profile write. The
+	// hash is as expensive as a password check, so it runs only for a request
+	// that has proved the current password, one at a time for each user.
 	// Revoking app passwords (up to ten Raft writes) never touches the profile
 	// and runs after the lock is released.
 	var certsCleared bool
@@ -373,6 +362,15 @@ func (h *SecurityHandler) ChangePassword(w http.ResponseWriter, r *http.Request)
 		// directory since.
 		if profile.AuthSource == auth.AuthSourceLDAP {
 			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "security.errPasswordManagedByDirectory"), http.StatusForbidden)
+			return nil, false
+		}
+		hash, err := hashPassword([]byte(newPassword))
+		if errors.Is(err, auth.ErrBusy) {
+			refuseUnjudged(w, r, err)
+			return nil, false
+		}
+		if err != nil {
+			http.Error(w, "Failed to hash password", http.StatusInternalServerError)
 			return nil, false
 		}
 		profile.PasswordHash = hash
@@ -470,14 +468,26 @@ func (h *SecurityHandler) reauthenticate(w http.ResponseWriter, r *http.Request,
 		http.Error(w, "Failed to load profile", http.StatusInternalServerError)
 		return nil, false
 	}
-	if err != nil || profile.Disabled || !h.verifyPassword(profile, password) {
+	if err == nil && !profile.Disabled {
+		err = h.verifyPassword(profile, password)
+		if errors.Is(err, auth.ErrBusy) {
+			refuseUnjudged(w, r, err)
+			return nil, false
+		}
+	}
+	if err != nil || profile.Disabled {
 		h.fail(ip, email)
 		http.Redirect(w, r, withFlash(back, flashSecurityInvalidPassword), http.StatusSeeOther)
 		return nil, false
 	}
 
 	if profile.TotpEnabled {
-		if ok, _ := consumeSecondFactor(profile, r.FormValue("totp_code"), time.Now()); !ok {
+		ok, _, err := consumeSecondFactor(h.wrongCodes, userID, profile, r.FormValue("totp_code"), time.Now())
+		if err != nil {
+			refuseUnjudged(w, r, err)
+			return nil, false
+		}
+		if !ok {
 			h.fail(ip, email)
 			http.Redirect(w, r, withFlash(back, flashSecurityInvalidAuthCode), http.StatusSeeOther)
 			return nil, false

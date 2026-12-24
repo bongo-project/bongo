@@ -99,7 +99,8 @@ unaffected by a web logout.
 **Re-authentication and TOTP replay.** Changing the password or disabling 2FA
 needs the current password and, for 2FA accounts, a TOTP or recovery code, and is
 throttled by the same per-IP budget as login (so mistyped passwords on the
-settings page count against the IP's login allowance). A TOTP code is single-use:
+settings page count against the IP's login allowance). Ten wrong codes in 15
+minutes also block the second factor of the account, from any address. A TOTP code is single-use:
 the last accepted time-step is stored on the profile and anything at or below it
 is refused. The record is written through Raft and a failed write refuses the
 request. The per-user lock that serialises this is per node; two nodes (or a

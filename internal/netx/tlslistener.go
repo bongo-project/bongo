@@ -29,7 +29,7 @@ const maxHelloRecord = 16384 + 2048
 // HandshakeGate is a counting semaphore for TLS handshakes, shared by every
 // implicit-TLS listener of a node. A handshake is the CPU-bound part of a
 // connection (key exchange and signature), so capping it keeps a reconnect
-// wave from starving the logins already established. One source address may
+// wave from starving the logins already established. One source (ClientKey) may
 // hold only a fraction of the slots, so a single host cannot starve the rest.
 type HandshakeGate struct {
 	slots chan struct{}
@@ -46,7 +46,7 @@ type ipSlots struct {
 }
 
 // NewHandshakeGate returns a gate of slots concurrent handshakes (at least 1)
-// whose waiters give up after wait. One source IP may hold at most a quarter of
+// whose waiters give up after wait. One source may hold at most a quarter of
 // the slots (at least 1).
 func NewHandshakeGate(slots int, wait time.Duration) *HandshakeGate {
 	if slots < 1 {
@@ -252,7 +252,7 @@ func (l *tlsListener) handshake(c net.Conn) {
 	}
 	ip := "unknown"
 	if host, _, serr := net.SplitHostPort(c.RemoteAddr().String()); serr == nil {
-		ip = host
+		ip = ClientKey(host)
 	}
 	if !l.gate.acquire(l.ctx, ip) {
 		if l.ctx.Err() == nil {

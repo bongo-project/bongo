@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/authlimit"
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/security"
 	"github.com/bongo-project/bongo/internal/store"
@@ -45,6 +46,7 @@ type AuthHandler struct {
 	sessionSecret []byte
 	profiles      ProfileLoader
 	limiter       LoginLimiter
+	wrongCodes    *authlimit.Limiter // per account, see consumeSecondFactor
 	raft          TOTPRaftApplier
 	mailboxes     DefaultMailboxEnsurer
 	prefs         StartPagePreferences
@@ -97,6 +99,7 @@ func NewAuthHandler(authenticator auth.Authenticator, sessionSecret []byte) *Aut
 	return &AuthHandler{
 		auth:          authenticator,
 		sessionSecret: sessionSecret,
+		wrongCodes:    newSecondFactorLimiter(),
 	}
 }
 
@@ -350,7 +353,14 @@ func (h *AuthHandler) TwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 		pending.Email = profile.Email
 	}
 
-	ok, usedRecovery := consumeSecondFactor(profile, code, time.Now())
+	ok, usedRecovery, err := consumeSecondFactor(h.wrongCodes, pending.UserID, profile, code, time.Now())
+	if err != nil {
+		if errors.Is(err, errSecondFactorBlocked) {
+			slog.Warn("login: too many wrong second-factor codes for the account", "user_id", pending.UserID, "ip", ip)
+		}
+		refuseUnjudged(w, r, err)
+		return
+	}
 	if !ok {
 		h.recordFailure(ip, pending.Email)
 		http.Redirect(w, r, "/login/2fa?error="+urlEncode("Invalid code. Please try again."), http.StatusSeeOther)

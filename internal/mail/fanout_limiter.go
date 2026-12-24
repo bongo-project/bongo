@@ -59,26 +59,32 @@ func (l *FanoutLimiter) clock() time.Time {
 
 // Remaining reports how many copies key may still cause. A disabled limiter
 // reports math.MaxInt. It records nothing.
-func (l *FanoutLimiter) Remaining(key string) int {
-	if l.limit <= 0 {
+func (l *FanoutLimiter) Remaining(key string) int { return l.RemainingLimit(key, l.limit) }
+
+// RemainingLimit is Remaining against limit instead of the limiter's own.
+func (l *FanoutLimiter) RemainingLimit(key string, limit int) int {
+	if limit <= 0 {
 		return math.MaxInt
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return max(l.limit-l.usedLocked(key, l.clock()), 0)
+	return max(limit-l.usedLocked(key, l.clock()), 0)
 }
 
 // AllowN records n copies against key, all or nothing. n <= 0 is always
 // allowed and records nothing.
-func (l *FanoutLimiter) AllowN(key string, n int) bool {
-	if l.limit <= 0 || n <= 0 {
+func (l *FanoutLimiter) AllowN(key string, n int) bool { return l.AllowNLimit(key, n, l.limit) }
+
+// AllowNLimit is AllowN against limit instead of the limiter's own.
+func (l *FanoutLimiter) AllowNLimit(key string, n, limit int) bool {
+	if limit <= 0 || n <= 0 {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
 	l.sweepLocked(now)
-	if l.usedLocked(key, now)+n > l.limit {
+	if l.usedLocked(key, now)+n > limit {
 		return false
 	}
 	l.keys[key] = append(l.keys[key], fanoutCharge{at: now, n: n})

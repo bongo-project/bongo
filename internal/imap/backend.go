@@ -399,10 +399,16 @@ func (s *session) Login(username, password string) error {
 		ip = s.remoteIP.String()
 	}
 
-	if s.authLimiter.Blocked(ip) {
+	release, err := s.authLimiter.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
 		s.logger.Warn("imap: login throttled after repeated failures", "username", auth.LogUsername(username), "ip", s.remoteIP)
 		return errAuthRateLimited
 	}
+	if err != nil {
+		s.logger.Debug("imap: login refused, too many at once from this address", "ip", s.remoteIP)
+		return errAuthBusy
+	}
+	defer release()
 
 	userID, profile, appPassword, err := s.auth.AuthenticateProtocol(store.FeatureIMAP, username, password)
 	if errors.Is(err, auth.ErrBusy) {

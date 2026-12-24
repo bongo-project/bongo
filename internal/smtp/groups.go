@@ -9,6 +9,7 @@ import (
 	gosmtp "github.com/emersion/go-smtp"
 
 	"github.com/bongo-project/bongo/internal/mail"
+	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -71,7 +72,7 @@ type groupState struct {
 func (g *groupState) reset() { *g = groupState{} }
 
 // fanoutKey is the key the fan-out cap counts under: the account for an
-// authenticated submission, the source IP otherwise.
+// authenticated submission, the client network (netx.ClientKey) otherwise.
 //
 // MX mail is keyed by source IP, not envelope sender, because a sender
 // address costs nothing to forge. Behind a trusted upstream relay (or with
@@ -82,9 +83,37 @@ func (s *Session) fanoutKey() string {
 		return "u:" + s.userID
 	}
 	if s.remoteIP != nil {
-		return "ip:" + s.remoteIP.String()
+		return "ip:" + netx.ClientKey(s.remoteIP.String())
 	}
 	return "ip:unknown"
+}
+
+// fanoutSite is the wider key of an IPv6 MX client, which gets
+// netx.SiteAllowance times the cap, or "".
+func (s *Session) fanoutSite() string {
+	if (s.authed && s.userID != "") || s.remoteIP == nil {
+		return ""
+	}
+	return netx.SiteKey(s.remoteIP.String())
+}
+
+// fanoutRemaining is what is left of the fan-out cap for this session.
+func (s *Session) fanoutRemaining() int {
+	l := s.backend.groupFanout
+	left := l.Remaining(s.fanoutKey())
+	if site := s.fanoutSite(); site != "" {
+		left = min(left, l.RemainingLimit("site:"+site, l.Limit()*netx.SiteAllowance))
+	}
+	return left
+}
+
+// fanoutAllow charges n member copies to the fan-out cap.
+func (s *Session) fanoutAllow(n int) bool {
+	l := s.backend.groupFanout
+	if site := s.fanoutSite(); site != "" && !l.AllowNLimit("site:"+site, n, l.Limit()*netx.SiteAllowance) {
+		return false
+	}
+	return l.AllowN(s.fanoutKey(), n)
 }
 
 // memberDSN derives a member copy's DSN parameters from the client's request
@@ -173,7 +202,7 @@ func (s *Session) rcptGroup(to string, gre *store.GroupRecipientError, dsn RcptD
 	// budget, so a transaction that fails before then spends nothing. A parallel
 	// session can spend the allowance in between; DATA is what commits.
 	if l := s.backend.groupFanout; l != nil && len(fresh) > 0 &&
-		l.Remaining(s.fanoutKey()) < s.groupState.pending+len(fresh) {
+		s.fanoutRemaining() < s.groupState.pending+len(fresh) {
 		s.logger.Warn("groups: fan-out limit reached", "group", g.Id, "key", s.fanoutKey(), "members", len(fresh))
 		return smtpErr(452, 4, 5, 3, "Too many group recipients, try again later")
 	}

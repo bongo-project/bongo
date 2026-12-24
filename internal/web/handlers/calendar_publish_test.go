@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -431,6 +433,29 @@ func TestFeedPasswordThrottle(t *testing.T) {
 			t.Errorf("valid request = %d, want 200", w.Code)
 		}
 	})
+}
+
+// Requests that arrive at the same moment share one budget of guesses.
+func TestFeedPasswordParallelGuessesShareTheBudget(t *testing.T) {
+	e := newPubEnv(t)
+	tok := e.publish(t, "default", "full")
+	if w := e.mutateAs(t, pubOwner, "default", "password", url.Values{"password": {"hunter2-hunter2"}}); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	var checked atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 * publishMaxFailures {
+		wg.Go(func() {
+			w := e.get(pubOwner, "default", tok, "10.0.0.9", func(r *http.Request) { r.SetBasicAuth("u", "nope-nope-nope") })
+			if w.Code == http.StatusUnauthorized {
+				checked.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := checked.Load(); n != publishMaxFailures {
+		t.Fatalf("%d passwords checked, want %d", n, publishMaxFailures)
+	}
 }
 
 func TestPublishPasswordBounds(t *testing.T) {

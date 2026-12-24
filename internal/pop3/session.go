@@ -355,12 +355,20 @@ func (s *session) handlePass(args string) {
 
 	// Brute-force defence: block the source IP after too many failed attempts.
 	ip := s.clientIP()
-	if s.authLimiter != nil && s.authLimiter.Blocked(ip) {
+	release, err := s.authLimiter.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
 		s.logger.Warn("pop3: auth throttled after repeated failures", "username", auth.LogUsername(s.username), "ip", ip)
 		s.username = ""
 		s.respond("-ERR too many failed attempts, try again later")
 		return
 	}
+	if err != nil {
+		s.logger.Debug("pop3: auth refused, too many at once from this address", "ip", ip)
+		s.username = ""
+		s.respond("-ERR [SYS/TEMP] server busy, try again later")
+		return
+	}
+	defer release()
 
 	userID, profile, appPassword, err := s.auth.AuthenticateProtocol(store.FeaturePOP3, s.username, args)
 	if errors.Is(err, auth.ErrBusy) {

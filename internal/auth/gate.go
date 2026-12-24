@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/bongo-project/bongo/internal/observability"
 )
 
@@ -82,6 +84,28 @@ func compareGated(hash, password []byte) error {
 	}
 	defer g.release()
 	return compareHash(hash, password)
+}
+
+// ComparePassword is a gated bcrypt comparison for a secret that is not an
+// account password. It returns nil on a match, ErrBusy when no slot was free and
+// ErrBadCredentials otherwise.
+func ComparePassword(hash, password []byte) error {
+	if err := compareGated(hash, password); err != nil {
+		return busyOr(err)
+	}
+	return nil
+}
+
+// HashPassword hashes a new password behind the same gate: a hash costs as much
+// as a comparison. It returns ErrBusy when no slot was free.
+func HashPassword(password []byte) ([]byte, error) {
+	g := bcryptGate.Load()
+	if !g.acquire() {
+		observability.AuthBusy.Inc()
+		return nil, ErrBusy
+	}
+	defer g.release()
+	return bcrypt.GenerateFromPassword(password, PasswordHashCost)
 }
 
 // busyOr maps a comparison error to what a caller returns: ErrBusy stays

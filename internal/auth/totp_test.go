@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -170,7 +171,7 @@ func TestValidateRecoveryCode(t *testing.T) {
 		},
 		{
 			name:      "wrong code rejected",
-			code:      "AAAA-BBBB",
+			code:      "AAAAAAAA-BBBBBBBB",
 			wantMatch: false,
 			wantIdx:   -1,
 		},
@@ -184,7 +185,10 @@ func TestValidateRecoveryCode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			matched, idx := ValidateRecoveryCode(hashed, tt.code)
+			matched, idx, err := ValidateRecoveryCode(hashed, tt.code)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if matched != tt.wantMatch {
 				t.Errorf("matched = %v, want %v", matched, tt.wantMatch)
 			}
@@ -192,6 +196,24 @@ func TestValidateRecoveryCode(t *testing.T) {
 				t.Errorf("idx = %d, want %d", idx, tt.wantIdx)
 			}
 		})
+	}
+}
+
+// Only a code with the form of a recovery code costs a comparison, and a busy
+// node says so instead of calling the code wrong.
+func TestRecoveryCodeComparisons(t *testing.T) {
+	_, hashed, err := GenerateRecoveryCodes(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saturate(t)
+	for _, code := range []string{"", "123456", "abcdefgh-abcdefgh", "ABCDEFGHJABCDEFGH", "ABCDEFGH-ABCDEFGHJ"} {
+		if ok, _, err := ValidateRecoveryCode(hashed, code); ok || err != nil {
+			t.Errorf("%q: matched %v, err %v: want no match without a comparison", code, ok, err)
+		}
+	}
+	if _, _, err := ValidateRecoveryCode(hashed, "ABCDEFGH-ABCDEFGH"); !errors.Is(err, ErrBusy) {
+		t.Errorf("busy node: %v, want ErrBusy", err)
 	}
 }
 

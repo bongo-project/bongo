@@ -113,15 +113,16 @@ func parseSession(t *testing.T, c *http.Cookie) *middleware.SessionData {
 	return d
 }
 
-// A throttled client must be refused before the expensive new-password hash.
+// Only a request that proved the current password may reach the expensive
+// new-password hash.
 // Not t.Parallel: it swaps the package-level hashPassword seam.
-func TestChangePasswordThrottledSkipsHash(t *testing.T) {
+func TestChangePasswordHashesOnlyAfterReauth(t *testing.T) {
 	const max = 3
 	var calls int
 	orig := hashPassword
-	hashPassword = func(p []byte, cost int) ([]byte, error) {
+	hashPassword = func(p []byte) ([]byte, error) {
 		calls++
-		return orig(p, cost)
+		return orig(p)
 	}
 	t.Cleanup(func() { hashPassword = orig })
 
@@ -130,14 +131,18 @@ func TestChangePasswordThrottledSkipsHash(t *testing.T) {
 	for range max {
 		env.call(ep, "wrong", "")
 	}
-	if calls != max {
-		t.Fatalf("hash calls before throttling = %d, want %d", calls, max)
+	if calls != 0 {
+		t.Fatalf("%d wrong passwords reached the hash", calls)
 	}
 	rr := env.call(ep, "right", "")
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("got %d, want 429", rr.Code)
 	}
-	if calls != max {
+	if calls != 0 {
 		t.Errorf("throttled request reached the hash (%d calls)", calls)
+	}
+	env = newReauthEnv(t, false, max)
+	if rr := env.call(ep, "right", ""); rr.Code != http.StatusSeeOther || calls != 1 {
+		t.Errorf("right password: status %d, %d hashes, want 303 and 1", rr.Code, calls)
 	}
 }

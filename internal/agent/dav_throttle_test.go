@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,5 +157,26 @@ func TestDAVBasicAuthBusyIsNotAFailure(t *testing.T) {
 	}
 	if code := davAttempt(a, lim, "alice@example.com", "wrong"); code != http.StatusUnauthorized {
 		t.Fatalf("bad password after busy = %d, want 401", code)
+	}
+}
+
+type slowDAVRefusal struct{ checks atomic.Int32 }
+
+func (a *slowDAVRefusal) AuthenticateDAV(string, string) (string, *bongov1.UserProfile, string, error) {
+	a.checks.Add(1)
+	time.Sleep(20 * time.Millisecond)
+	return "", nil, "", auth.ErrBadCredentials
+}
+
+// Requests that arrive at the same moment share one budget of guesses.
+func TestDAVBasicAuthParallelGuessesShareTheBudget(t *testing.T) {
+	a, lim := &slowDAVRefusal{}, authlimit.New(davMaxAuthFailures, time.Minute)
+	var wg sync.WaitGroup
+	for range 30 {
+		wg.Go(func() { davAttempt(a, lim, "victim@example.com", "guess") })
+	}
+	wg.Wait()
+	if n := a.checks.Load(); n != davMaxAuthFailures {
+		t.Fatalf("%d passwords checked, want %d", n, davMaxAuthFailures)
 	}
 }

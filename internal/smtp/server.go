@@ -384,22 +384,14 @@ func (b implicitTLSBackend) NewSession(c *gosmtp.Conn) (gosmtp.Session, error) {
 	return b.newSession(c, true)
 }
 
-// newSession builds a session. The per-IP connection slot taken here is
-// released by Session.Logout.
+// newSession builds a session. The per-IP connection cap was applied by the
+// listener (Server.Listen).
 func (b *Backend) newSession(c *gosmtp.Conn, submission bool) (gosmtp.Session, error) {
 	var remoteIP net.IP
 	if addr := c.Conn().RemoteAddr(); addr != nil {
 		if tcpAddr, ok := addr.(*net.TCPAddr); ok {
 			remoteIP = tcpAddr.IP
 		}
-	}
-
-	// Per-IP concurrent-connection cap.
-	// NOTE: behind a TCP-proxying reverse proxy without PROXY protocol, all
-	// inbound connections share the proxy's IP, so this is a coarse safety net.
-	if !b.connLimit.Acquire(remoteIP) {
-		b.logger.Warn("smtp: too many connections from source, rejecting", "ip", remoteIP.String())
-		return nil, &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many connections from your address"}
 	}
 
 	return &Session{
@@ -581,7 +573,15 @@ func (s *Session) AuthPlain(username, password string) error {
 	// source IP has accumulated too many failures. Returning a temporary (4xx)
 	// error keeps well-behaved clients backing off without permanently locking
 	// out a user who later provides the right password.
-	if s.authFailures >= maxAuthFailures || s.backend.authFail.Blocked(ip) {
+	release, err := s.backend.authFail.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBusy) {
+		s.logger.Debug("smtp: auth refused, too many at once from this address", "ip", s.remoteIP)
+		return errAuthBusy
+	}
+	if err == nil {
+		defer release()
+	}
+	if err != nil || s.authFailures >= maxAuthFailures {
 		s.logger.Warn("smtp: auth throttled after repeated failures", "username", auth.LogUsername(username), "ip", s.remoteIP)
 		return &gosmtp.SMTPError{Code: 454, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many authentication failures; try again later"}
 	}
@@ -1194,7 +1194,7 @@ func (s *Session) Data(r io.Reader) error {
 	// check only peeked. A refusal here has already spent the units above, which
 	// errs on the strict side as for the recipient budget.
 	if n := s.fanoutCount(); n > 0 && s.backend.groupFanout != nil {
-		if !s.backend.groupFanout.AllowN(s.fanoutKey(), n) {
+		if !s.fanoutAllow(n) {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			s.logger.Warn("groups: fan-out limit exceeded", "key", s.fanoutKey(), "members", n)
 			return &gosmtp.SMTPError{Code: 452, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many group recipients, try again later"}
@@ -1628,7 +1628,6 @@ func extractDomain(email string) string {
 
 // Logout is called when the connection is closed.
 func (s *Session) Logout() error {
-	s.backend.connLimit.Release(s.remoteIP)
 	return nil
 }
 
@@ -1873,8 +1872,11 @@ func (s *Server) SetTLSHandshakeGate(g *netx.HandshakeGate) { s.handshakes = g }
 // global concurrent-connection cap to bound goroutine/memory use under a
 // connection flood. If any bind fails, the listeners already bound are closed.
 //
-// The per-IP cap is not a listener wrapper: it is enforced per session in
-// Backend.NewSession, after PROXY protocol has supplied the real client IP.
+// The per-IP cap sits after the PROXY protocol, which supplies the real client
+// IP, and before TLS. It counts a connection from its first byte, not from its
+// EHLO: a client that never greets holds a slot of the global cap too. Behind a
+// TCP proxy without PROXY protocol all clients share the proxy's IP, so there it
+// is only a coarse safety net.
 func (s *Server) Listen() error {
 	if s.submissionsErr != nil {
 		return s.submissionsErr
@@ -1918,17 +1920,22 @@ func (s *Server) Listen() error {
 	mxl = netx.MaybeProxyProtocol(mxl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
 	subl = netx.MaybeProxyProtocol(subl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
 	// Counting goes after the PROXY layer so only connections that got through
-	// it are counted. SMTP has no per-IP limiter.
+	// it are counted.
 	mxConns := observability.ProtocolConns(observability.ProtocolSMTP)
 	subConns := observability.ProtocolConns(observability.ProtocolSubmission)
-	mxl = netx.CountConns(mxl, mxConns.Open, mxConns.Accepted)
-	subl = netx.CountConns(subl, subConns.Open, subConns.Accepted)
+	refused := func(ip net.IP) {
+		s.logger.Warn("smtp: too many connections from source, rejecting", "ip", ip.String())
+	}
+	refusal := netx.WithRefusal("421 4.7.0 Too many connections from your address\r\n", refused)
+	mxl = netx.LimitPerIP(mxl, s.backend.connLimit, refusal, netx.WithConnMetrics(mxConns.Open, mxConns.Accepted))
+	subl = netx.LimitPerIP(subl, s.backend.connLimit, refusal, netx.WithConnMetrics(subConns.Open, subConns.Accepted))
 	s.mxListener = mxl
 	s.subListener = subl
 	if tlsl != nil {
 		// PROXY goes before TLS: the header is plaintext ahead of the handshake.
 		tlsl = netx.MaybeProxyProtocol(tlsl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
-		tlsl = netx.CountConns(tlsl, subConns.Open, subConns.Accepted)
+		// No refusal text there: the client expects a handshake.
+		tlsl = netx.LimitPerIP(tlsl, s.backend.connLimit, netx.WithRefusal("", refused), netx.WithConnMetrics(subConns.Open, subConns.Accepted))
 		s.submissionsListener = netx.NewTLSListener(tlsl, s.submissionsTLS, s.handshakes, observability.ProtocolSubmission)
 		s.logger.Info("smtp: listening", "mx", s.mxListener.Addr(), "submission", s.subListener.Addr(),
 			"submissions", s.submissionsListener.Addr(), "max_conn", s.maxConn, "proxy_protocol", s.proxyProtocol)

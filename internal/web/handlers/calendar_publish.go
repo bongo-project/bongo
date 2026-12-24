@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -41,7 +42,7 @@ import (
 // Every failure before the token has been validated answers one identical
 // 404, so an unknown owner, an unknown or unpublished calendar, a malformed
 // token, a wrong token and another calendar's token cannot be told apart. The
-// password check (401, 429) happens only after the token validates, and the
+// password check (401, 429, 503) happens only after the token validates, and the
 // event scan only after the password.
 
 const (
@@ -175,16 +176,33 @@ func (h *CalendarPublishHandler) authorise(w http.ResponseWriter, r *http.Reques
 	ipKey := middleware.ClientIP(r)
 	calKey := "pubcal\x00" + owner + "\x00" + guid
 	// Checked before bcrypt runs so a locked-out source costs nothing.
-	if h.limiter.Blocked(ipKey) || h.limiter.Blocked(calKey) {
+	blocked := func() {
 		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(publishFailWindow.Seconds())))
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+	}
+	if h.limiter.Blocked(ipKey) || h.limiter.Blocked(calKey) {
+		blocked()
 		return false
 	}
-	_, pw, ok := r.BasicAuth()
-	if ok && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil {
-		return true
-	}
-	if ok {
+	if _, pw, ok := r.BasicAuth(); ok {
+		release, err := h.limiter.Reserve(ipKey, calKey)
+		if errors.Is(err, authlimit.ErrBlocked) {
+			blocked()
+			return false
+		}
+		if err == nil {
+			defer release()
+			err = auth.ComparePassword([]byte(hash), []byte(pw))
+		}
+		switch {
+		case err == nil:
+			return true
+		case errors.Is(err, authlimit.ErrBusy), errors.Is(err, auth.ErrBusy):
+			// Not judged, so not counted.
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "server busy, try again later", http.StatusServiceUnavailable)
+			return false
+		}
 		h.limiter.Record(ipKey)
 		h.limiter.Record(calKey)
 	}
