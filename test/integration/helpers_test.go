@@ -210,6 +210,11 @@ func sharedStartAgentWith(t *testing.T, cfg *config.Config, logger *slog.Logger,
 // the production default, so setting them explicitly here is honoured.
 func sharedAssignFreePorts(t *testing.T, cfg *config.Config) {
 	t.Helper()
+	// A test must never reach a real mail server: outbound mail goes to a port
+	// where nothing listens, unless the test has a relay of its own.
+	if !cfg.SMTP.Relay.Enabled {
+		cfg.SMTP.Relay.Enabled, cfg.SMTP.Relay.Host = true, "127.0.0.1:1"
+	}
 	// Allocate every port BEFORE releasing any of them. sharedFreePort closes
 	// its listener before returning, so calling it repeatedly can hand back the
 	// SAME port twice - the kernel is free to reuse one it just reclaimed. Two

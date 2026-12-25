@@ -85,11 +85,11 @@ func TestRelayRequireTLSNeverFallsBackToPlaintext(t *testing.T) {
 	addr := startMockSMTP(t, backend) // deliberately no STARTTLS support
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 
-	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nhi")
+	raw := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: t\r\n\r\nhi")
 
 	t.Run("policy requires TLS and server offers none", func(t *testing.T) {
 		_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",
-			[]string{"bob@external.com"}, raw, deliveryTLSPolicy{requireTLS: true})
+			[]string{"bob@external.example"}, raw, deliveryTLSPolicy{requireTLS: true})
 		if err == nil {
 			t.Fatal("relay delivered over plaintext to a host whose policy requires TLS")
 		}
@@ -108,7 +108,7 @@ func TestRelayRequireTLSNeverFallsBackToPlaintext(t *testing.T) {
 	// mock being broken.
 	t.Run("no policy means opportunistic delivery still works", func(t *testing.T) {
 		_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",
-			[]string{"bob@external.com"}, raw, deliveryTLSPolicy{})
+			[]string{"bob@external.example"}, raw, deliveryTLSPolicy{})
 		if err != nil {
 			t.Fatalf("opportunistic delivery failed: %v", err)
 		}
@@ -130,7 +130,7 @@ func TestRelayRequireTLSNeverFallsBackToPlaintext(t *testing.T) {
 // worse than not doing DANE.
 func TestRelayDANEVerifiesCertificateAgainstTLSA(t *testing.T) {
 	cert, leaf := selfSignedFor(t, "localhost")
-	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nhi")
+	raw := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: t\r\n\r\nhi")
 
 	// A TLSA record that genuinely matches the server's certificate:
 	// usage 3 (DANE-EE), selector 0 (full cert), matching 1 (SHA-256).
@@ -161,7 +161,7 @@ func TestRelayDANEVerifiesCertificateAgainstTLSA(t *testing.T) {
 			relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, "mail.example.test", slog.Default())
 
 			_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",
-				[]string{"bob@external.com"}, raw,
+				[]string{"bob@external.example"}, raw,
 				deliveryTLSPolicy{requireTLS: true, daneTLSA: tt.tlsa})
 
 			if tt.wantErr {

@@ -37,12 +37,12 @@ func TestWorkerForwardDSNSuppression(t *testing.T) {
 			var logBuf bytes.Buffer
 			worker.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-			hash, _ := blobs.Put([]byte("From: sender@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello"))
+			hash, _ := blobs.Put([]byte("From: sender@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello"))
 			msg := &bongov1.OutboundMessage{
 				Id:                  "fwd-1",
 				SenderId:            "user-b",
 				SenderEmail:         "SRS0=aaaaaaaa=bb=forged.example=mallory@hosted.example",
-				Recipients:          []string{"bob@external.com"},
+				Recipients:          []string{"bob@external.example"},
 				BlobHash:            hash,
 				AttemptCount:        3,
 				CreatedAt:           time.Now().Add(-6 * 24 * time.Hour).Unix(), // past lifetime: whole-message bounce path

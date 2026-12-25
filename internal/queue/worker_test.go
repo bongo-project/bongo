@@ -70,7 +70,9 @@ func newWorkerTestEnvWithDeliverer(t *testing.T, isLeader bool) (*Worker, *Queue
 
 	qs := NewQueueStore(ps, &directApplier{store: ps})
 
-	relay := bongosmtp.NewRelay(&config.SMTPRelay{}, "mail.example.test", slog.Default())
+	// Nothing listens there, so every delivery fails and no test reaches a real
+	// mail server.
+	relay := bongosmtp.NewRelay(&config.SMTPRelay{Enabled: true, Host: "127.0.0.1:1"}, "mail.example.test", slog.Default())
 	leader := &mockLeader{leader: isLeader}
 
 	deliverer := &mockDeliverer{messages: make(chan deliveredMsg, 100)}
@@ -110,13 +112,13 @@ func TestWorkerNonLeaderIdles(t *testing.T) {
 	_ = blobs
 
 	// Enqueue a message.
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
 	hash, _ := blobs.Put(rawMsg)
 
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-worker-1",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    hash,
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -137,14 +139,14 @@ func TestWorkerNonLeaderIdles(t *testing.T) {
 func TestWorkerRecordsMetrics(t *testing.T) {
 	worker, qs, blobs := newWorkerTestEnv(t, true)
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
 	hash, _ := blobs.Put(rawMsg)
 
 	// A pending message with CreatedAt in the past so depth/oldest gauges move.
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
 		Id:          "msg-metrics-1",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    hash,
 		CreatedAt:   time.Now().Add(-30 * time.Second).Unix(),
 	}); err != nil {
@@ -177,7 +179,7 @@ func TestWorkerReconstructsSplitMessage(t *testing.T) {
 	worker, qs, blobs := newWorkerTestEnv(t, true)
 
 	att := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5Cg", 60) // ~3 KB
-	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: split relay\r\n" +
+	raw := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: split relay\r\n" +
 		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\n" +
 		"--B\r\nContent-Type: text/plain\r\n\r\nbody\r\n" +
 		"--B\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\n" +
@@ -192,7 +194,7 @@ func TestWorkerReconstructsSplitMessage(t *testing.T) {
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
 		Id:          "split-relay-1",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    split.SkeletonHash,
 		Layout:      split.Layout,
 		Attachments: split.Attachments,
@@ -219,13 +221,13 @@ func TestWorkerProcessesMessage(t *testing.T) {
 	// The relay will fail (no actual SMTP server), so we verify retry behavior.
 	worker, qs, blobs := newWorkerTestEnv(t, true)
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
 	hash, _ := blobs.Put(rawMsg)
 
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-worker-2",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    hash,
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -249,13 +251,13 @@ func TestWorkerProcessesMessage(t *testing.T) {
 func TestWorkerMaxRetriesBounces(t *testing.T) {
 	worker, qs, blobs := newWorkerTestEnv(t, true)
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
 	hash, _ := blobs.Put(rawMsg)
 
 	msg := &bongov1.OutboundMessage{
 		Id:           "msg-worker-3",
 		SenderEmail:  "alice@example.com",
-		Recipients:   []string{"bob@external.com"},
+		Recipients:   []string{"bob@external.example"},
 		BlobHash:     hash,
 		AttemptCount: 3,
 		CreatedAt:    time.Now().Add(-6 * 24 * time.Hour).Unix(), // past the 5d default lifetime
@@ -330,13 +332,13 @@ func TestWorkerMaxRetriesBounceSuppressesNullSender(t *testing.T) {
 			var logBuf bytes.Buffer
 			worker.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-			rawMsg := []byte("From: sender@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
+			rawMsg := []byte("From: sender@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
 			hash, _ := blobs.Put(rawMsg)
 
 			msg := &bongov1.OutboundMessage{
 				Id:           "msg-null-sender",
 				SenderEmail:  tt.sender,
-				Recipients:   []string{"bob@external.com"},
+				Recipients:   []string{"bob@external.example"},
 				BlobHash:     hash,
 				AttemptCount: 3,
 				CreatedAt:    time.Now().Add(-6 * 24 * time.Hour).Unix(), // past the 5d default lifetime: lifetime bounce path
@@ -410,7 +412,7 @@ func TestGenerateBounceGuardsNullSender(t *testing.T) {
 				SenderEmail: tt.sender,
 			}
 
-			worker.generateBounce(msg, []string{"bob@external.com"}, "delivery permanently failed")
+			worker.generateBounce(msg, []string{"bob@external.example"}, "delivery permanently failed")
 
 			close(deliverer.messages)
 			var delivered []deliveredMsg
@@ -445,7 +447,7 @@ func TestGenerateBounceSuppressedForAutoReply(t *testing.T) {
 		t.Run(origin.String(), func(t *testing.T) {
 			worker, _, _, deliverer := newWorkerTestEnvWithDeliverer(t, true)
 			msg := &bongov1.OutboundMessage{Id: "reply-1", SenderEmail: "", Origin: origin, SenderId: "u1"}
-			worker.generateBounce(msg, []string{"bob@external.com"}, "delivery permanently failed")
+			worker.generateBounce(msg, []string{"bob@external.example"}, "delivery permanently failed")
 			close(deliverer.messages)
 			if n := len(deliverer.messages); n != 0 {
 				t.Fatalf("delivered = %d, want 0", n)
@@ -635,7 +637,7 @@ func TestWorkerBouncesImmediatelyWhenBodyBlobIsGone(t *testing.T) {
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
 		Id:          "msg-missing-blob",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    missing,
 		CreatedAt:   time.Now().Unix(),
 	}); err != nil {
@@ -684,14 +686,14 @@ func TestWorkerRetriesWhenRelayFailsRatherThanBouncing(t *testing.T) {
 	worker, qs, blobs := newWorkerTestEnv(t, true)
 
 	// A body that exists: the only failure here is the relay, which is transient.
-	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.com\r\n\r\nHi"))
+	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.example\r\n\r\nHi"))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
 		Id:          "msg-transient",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    hash,
 		CreatedAt:   time.Now().Unix(),
 	}); err != nil {

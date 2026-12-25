@@ -41,7 +41,7 @@ func TestSubmissionPolicyErrorFailsClosed(t *testing.T) {
 	if err := s.Mail("alice@example.com", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Rcpt("friend@external.com", nil); err != nil {
+	if err := s.Rcpt("friend@external.example", nil); err != nil {
 		t.Fatal(err)
 	}
 	b.senderPolicy = errPolicy{}
@@ -59,7 +59,7 @@ func TestSubmissionHeaderCap(t *testing.T) {
 	if err := s.Mail("alice@example.com", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Rcpt("friend@external.com", nil); err != nil {
+	if err := s.Rcpt("friend@external.example", nil); err != nil {
 		t.Fatal(err)
 	}
 	var sb strings.Builder
@@ -87,7 +87,7 @@ func TestSubmissionLongFromLineSplitBypass(t *testing.T) {
 			if err := s.Mail("alice@example.com", nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Rcpt("friend@external.com", nil); err != nil {
+			if err := s.Rcpt("friend@external.example", nil); err != nil {
 				t.Fatal(err)
 			}
 			first := "From: alice@example.com ("
@@ -139,7 +139,7 @@ func TestSubmissionMalformedHeaderBlocksRejected(t *testing.T) {
 			if err := s.Mail("alice@example.com", nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Rcpt("friend@external.com", nil); err != nil {
+			if err := s.Rcpt("friend@external.example", nil); err != nil {
 				t.Fatal(err)
 			}
 			err := s.Data(strings.NewReader(tc.raw))

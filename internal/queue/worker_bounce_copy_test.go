@@ -27,12 +27,12 @@ func TestWorkerSuppressedBounceHasNoPostmasterCopy(t *testing.T) {
 			worker, qs, blobs, deliverer := newWorkerTestEnvWithDeliverer(t, true)
 			worker.bouncer.SetPostmasterCopy(true, func(string) bool { return true }, "admin@ops.example")
 
-			hash, _ := blobs.Put([]byte("From: a@hosted.example\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nHello"))
+			hash, _ := blobs.Put([]byte("From: a@hosted.example\r\nTo: bob@external.example\r\nSubject: t\r\n\r\nHello"))
 			msg := &bongov1.OutboundMessage{
 				Id:           "copy-1",
 				SenderId:     "user-a",
 				SenderEmail:  tt.sender,
-				Recipients:   []string{"bob@external.com"},
+				Recipients:   []string{"bob@external.example"},
 				BlobHash:     hash,
 				AttemptCount: 3,
 				CreatedAt:    time.Now().Add(-6 * 24 * time.Hour).Unix(),

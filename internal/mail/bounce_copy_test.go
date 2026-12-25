@@ -49,7 +49,7 @@ func copyTestBlob(t *testing.T) (*store.BlobStore, string) {
 	if err != nil {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
-	raw := "From: alice@example.test\r\nTo: bob@external.com\r\nSubject: original subject\r\n\r\n" + copyBodyMarker + "\r\n"
+	raw := "From: alice@example.test\r\nTo: bob@external.example\r\nSubject: original subject\r\n\r\n" + copyBodyMarker + "\r\n"
 	hash, err := bs.Put([]byte(raw))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
@@ -94,7 +94,7 @@ func TestBounceCopyPostmaster(t *testing.T) {
 			gen.SetPostmasterCopy(tt.enabled, hosted, tt.fallback)
 
 			original := &bongov1.OutboundMessage{SenderEmail: tt.sender, BlobHash: hash}
-			if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 5.1.1 user unknown"); err != nil {
+			if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 5.1.1 user unknown"); err != nil {
 				t.Fatalf("GenerateAndDeliver: %v", err)
 			}
 			if len(d.calls) != tt.wantCalls {
@@ -139,7 +139,7 @@ func TestBounceCopyAttemptedWhenSenderDeliveryFails(t *testing.T) {
 	gen := NewBounceGenerator(d, nil, slog.Default(), "example.test", nil)
 	gen.SetPostmasterCopy(true, func(string) bool { return true }, "")
 
-	err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test"}, []string{"bob@external.com"}, "550 no")
+	err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test"}, []string{"bob@external.example"}, "550 no")
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v, want the sender delivery error unchanged", err)
 	}
@@ -154,7 +154,7 @@ func TestBounceCopyHeadersOnly(t *testing.T) {
 	gen := NewBounceGenerator(d, bs, slog.Default(), "example.test", nil)
 	gen.SetPostmasterCopy(true, func(string) bool { return true }, "")
 
-	if err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash}, []string{"bob@external.com"}, "550 5.1.1 no"); err != nil {
+	if err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash}, []string{"bob@external.example"}, "550 5.1.1 no"); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.calls) != 2 {
@@ -197,7 +197,7 @@ func TestBounceCopyDKIMSigned(t *testing.T) {
 	gen := NewBounceGenerator(d, nil, slog.Default(), "example.test", registry)
 	gen.SetPostmasterCopy(true, func(string) bool { return true }, "")
 
-	if err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test"}, []string{"bob@external.com"}, "550 no"); err != nil {
+	if err := gen.GenerateAndDeliver(&bongov1.OutboundMessage{SenderEmail: "alice@example.test"}, []string{"bob@external.example"}, "550 no"); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.calls) != 2 {

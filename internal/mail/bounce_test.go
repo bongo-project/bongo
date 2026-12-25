@@ -107,7 +107,7 @@ func TestBuildBounceDomain(t *testing.T) {
 			original := &bongov1.OutboundMessage{
 				SenderEmail: "alice@" + tt.domain,
 			}
-			out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 test", tt.domain, "")
+			out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 test", tt.domain, "")
 
 			raw := string(out)
 
@@ -168,28 +168,28 @@ func TestBuildBounceHeaderInjection(t *testing.T) {
 		{
 			name:             "CRLF in senderEmail cannot inject header line",
 			senderEmail:      "alice@example.com\r\nX-Inject: yes",
-			failedRecipients: []string{"bob@external.com"},
+			failedRecipients: []string{"bob@external.example"},
 			reason:           "550 user unknown",
 			forbiddenLines:   []string{"X-Inject: yes"},
 		},
 		{
 			name:             "CRLF in reason cannot inject header line",
 			senderEmail:      "alice@example.com",
-			failedRecipients: []string{"bob@external.com"},
+			failedRecipients: []string{"bob@external.example"},
 			reason:           "550 ok\r\nX-Evil: injected",
 			forbiddenLines:   []string{"X-Evil: injected"},
 		},
 		{
 			name:             "CRLF in recipient cannot inject header line",
 			senderEmail:      "alice@example.com",
-			failedRecipients: []string{"bob@external.com\r\nX-Inject: rcpt"},
+			failedRecipients: []string{"bob@external.example\r\nX-Inject: rcpt"},
 			reason:           "550 user unknown",
 			forbiddenLines:   []string{"X-Inject: rcpt"},
 		},
 		{
 			name:             "CRLF in MessageGuid cannot inject header line (echoed into In-Reply-To and References)",
 			senderEmail:      "alice@example.com",
-			failedRecipients: []string{"bob@external.com"},
+			failedRecipients: []string{"bob@external.example"},
 			reason:           "550 user unknown",
 			messageGuid:      "<orig@bongo>\r\nX-Inject: guid",
 			forbiddenLines:   []string{"X-Inject: guid"},
@@ -225,7 +225,7 @@ func TestBuildBounce(t *testing.T) {
 		MessageGuid: "<orig-123@bongo>",
 	}
 
-	failedRecipients := []string{"bob@external.com", "carol@external.com"}
+	failedRecipients := []string{"bob@external.example", "carol@external.example"}
 	reason := "550 User unknown"
 
 	bounceMsg := BuildBounceMessage(original, failedRecipients, reason, "example.com", "")
@@ -258,11 +258,11 @@ func TestBuildBounce(t *testing.T) {
 
 	// Verify body mentions failed recipients.
 	body := env.Text
-	if !strings.Contains(body, "bob@external.com") {
-		t.Error("body should mention bob@external.com")
+	if !strings.Contains(body, "bob@external.example") {
+		t.Error("body should mention bob@external.example")
 	}
-	if !strings.Contains(body, "carol@external.com") {
-		t.Error("body should mention carol@external.com")
+	if !strings.Contains(body, "carol@external.example") {
+		t.Error("body should mention carol@external.example")
 	}
 	if !strings.Contains(body, "550 User unknown") {
 		t.Error("body should mention the reason")
@@ -283,7 +283,7 @@ func TestGenerateAndDeliverSignsBounce(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, slog.Default(), "example.test", registry)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -350,7 +350,7 @@ func TestGenerateAndDeliverNilRegistry(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, logger, "example.test", nil)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -382,7 +382,7 @@ func TestGenerateAndDeliverUnregisteredDomainWarns(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, logger, "example.test", registry)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -412,7 +412,7 @@ func TestGenerateAndDeliverUsesNullEnvelopeSender(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, slog.Default(), "example.test", nil)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -454,7 +454,7 @@ func TestGenerateAndDeliverWarnDomainMatchesSigner(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, logger, "example.test.", registry)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -501,7 +501,7 @@ func TestGenerateAndDeliverWarnsWhenFromUnparseable(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, nil, logger, "", registry)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -580,9 +580,9 @@ func leafParts(root *enmime.Part) []*enmime.Part {
 // explicit Content-Transfer-Encoding.
 func TestBuildBounceThreeParts(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com", MessageGuid: "<orig@bongo>"}
-	originalHeaders := "From: alice@example.com\r\nTo: bob@external.com\r\nSubject: hi\r\n\r\n"
+	originalHeaders := "From: alice@example.com\r\nTo: bob@external.example\r\nSubject: hi\r\n\r\n"
 
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 user unknown", "example.com", originalHeaders)
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 user unknown", "example.com", originalHeaders)
 
 	env, err := enmime.ReadEnvelope(bytes.NewReader(out))
 	if err != nil {
@@ -632,7 +632,7 @@ func partTypes(parts []*enmime.Part) []string {
 // originalHeaders (blob unavailable) yields exactly two parts, not three.
 func TestBuildBounceOmitsThirdPartWhenNoHeaders(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com"}
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 user unknown", "example.com", "")
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 user unknown", "example.com", "")
 
 	env, err := enmime.ReadEnvelope(bytes.NewReader(out))
 	if err != nil {
@@ -656,7 +656,7 @@ func TestBuildBounceNonASCIIReasonRoundTrips(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com"}
 	reason := "550 föremålet är inte tillgängligt éè中文"
 
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, reason, "example.com", "")
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, reason, "example.com", "")
 
 	env, err := enmime.ReadEnvelope(bytes.NewReader(out))
 	if err != nil {
@@ -672,7 +672,7 @@ func TestBuildBounceNonASCIIReasonRoundTrips(t *testing.T) {
 // (not merely empty-valued).
 func TestBuildBounceMessageGuidEmptyOmitsBothHeaders(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com", MessageGuid: ""}
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 user unknown", "example.com", "")
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 user unknown", "example.com", "")
 
 	headerBlock, _, found := strings.Cut(string(out), "\r\n\r\n")
 	if !found {
@@ -692,7 +692,7 @@ func TestBuildBounceMessageGuidEmptyOmitsBothHeaders(t *testing.T) {
 // MessageGuid produces both In-Reply-To and References with the same value.
 func TestBuildBounceMessageGuidSetEmitsBothHeaders(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com", MessageGuid: "<abc@example.test>"}
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 user unknown", "example.com", "")
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 user unknown", "example.com", "")
 
 	env, err := enmime.ReadEnvelope(bytes.NewReader(out))
 	if err != nil {
@@ -714,7 +714,7 @@ func TestGenerateAndDeliverIncludesOriginalHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBlobStore: %v", err)
 	}
-	rawOriginal := []byte("From: alice@example.test\r\nTo: bob@external.com\r\nSubject: original subject\r\nDate: Mon, 01 Jan 2024 00:00:00 +0000\r\n\r\nbody text\r\n")
+	rawOriginal := []byte("From: alice@example.test\r\nTo: bob@external.example\r\nSubject: original subject\r\nDate: Mon, 01 Jan 2024 00:00:00 +0000\r\n\r\nbody text\r\n")
 	hash, err := bs.Put(rawOriginal)
 	if err != nil {
 		t.Fatalf("Put: %v", err)
@@ -724,7 +724,7 @@ func TestGenerateAndDeliverIncludesOriginalHeaders(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, bs, slog.Default(), "example.test", nil)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -765,7 +765,7 @@ func TestGenerateAndDeliverMissingBlobStillDelivers(t *testing.T) {
 	gen := NewBounceGenerator(deliverer, bs, logger, "example.test", nil)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: "not-a-real-hash"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver returned an error for a missing original blob, want nil (best-effort): %v", err)
 	}
 	if deliverer.data == nil {
@@ -796,7 +796,7 @@ func TestGenerateAndDeliverSplitRecordHeaders(t *testing.T) {
 	}
 
 	att := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5Cg", 60) // ~3 KB base64
-	rawOriginal := []byte("From: alice@example.test\r\nTo: bob@external.com\r\nSubject: split record subject\r\n" +
+	rawOriginal := []byte("From: alice@example.test\r\nTo: bob@external.example\r\nSubject: split record subject\r\n" +
 		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\n" +
 		"--B\r\nContent-Type: text/plain\r\n\r\nhello\r\n" +
 		"--B\r\nContent-Type: application/pdf; name=\"doc.pdf\"\r\n" +
@@ -820,7 +820,7 @@ func TestGenerateAndDeliverSplitRecordHeaders(t *testing.T) {
 		Layout:      split.Layout,
 		Attachments: split.Attachments,
 	}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -944,12 +944,12 @@ func TestParseEnhancedStatus(t *testing.T) {
 func TestBuildBounceStatusFromReason(t *testing.T) {
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.com"}
 
-	out := BuildBounceMessage(original, []string{"bob@external.com"}, "550 5.1.1 <bob@external.com>: User unknown", "example.com", "")
+	out := BuildBounceMessage(original, []string{"bob@external.example"}, "550 5.1.1 <bob@external.example>: User unknown", "example.com", "")
 	if !strings.Contains(string(out), "Status: 5.1.1\r\n") {
 		t.Errorf("expected Status: 5.1.1 in output:\n%s", out)
 	}
 
-	out = BuildBounceMessage(original, []string{"bob@external.com"}, "delivery permanently failed", "example.com", "")
+	out = BuildBounceMessage(original, []string{"bob@external.example"}, "delivery permanently failed", "example.com", "")
 	if !strings.Contains(string(out), "Status: 5.0.0\r\n") {
 		t.Errorf("expected fallback Status: 5.0.0 in output:\n%s", out)
 	}

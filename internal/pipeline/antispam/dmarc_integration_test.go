@@ -276,7 +276,7 @@ func TestBuiltinProcessorSignedBounce(t *testing.T) {
 
 	// Generate a signed bounce by calling GenerateAndDeliver.
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 
@@ -377,7 +377,7 @@ func TestBuiltinProcessorUnsignedBounceIsEscalated(t *testing.T) {
 	gen := mail.NewBounceGenerator(deliverer, nil, slog.Default(), "example.test", nil)
 
 	original := &bongov1.OutboundMessage{SenderEmail: "alice@example.test"}
-	if err := gen.GenerateAndDeliver(original, []string{"bob@external.com"}, "550 user unknown"); err != nil {
+	if err := gen.GenerateAndDeliver(original, []string{"bob@external.example"}, "550 user unknown"); err != nil {
 		t.Fatalf("GenerateAndDeliver: %v", err)
 	}
 

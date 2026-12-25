@@ -74,7 +74,7 @@ func (f *sendAsFixture) session(t *testing.T) (*Session, *fakeSplitDeliverer, *f
 
 func TestSubmissionHeaderFromSpoofRejectedAtData(t *testing.T) {
 	f := newSendAsFixture(t)
-	for _, rcpt := range []string{"friend@external.com", "staff@example.com"} {
+	for _, rcpt := range []string{"friend@external.example", "staff@example.com"} {
 		s, d, q := f.session(t)
 		if err := s.Mail("alice@example.com", nil); err != nil {
 			t.Fatalf("Mail: %v", err)
@@ -124,7 +124,7 @@ func TestSubmissionHeaderFromTable(t *testing.T) {
 			if err := s.Mail("alice@example.com", nil); err != nil {
 				t.Fatalf("Mail: %v", err)
 			}
-			if err := s.Rcpt("friend@external.com", nil); err != nil {
+			if err := s.Rcpt("friend@external.example", nil); err != nil {
 				t.Fatalf("Rcpt: %v", err)
 			}
 			err := s.Data(strings.NewReader(tc.Headers + "Subject: x\r\n\r\nbody"))

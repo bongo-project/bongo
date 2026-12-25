@@ -293,10 +293,10 @@ func startFloodingClientEHLO(t *testing.T) string {
 func TestRelayBoundsRepliesAfterProbe(t *testing.T) {
 	addr := startFloodingClientEHLO(t)
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr, AllowPrivateNetworks: true}, testHELO, slog.Default())
-	raw := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: t\r\n\r\nhi")
+	raw := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: t\r\n\r\nhi")
 
 	_, err := relay.sendToHost(context.Background(), addr, "alice@example.com",
-		[]string{"bob@external.com"}, raw, deliveryTLSPolicy{})
+		[]string{"bob@external.example"}, raw, deliveryTLSPolicy{})
 	if !errors.Is(err, errReplyTooLarge) {
 		t.Fatalf("sendToHost: err = %v, want errReplyTooLarge", err)
 	}

@@ -106,12 +106,21 @@ func TestImportAllDay(t *testing.T) {
 func TestImportCountsEncodeFailures(t *testing.T) {
 	evs, loc := importICS(t, importHead+
 		"BEGIN:VEVENT\r\nUID:ok@x\r\nDTSTAMP:20301101T000000Z\r\nDTSTART:20301105T090000Z\r\nSUMMARY:Good\r\nEND:VEVENT\r\n"+
-		"BEGIN:VEVENT\r\nUID:bad@x\r\nDTSTART:20301106T090000Z\r\nSUMMARY:No stamp\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+		"BEGIN:VEVENT\r\nUID:bad@x\r\nDTSTAMP:20301101T000000Z\r\nSUMMARY:No start\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	if len(evs) != 1 || evs[0].Title != "Good" {
 		t.Fatalf("want only the good event stored, got %d", len(evs))
 	}
 	if !strings.Contains(loc, "flash=events-imported-some-failed") {
 		t.Errorf("Location = %q, want the some-failed import flash", loc)
+	}
+}
+
+// Some programs leave out DTSTAMP; the import supplies it.
+func TestImportSuppliesMissingTimestamp(t *testing.T) {
+	evs, loc := importICS(t, importHead+
+		"BEGIN:VEVENT\r\nUID:nostamp@x\r\nDTSTART:20301106T090000Z\r\nSUMMARY:No stamp\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	if len(evs) != 1 || !strings.Contains(string(evs[0].IcalRaw), "DTSTAMP:") || !strings.HasSuffix(loc, "flash=events-imported") {
+		t.Fatalf("%d events, Location %q", len(evs), loc)
 	}
 }
 

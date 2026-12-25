@@ -111,11 +111,11 @@ func delayEnv(t *testing.T, clock *time.Time) (*Worker, *QueueStore, *mockDelive
 
 func delayMsg(id, hash string, created time.Time, notify uint32) *bongov1.OutboundMessage {
 	m := &bongov1.OutboundMessage{
-		Id: id, SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+		Id: id, SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 		BlobHash: hash, CreatedAt: created.Unix(), NextRetryAt: created.Unix(),
 	}
 	if notify != 0 {
-		m.RecipientDsn = rcptDSNs(notify, "bob@external.com")
+		m.RecipientDsn = rcptDSNs(notify, "bob@external.example")
 	}
 	return m
 }

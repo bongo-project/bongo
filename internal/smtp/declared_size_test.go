@@ -104,7 +104,7 @@ func TestDataHonoursDeclaredSize(t *testing.T) {
 				rcpt := "staff@example.com"
 				if mode == "submission" {
 					s.submission, s.authed, s.userID = true, true, "uid-alice@example.com"
-					rcpt = "friend@external.com"
+					rcpt = "friend@external.example"
 				}
 				opts := &gosmtp.MailOptions{Size: tc.declared}
 				if err := s.Mail("alice@example.com", opts); err != nil {

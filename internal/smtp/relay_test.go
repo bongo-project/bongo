@@ -154,8 +154,8 @@ func TestRelaySmartRelay(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
@@ -167,27 +167,27 @@ func TestRelaySmartRelay(t *testing.T) {
 	if msg.From != "alice@example.com" {
 		t.Errorf("from = %q, want alice@example.com", msg.From)
 	}
-	if len(msg.Recipients) != 1 || msg.Recipients[0] != "bob@external.com" {
-		t.Errorf("recipients = %v, want [bob@external.com]", msg.Recipients)
+	if len(msg.Recipients) != 1 || msg.Recipients[0] != "bob@external.example" {
+		t.Errorf("recipients = %v, want [bob@external.example]", msg.Recipients)
 	}
 }
 
 func TestRelayPermanentReject(t *testing.T) {
 	backend := &mockRelayBackend{
 		messages: make(chan mockRelayMessage, 10),
-		rejectTo: "bad@external.com",
+		rejectTo: "bad@external.example",
 	}
 	addr := startMockSMTP(t, backend)
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bad@external.com\r\nSubject: test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bad@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bad@external.example\r\nSubject: test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bad@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
-	if len(permFails) != 1 || permFails[0] != "bad@external.com" {
-		t.Errorf("permanentFails = %v, want [bad@external.com]", permFails)
+	if len(permFails) != 1 || permFails[0] != "bad@external.example" {
+		t.Errorf("permanentFails = %v, want [bad@external.example]", permFails)
 	}
 }
 
@@ -200,8 +200,8 @@ func TestRelayTempFail(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: test\r\n\r\nHello")
-	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: test\r\n\r\nHello")
+	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err == nil {
 		t.Error("expected temp error, got nil")
 	}
@@ -226,8 +226,8 @@ func TestRelayAuthSuccess(t *testing.T) {
 		AllowInsecureAuth: true,
 	}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: auth test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: auth test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
@@ -268,8 +268,8 @@ func TestRelayAuthFailure(t *testing.T) {
 		AllowInsecureAuth: true,
 	}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: auth fail\r\n\r\nHello")
-	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: auth fail\r\n\r\nHello")
+	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err == nil {
 		t.Fatal("expected auth error, got nil")
 	}
@@ -296,8 +296,8 @@ func TestRelayAuthRefusedOverPlaintext(t *testing.T) {
 		// AllowInsecureAuth defaults to false
 	}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: guard test\r\n\r\nHello")
-	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: guard test\r\n\r\nHello")
+	_, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err == nil {
 		t.Fatal("expected guard error, got nil")
 	}
@@ -320,8 +320,8 @@ func TestRelayNoAuthWhenNotConfigured(t *testing.T) {
 	// No username/password set -- auth should be skipped.
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: no auth\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: no auth\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
@@ -347,8 +347,8 @@ func TestRelaySendsQualifiedHELO(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: helo test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: helo test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
@@ -379,8 +379,8 @@ func TestRelaySucceedsAgainstServerRejectingDotlessHELO(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "mail.example.test", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: strict helo test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: strict helo test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver against a dotless-HELO-rejecting server: %v", err)
 	}
@@ -404,8 +404,8 @@ func TestRelayFailsWithDotlessHELO(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "workstation", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: dotless helo test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: dotless helo test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err == nil {
 		t.Fatal("expected delivery to fail against a server rejecting a dotless HELO, got nil error")
 	}
@@ -428,8 +428,8 @@ func TestRelayFallsBackToAddressLiteralWhenHELONameEmpty(t *testing.T) {
 
 	relay := NewRelay(&config.SMTPRelay{Enabled: true, Host: addr}, "", slog.Default())
 
-	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: fallback helo test\r\n\r\nHello")
-	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.com"}, rawMsg)
+	rawMsg := []byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: fallback helo test\r\n\r\nHello")
+	permFails, err := relay.Deliver(context.Background(), "alice@example.com", []string{"bob@external.example"}, rawMsg)
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}

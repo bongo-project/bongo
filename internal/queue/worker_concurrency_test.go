@@ -67,7 +67,7 @@ func TestWorkerConcurrencyLimitsSimultaneousDeliveries(t *testing.T) {
 			worker.relay = relay
 			worker.concurrency = limit
 
-			hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.com\r\n\r\nHi"))
+			hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.example\r\n\r\nHi"))
 			if err != nil {
 				t.Fatalf("Put: %v", err)
 			}

@@ -119,7 +119,7 @@ func TestOutboundRelay(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Store raw message as blob.
-	rawMsg := []byte("From: sender@localhost\r\nTo: bob@external.com\r\nSubject: outbound test\r\n\r\nHello external world")
+	rawMsg := []byte("From: sender@localhost\r\nTo: bob@external.example\r\nSubject: outbound test\r\n\r\nHello external world")
 	hash, err := a.Blobs.Put(rawMsg)
 	if err != nil {
 		t.Fatalf("blob put: %v", err)
@@ -130,7 +130,7 @@ func TestOutboundRelay(t *testing.T) {
 		Id:          "test-outbound-1",
 		SenderId:    userID,
 		SenderEmail: "sender@localhost",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    hash,
 		MessageGuid: "<test-1@bongo>",
 	}
@@ -184,7 +184,7 @@ func TestWebUIComposeExternalRecipientRelaysOutbound(t *testing.T) {
 
 	resp, err = client.PostForm(baseURL+"/compose/send", url.Values{
 		"send_id": {composeSendID()},
-		"to":      {"bob@external.com"},
+		"to":      {"bob@external.example"},
 		"subject": {"webui outbound relay"},
 		"body":    {"This message should leave via the outbound relay."},
 	})
@@ -240,7 +240,7 @@ func TestBounceGeneration(t *testing.T) {
 	}
 	time.Sleep(500 * time.Millisecond)
 
-	rawMsg := []byte("From: sender@localhost\r\nTo: fail@external.com\r\nSubject: will bounce\r\n\r\nThis should bounce")
+	rawMsg := []byte("From: sender@localhost\r\nTo: fail@external.example\r\nSubject: will bounce\r\n\r\nThis should bounce")
 	hash, _ := a.Blobs.Put(rawMsg)
 
 	// Enqueue already past the default 5d lifetime so it bounces on its next failure.
@@ -248,7 +248,7 @@ func TestBounceGeneration(t *testing.T) {
 		Id:           "test-bounce-1",
 		SenderId:     userID,
 		SenderEmail:  "sender@localhost",
-		Recipients:   []string{"fail@external.com"},
+		Recipients:   []string{"fail@external.example"},
 		BlobHash:     hash,
 		AttemptCount: 3,
 		CreatedAt:    time.Now().Add(-6 * 24 * time.Hour).Unix(),
