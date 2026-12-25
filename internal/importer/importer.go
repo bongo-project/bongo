@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -26,8 +27,11 @@ type Config struct {
 	Host string
 	Port int
 	TLS  bool
-	User string
-	Pass string
+	// Insecure accepts sending the password without encryption to a host other
+	// than this computer.
+	Insecure bool
+	User     string
+	Pass     string
 }
 
 // Importer manages the import process from a MessageSource to a destination IMAP server.
@@ -338,6 +342,38 @@ func (im *Importer) Import(ctx context.Context, src MessageSource) error {
 	return nil
 }
 
+// spamReportTags are keywords a mail server acts on when they are stored: they
+// train its spam filter. They come from the imported message, so they are not
+// merged onto a message that is already there.
+var spamReportTags = map[string]bool{
+	"junk": true, "notjunk": true, "nonjunk": true, "not-junk": true,
+}
+
+// exactMessageID returns those of the uids whose Message-ID is messageID. A
+// server may answer a header search with looser matches, and the message that is
+// changed must be the one that was meant.
+func exactMessageID(dst *imapclient.Client, uids []imap.UID, messageID string) ([]imap.UID, error) {
+	want := bareMessageID(messageID)
+	if len(uids) == 0 || want == "" {
+		return nil, nil
+	}
+	msgs, err := dst.Fetch(imap.UIDSetNum(uids...), &imap.FetchOptions{UID: true, Envelope: true}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	var exact []imap.UID
+	for _, msg := range msgs {
+		if msg.Envelope != nil && bareMessageID(msg.Envelope.MessageID) == want {
+			exact = append(exact, msg.UID)
+		}
+	}
+	return exact, nil
+}
+
+func bareMessageID(id string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(id), "<"), ">")
+}
+
 // applyPendingTagMerges applies accumulated pending tags to already-imported
 // messages by selecting each destination folder, searching for the message by
 // Message-ID header, then issuing IMAP STORE +FLAGS with the new keywords.
@@ -401,7 +437,12 @@ func (im *Importer) applyPendingTagMerges(ctx context.Context, dst *imapclient.C
 					"message_id", m.messageID, "error", err)
 				continue
 			}
-			uids := searchData.AllUIDs()
+			uids, err := exactMessageID(dst, searchData.AllUIDs(), m.messageID)
+			if err != nil {
+				im.logger.Warn("tag merge: FETCH failed",
+					"message_id", m.messageID, "error", err)
+				continue
+			}
 			if len(uids) == 0 {
 				im.logger.Debug("tag merge: message not found in folder",
 					"message_id", m.messageID, "folder", folder)
@@ -411,7 +452,14 @@ func (im *Importer) applyPendingTagMerges(ctx context.Context, dst *imapclient.C
 			// Build $keyword flags for the pending tags.
 			keywords := make([]imap.Flag, 0, len(m.pendingTags))
 			for _, tag := range m.pendingTags {
+				if spamReportTags[tag] {
+					continue
+				}
 				keywords = append(keywords, imap.Flag("$"+tag))
+			}
+
+			if len(keywords) == 0 {
+				continue
 			}
 
 			uidSet := imap.UIDSetNum(uids...)
@@ -453,23 +501,13 @@ func (im *Importer) applyPendingTagMerges(ctx context.Context, dst *imapclient.C
 }
 
 func (im *Importer) connectDst() (*imapclient.Client, error) {
-	addr := fmt.Sprintf("%s:%d", im.cfg.Host, im.cfg.Port)
-	im.logger.Info("connecting to destination", "addr", addr)
+	im.logger.Info("connecting to destination", "host", im.cfg.Host, "port", im.cfg.Port)
 
-	var c *imapclient.Client
-	var err error
-
-	if im.cfg.TLS {
-		c, err = imapclient.DialTLS(addr, nil)
-	} else {
-		c, err = imapclient.DialInsecure(addr, nil)
-	}
+	c, _, err := connectIMAP(im.cfg.Host, im.cfg.Port, im.cfg.TLS, im.cfg.Insecure, im.logger)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to destination %s: %w", addr, err)
+		return nil, fmt.Errorf("destination: %w", err)
 	}
-
-	loginCmd := c.Login(im.cfg.User, im.cfg.Pass)
-	if err := loginCmd.Wait(); err != nil {
+	if err := c.Login(im.cfg.User, im.cfg.Pass).Wait(); err != nil {
 		return nil, fmt.Errorf("destination login failed: %w", errors.Join(err, c.Close()))
 	}
 

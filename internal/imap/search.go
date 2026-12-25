@@ -9,7 +9,9 @@ import (
 	"github.com/blevesearch/bleve/v2/search/query"
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/bongo-project/bongo/internal/mimesafe"
 	"github.com/bongo-project/bongo/internal/store"
+	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
 // hasTextCriteria returns true if the search criteria contains any text-based
@@ -32,6 +34,97 @@ func hasTextCriteria(criteria *imap.SearchCriteria) bool {
 		}
 	}
 	return false
+}
+
+// indexedHeader reports whether the search index holds this header.
+func indexedHeader(key string) bool {
+	switch strings.ToLower(key) {
+	case "subject", "from", "to", "cc", "bcc":
+		return true
+	}
+	return false
+}
+
+// splitUnindexedHeaders takes the header conditions the index cannot answer out
+// of criteria. nested means that one of them sits inside a NOT or an OR, where
+// it cannot be taken out: the whole criteria must be checked message by message.
+func splitUnindexedHeaders(criteria *imap.SearchCriteria) (indexed *imap.SearchCriteria, headers []imap.SearchCriteriaHeaderField, nested bool) {
+	rest := *criteria
+	rest.Header = nil
+	for _, h := range criteria.Header {
+		if indexedHeader(h.Key) {
+			rest.Header = append(rest.Header, h)
+		} else {
+			headers = append(headers, h)
+		}
+	}
+	unindexed := func(c *imap.SearchCriteria) bool {
+		_, hs, deeper := splitUnindexedHeaders(c)
+		return len(hs) > 0 || deeper
+	}
+	for i := range criteria.Not {
+		nested = nested || unindexed(&criteria.Not[i])
+	}
+	for i := range criteria.Or {
+		nested = nested || unindexed(&criteria.Or[i][0]) || unindexed(&criteria.Or[i][1])
+	}
+	return &rest, headers, nested
+}
+
+// headerHas reports whether one of the values of a header contains text,
+// ignoring case. An empty text matches any message that has the header.
+func headerHas(values []string, text string) bool {
+	text = strings.ToLower(text)
+	for _, v := range values {
+		if strings.Contains(strings.ToLower(v), text) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesHeaders reports whether a stored message has every header condition,
+// each compared with that header only.
+func (s *session) matchesHeaders(msg *bongov1.MailboxMessage, headers []imap.SearchCriteriaHeaderField) bool {
+	owner, _ := s.sel()
+	meta, err := s.loadMailMeta(owner, msg.MailGuid)
+	if err != nil {
+		return false
+	}
+	var rest []imap.SearchCriteriaHeaderField
+	for _, h := range headers {
+		if !strings.EqualFold(h.Key, "Message-Id") || meta.MessageId == "" {
+			rest = append(rest, h)
+		} else if !headerHas([]string{meta.MessageId}, h.Value) {
+			return false
+		}
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	release, err := s.holdMessage(meta.GetRawMessage().GetSize(), false)
+	if err != nil {
+		return false
+	}
+	defer release()
+	raw, err := s.loadRawMessage(meta)
+	if err != nil || raw == nil {
+		return false
+	}
+	return rawHasHeaders(raw, rest)
+}
+
+func rawHasHeaders(raw []byte, headers []imap.SearchCriteriaHeaderField) bool {
+	env, err := mimesafe.ReadHeaderEnvelope(raw)
+	if err != nil {
+		return false
+	}
+	for _, h := range headers {
+		if !headerHas(env.GetHeaderValues(h.Key), h.Value) {
+			return false
+		}
+	}
+	return true
 }
 
 // textQuery builds the query for one TEXT argument. The argument is plain
@@ -81,13 +174,9 @@ func buildBleveQuery(criteria *imap.SearchCriteria) query.Query {
 			q.SetField("to")
 			must = append(must, q)
 		default:
-			// Generic header search: search across subject and from.
-			q1 := bleve.NewMatchQuery(value)
-			q1.SetField("subject")
-			q2 := bleve.NewMatchQuery(value)
-			q2.SetField("from")
-			dis := bleve.NewDisjunctionQuery(q1, q2)
-			must = append(must, dis)
+			// Not in the index: Search reads the header itself
+			// (splitUnindexedHeaders), and nothing else may match for it.
+			must = append(must, bleve.NewMatchNoneQuery())
 		}
 	}
 
@@ -213,9 +302,10 @@ func matchesFlagCriteria(flags uint32, internalDate int64, criteria *imap.Search
 		return false
 	}
 
-	// Recurse into NOT criteria for flag-only parts.
+	// Recurse into NOT criteria for flag-only parts. One with text in it was
+	// decided by the caller; its flags alone say nothing about it.
 	for _, notCrit := range criteria.Not {
-		if matchesFlagCriteria(flags, internalDate, &notCrit) {
+		if !hasTextCriteria(&notCrit) && matchesFlagCriteria(flags, internalDate, &notCrit) {
 			return false
 		}
 	}

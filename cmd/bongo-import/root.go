@@ -5,13 +5,14 @@ import (
 )
 
 var (
-	dstHost   string
-	dstPort   int
-	dstTLS    bool
-	dstUser   string
-	dstPass   string
-	stateFile string
-	dryRun    bool
+	dstHost     string
+	dstPort     int
+	dstTLS      bool
+	dstInsecure bool
+	dstUser     string
+	dstPass     string
+	stateFile   string
+	dryRun      bool
 )
 
 var rootCmd = &cobra.Command{
@@ -35,7 +36,8 @@ func init() {
 	pf := rootCmd.PersistentFlags()
 	pf.StringVar(&dstHost, "dst-host", "localhost", "Destination IMAP hostname")
 	pf.IntVar(&dstPort, "dst-port", 1143, "Destination IMAP port")
-	pf.BoolVar(&dstTLS, "dst-tls", false, "Use TLS for destination")
+	pf.BoolVar(&dstTLS, "dst-tls", false, "Use TLS from the start for the destination; without it STARTTLS is required, except on this computer")
+	pf.BoolVar(&dstInsecure, "dst-insecure", false, "Send the destination password without encryption to another computer")
 	pf.StringVar(&dstUser, "dst-user", "", "Destination username (required)")
 	pf.StringVar(&dstPass, "dst-pass", "", "Destination password (required)")
 	pf.StringVar(&stateFile, "state", "", "Path to JSON state file for resume")

@@ -94,7 +94,8 @@ All subcommands share these flags:
 |------|---------|-------------|
 | `--dst-host` | `localhost` | Destination IMAP hostname |
 | `--dst-port` | `1143` | Destination IMAP port |
-| `--dst-tls` | `false` | Use TLS for destination |
+| `--dst-tls` | `false` | Use TLS from the start of the connection (port 993) |
+| `--dst-insecure` | `false` | Send the password without encryption to another computer |
 | `--dst-user` | (required) | Destination username |
 | `--dst-pass` | (required) | Destination password |
 | `--state` | | Path to JSON state file for resume |
@@ -102,7 +103,14 @@ All subcommands share these flags:
 
 The `--dst-port` default of 1143 is the plain IMAP port that
 `bongo serve --dev` listens on. Against a production server, use
-`--dst-port 993 --dst-tls` for implicit TLS, or `--dst-port 143`.
+`--dst-port 993 --dst-tls` for implicit TLS, or `--dst-port 143`, where the
+connection is encrypted with STARTTLS.
+
+Without `--dst-tls` the tool sends the password only after STARTTLS, unless the
+destination is this computer. A server on another computer that does not offer
+STARTTLS, or whose certificate cannot be verified, is refused.
+`--dst-insecure` sends the password and the mail without encryption instead;
+use it only on a network you trust.
 
 The `--state` flag enables resumable imports. If the import is interrupted,
 re-running with the same state file skips already-imported messages.
@@ -163,7 +171,8 @@ Import from another IMAP server. All folders are migrated unless excluded.
 |------|---------|-------------|
 | `--src-host` | (required) | Source IMAP hostname |
 | `--src-port` | `993` | Source IMAP port |
-| `--src-tls` | `true` | Use TLS for the source; pass `--src-tls=false` for a plain connection |
+| `--src-tls` | `true` | Use TLS from the start of the connection; with `--src-tls=false` STARTTLS is required |
+| `--src-insecure` | `false` | With `--src-tls=false`: send the source password without encryption |
 | `--src-user` | (required) | Source username |
 | `--src-pass` | (required) | Source password |
 | `--exclude` | | Source folder to skip; repeat for several (e.g. `--exclude "[Gmail]/All Mail"`) |
@@ -250,15 +259,21 @@ confirmation before importing.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--web-url` | `https://localhost:8080` | Web base URL for contact and calendar uploads |
+| `--web-ca-file` | | PEM file with the certificate authority of the web server, for a self-signed certificate |
 | `--mail-only` | `false` | Import only mail |
 | `--contacts-only` | `false` | Import only `.vcf` files |
 | `--calendar-only` | `false` | Import only `.ics` files |
 | `--yes` | `false` | Skip the confirmation prompt |
 
 A dev server (`bongo serve --dev`) always serves the web UI over plain
-HTTP, so pass `--web-url http://localhost:8080`. The tool does not verify the web
-server's TLS certificate, and it logs in with the destination password over
-that connection; run it only over a network path you trust.
+HTTP, so pass `--web-url http://localhost:8080`. The tool verifies the web
+server's TLS certificate; for a self-signed one, pass it with `--web-ca-file`.
+An `http` address on another computer is refused unless `--dst-insecure` is
+given, because the destination password would cross the network in the clear.
+
+Symbolic links and other special files in the directory are skipped, so a
+directory from somebody else cannot import other files from your computer. The
+other sources refuse a link too: name the file itself.
 
 ## Resumable Imports
 

@@ -119,6 +119,9 @@ func scanThunderbirdDir(dir, prefix string, folders map[string]string) error {
 			}
 			continue
 		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
 
 		// Skip summary files and other metadata
 		if strings.HasSuffix(name, ".msf") ||

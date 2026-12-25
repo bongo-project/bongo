@@ -1260,6 +1260,13 @@ Not planned:
   "no such host" instead of an empty list, so the message is retried until it
   bounces. Fix: treat `DNSError.IsNotFound` as an implicit MX. With DANE on and
   a signed domain the implicit MX already works.
+- (v0.23.0 work, 2026-12-25; release scope v0.23.0 proposed) `bongo-import
+  directory` cannot upload contacts or calendars. `webLogin`
+  (`cmd/bongo-import/directory.go`) posts the address as `username` while the
+  login form reads `email`, and the uploads carry no CSRF token, which every
+  role but `dev` requires. The failed login answers 200, so the tool goes on
+  and can report files as imported that were not. Fix: send `email`, check that
+  a session was issued, send the token, and test against a running server.
 
 ### 8.3 US-R3 dispositions (2026-12-17)
 

@@ -1503,8 +1503,9 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	// Use Bleve for text/header/body criteria if available.
 	var bleveGUIDs map[string]struct{}
 	usedBleve := false
-	if s.search != nil && hasTextCriteria(criteria) {
-		bleveGUIDs, err = searchBleve(s.search, owner, criteria)
+	indexed, headers, nested := splitUnindexedHeaders(criteria)
+	if s.search != nil && !nested && hasTextCriteria(indexed) {
+		bleveGUIDs, err = searchBleve(s.search, owner, indexed)
 		if err != nil {
 			s.logger.Warn("imap: bleve search failed, falling back to in-memory", "error", err)
 		} else {
@@ -1514,20 +1515,22 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 
 	var matchedUIDs []imap.UID
 	for _, msg := range msgs {
-		// If Bleve was used, filter by Bleve results first.
+		// Flag criteria first: they cost nothing.
+		if !matchesFlagCriteria(msg.Flags, msg.InternalDate, criteria) {
+			continue
+		}
+
 		if usedBleve {
 			if _, ok := bleveGUIDs[msg.MailGuid]; !ok {
 				continue
 			}
-		} else if hasTextCriteria(criteria) {
-			// Fallback: use in-memory matching for text criteria.
+		} else if nested || hasTextCriteria(indexed) {
+			// The index cannot answer: check the message itself.
 			if !s.matchesCriteria(msg, criteria) {
 				continue
 			}
 		}
-
-		// Always apply flag criteria as post-filter.
-		if !matchesFlagCriteria(msg.Flags, msg.InternalDate, criteria) {
+		if len(headers) > 0 && !s.matchesHeaders(msg, headers) {
 			continue
 		}
 
@@ -2549,11 +2552,8 @@ func (s *session) matchesCriteria(msg *bongov1.MailboxMessage, criteria *imap.Se
 
 		rawStr := strings.ToLower(string(rawMsg))
 
-		for _, h := range criteria.Header {
-			target := strings.ToLower(h.Value)
-			if !strings.Contains(rawStr, target) {
-				return false
-			}
+		if len(criteria.Header) > 0 && !rawHasHeaders(rawMsg, criteria.Header) {
+			return false
 		}
 
 		for _, body := range criteria.Body {

@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -24,6 +26,7 @@ import (
 
 var (
 	dirWebURL      string
+	dirWebCAFile   string
 	dirMailOnly    bool
 	dirContactOnly bool
 	dirCalOnly     bool
@@ -134,9 +137,11 @@ Contacts and calendar files are uploaded to the bongo-go web API (--web-url flag
 		// Import contacts first.
 		if len(disc.vcfFiles) > 0 {
 			logger.Info("importing contacts", "count", len(disc.vcfFiles))
-			client, err := webLogin(dirWebURL, dstUser, dstPass)
-			if err != nil {
-				return fmt.Errorf("web login for contacts: %w", err)
+			var client *http.Client
+			if !dryRun {
+				if client, err = webLogin(dirWebURL, dstUser, dstPass); err != nil {
+					return fmt.Errorf("web login for contacts: %w", err)
+				}
 			}
 			for _, vcf := range disc.vcfFiles {
 				if dryRun {
@@ -153,9 +158,11 @@ Contacts and calendar files are uploaded to the bongo-go web API (--web-url flag
 		// Import calendar.
 		if len(disc.icsFiles) > 0 {
 			logger.Info("importing calendar events", "count", len(disc.icsFiles))
-			client, err := webLogin(dirWebURL, dstUser, dstPass)
-			if err != nil {
-				return fmt.Errorf("web login for calendar: %w", err)
+			var client *http.Client
+			if !dryRun {
+				if client, err = webLogin(dirWebURL, dstUser, dstPass); err != nil {
+					return fmt.Errorf("web login for calendar: %w", err)
+				}
 			}
 			for _, ics := range disc.icsFiles {
 				if dryRun {
@@ -178,11 +185,12 @@ Contacts and calendar files are uploaded to the bongo-go web API (--web-url flag
 			}
 
 			im := importer.NewImporter(importer.Config{
-				Host: dstHost,
-				Port: dstPort,
-				TLS:  dstTLS,
-				User: dstUser,
-				Pass: dstPass,
+				Host:     dstHost,
+				Port:     dstPort,
+				TLS:      dstTLS,
+				Insecure: dstInsecure,
+				User:     dstUser,
+				Pass:     dstPass,
 			}, state, logger)
 			im.SetDryRun(dryRun)
 
@@ -232,6 +240,7 @@ Contacts and calendar files are uploaded to the bongo-go web API (--web-url flag
 func init() {
 	f := directoryCmd.Flags()
 	f.StringVar(&dirWebURL, "web-url", "https://localhost:8080", "Web API base URL for contacts/calendar import")
+	f.StringVar(&dirWebCAFile, "web-ca-file", "", "PEM file with the certificate authority of the web server, for a self-signed certificate")
 	f.BoolVar(&dirMailOnly, "mail-only", false, "Import only mail files")
 	f.BoolVar(&dirContactOnly, "contacts-only", false, "Import only contact files")
 	f.BoolVar(&dirCalOnly, "calendar-only", false, "Import only calendar files")
@@ -260,6 +269,12 @@ func scanDirectory(root string) (*discovery, error) {
 				maildirRoots[path] = true
 				return filepath.SkipDir
 			}
+			return nil
+		}
+
+		// A link or a device in the tree could stand for any file of the
+		// person running the import.
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 
@@ -293,8 +308,7 @@ func scanDirectory(root string) (*discovery, error) {
 // which is the standard Maildir layout.
 func isMaildir(dir string) bool {
 	for _, sub := range []string{"cur", "new"} {
-		info, err := os.Stat(filepath.Join(dir, sub))
-		if err == nil && info.IsDir() {
+		if importer.IsRealDir(filepath.Join(dir, sub)) {
 			return true
 		}
 	}
@@ -312,21 +326,72 @@ func folderFromPath(filePath, root string) string {
 	return strings.ReplaceAll(rel, string(filepath.Separator), "/")
 }
 
-// webLogin authenticates to the bongo-go web UI and returns an HTTP client
-// with the session cookie set.
-func webLogin(baseURL, user, pass string) (*http.Client, error) {
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- import tool supports local/self-signed Bongo web endpoints
+// webClient returns the HTTP client for the web uploads. It verifies the
+// server's certificate, against caFile as well when that is set, and refuses a
+// base URL that would send the password in the clear to another computer unless
+// insecure accepts that.
+func webClient(baseURL, caFile string, insecure bool) (*http.Client, error) {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("web URL: %w", err)
+	}
+	switch {
+	case base.Scheme == "https":
+	case base.Scheme != "http":
+		return nil, fmt.Errorf("web URL %q is neither https nor http", baseURL)
+	case !insecure && !isLoopbackHost(base.Hostname()):
+		return nil, fmt.Errorf("web URL %q would send the password without encryption: use https, or pass --dst-insecure to accept that", baseURL)
+	}
+
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		pem, err := os.ReadFile(filepath.Clean(caFile))
+		if err != nil {
+			return nil, fmt.Errorf("reading the CA file: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no certificate in %s", caFile)
+		}
+		tlsConfig.RootCAs = roots
 	}
 
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating cookie jar: %w", err)
 	}
-
-	client := &http.Client{
-		Transport: transport,
+	return &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsConfig},
 		Jar:       jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != base.Scheme || req.URL.Host != base.Host {
+				return fmt.Errorf("the server redirected to another address, %s://%s", req.URL.Scheme, req.URL.Host)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		},
+	}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// webLogin authenticates to the bongo-go web UI and returns an HTTP client
+// with the session cookie set.
+func webLogin(baseURL, user, pass string) (*http.Client, error) {
+	client, err := webClient(baseURL, dirWebCAFile, dstInsecure)
+	if err != nil {
+		return nil, err
 	}
 
 	form := url.Values{}
@@ -349,7 +414,7 @@ func webLogin(baseURL, user, pass string) (*http.Client, error) {
 
 // uploadFile sends a file as a multipart form upload.
 func uploadFile(client *http.Client, endpoint, fieldName, filePath string) error {
-	f, err := os.Open(filePath) // #nosec G304 -- import upload file path is selected by the operator
+	f, err := importer.OpenRegular(filePath)
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", filePath, err)
 	}

@@ -34,11 +34,12 @@ var mboxCmd = &cobra.Command{
 		}
 
 		im := importer.NewImporter(importer.Config{
-			Host: dstHost,
-			Port: dstPort,
-			TLS:  dstTLS,
-			User: dstUser,
-			Pass: dstPass,
+			Host:     dstHost,
+			Port:     dstPort,
+			TLS:      dstTLS,
+			Insecure: dstInsecure,
+			User:     dstUser,
+			Pass:     dstPass,
 		}, state, logger)
 
 		im.SetDryRun(dryRun)
