@@ -44,6 +44,10 @@ func (a *touchApplier) ApplyCommand(cmd *bongov1.RaftCommand, _ time.Duration) e
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if store.IsMailboxSyntheticCommand(cmd.Key) {
+		_, err := store.ApplyMailboxCommand(a.ps, cmd)
+		return err
+	}
 	if cmd.Op == bongov1.Op_OP_DELETE {
 		return a.ps.Delete(cmd.Key)
 	}
