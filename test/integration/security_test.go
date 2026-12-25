@@ -565,9 +565,6 @@ func TestRemoteImageBlocking(t *testing.T) {
 		t.Skipf("SMTP delivery skipped (could not connect to %s): %v", smtpAddr, err)
 	}
 
-	// Wait for delivery.
-	time.Sleep(500 * time.Millisecond)
-
 	// Login as admin.
 	client := newClient()
 	resp, err := doLogin(client, baseURL, "admin@localhost", "admin")
@@ -575,6 +572,19 @@ func TestRemoteImageBlocking(t *testing.T) {
 		t.Fatalf("login: %v", err)
 	}
 	resp.Body.Close()
+
+	// Wait for delivery.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		resp, err := client.Get(baseURL + "/mail/INBOX")
+		if err != nil {
+			t.Fatalf("GET /mail/INBOX: %v", err)
+		}
+		page, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.Contains(string(page), "Remote Image Test") {
+			break
+		}
+	}
 
 	// Fetch the message. Try UID 1 first; if that returns 404 try fetching the
 	// message list and picking the first UID.

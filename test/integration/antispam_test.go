@@ -70,7 +70,7 @@ func TestSpamScoringAutoJunk(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(2 * time.Second)
+	waitMailboxCount(a, userID, "Junk", 1)
 
 	// Check that the message ended up in Junk, not INBOX.
 	junkMsgs, _, err := a.Mailboxes.ListMessagesPaged(userID, "Junk", 0, 10)
@@ -123,7 +123,7 @@ func TestCleanMailToInbox(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(2 * time.Second)
+	waitMailboxCount(a, userID, "INBOX", 1)
 
 	// Check that the message is in INBOX.
 	inboxMsgs, _, err := a.Mailboxes.ListMessagesPaged(userID, "INBOX", 0, 10)
@@ -171,7 +171,7 @@ func TestMarkAsSpamAndNotSpam(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(2 * time.Second)
+	waitMailboxCount(a, userID, "INBOX", 1)
 
 	inboxMsgs, _, _ := a.Mailboxes.ListMessagesPaged(userID, "INBOX", 0, 10)
 	if len(inboxMsgs) == 0 {
@@ -341,7 +341,17 @@ func TestBayesianTraining(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(2 * time.Second)
+	delivered := func() bool {
+		for _, mailbox := range []string{"Junk", "INBOX"} {
+			if msgs, _, _ := a.Mailboxes.ListMessagesPaged(userID, mailbox, 0, 10); len(msgs) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	for deadline := time.Now().Add(10 * time.Second); !delivered() && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	// Find the message in Junk or INBOX.
 	var foundMeta *bongov1.MailMeta
