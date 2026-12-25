@@ -23,12 +23,12 @@ func seed(ctx context.Context, repo, work string, s *server) error {
 	); err != nil {
 		return fmt.Errorf("seed baseline data: %w", err)
 	}
-	if err := run(ctx, work, env, filepath.Join(work, "bongo-import"),
+	importEnv := append(env, "BONGO_IMPORT_DST_PASS="+adminPass)
+	if err := run(ctx, work, importEnv, filepath.Join(work, "bongo-import"),
 		"directory", filepath.Join(repo, "testdata", "demo"), "--yes",
 		"--dst-host", "127.0.0.1",
 		"--dst-port", strconv.Itoa(p.imap),
 		"--dst-user", adminUser,
-		"--dst-pass", adminPass,
 		"--web-url", p.origin(),
 		"--state", filepath.Join(work, "import-state.json"),
 	); err != nil {

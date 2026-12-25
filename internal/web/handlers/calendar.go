@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -1393,11 +1394,22 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 
 	for {
 		cal, err := dec.Decode()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
+			// The rest of the file cannot be read.
+			failed++
 			break
 		}
 
 		for _, group := range icalevent.GroupByUID(cal) {
+			// Some programs leave out DTSTAMP, which the encoder insists on.
+			for _, ve := range group {
+				if ve.Props.Get(ical.PropDateTimeStamp) == nil {
+					ve.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+				}
+			}
 			raw, err := icalevent.EncodeGroup(cal, group)
 			if err != nil {
 				failed++
@@ -1432,7 +1444,10 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 	}
 
 	flash := flashEventsImported
-	if failed > 0 {
+	switch {
+	case imported == 0:
+		flash = flashFileReadFailed
+	case failed > 0:
 		flash = flashEventsImportedSomeFailed
 	}
 

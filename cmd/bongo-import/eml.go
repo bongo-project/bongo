@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -19,8 +18,8 @@ var emlCmd = &cobra.Command{
 	Long:  `Reads one or more .eml files and imports each via IMAP APPEND.`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if dstUser == "" || dstPass == "" {
-			return fmt.Errorf("--dst-user and --dst-pass are required")
+		if err := readDstPass(); err != nil {
+			return err
 		}
 
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))

@@ -97,7 +97,7 @@ All subcommands share these flags:
 | `--dst-tls` | `false` | Use TLS from the start of the connection (port 993) |
 | `--dst-insecure` | `false` | Send the password without encryption to another computer |
 | `--dst-user` | (required) | Destination username |
-| `--dst-pass` | (required) | Destination password |
+| `--dst-pass-file` | ask | File with the destination password, or `-` for standard input |
 | `--state` | | Path to JSON state file for resume |
 | `--dry-run` | `false` | List what would be imported without writing |
 
@@ -111,6 +111,18 @@ destination is this computer. A server on another computer that does not offer
 STARTTLS, or whose certificate cannot be verified, is refused.
 `--dst-insecure` sends the password and the mail without encryption instead;
 use it only on a network you trust.
+
+### Passwords
+
+In a terminal the tool asks for the passwords it needs (`admin` for the login of
+`bongo serve --dev`). In a script, use one of these:
+
+- `--dst-pass-file` and `--src-pass-file`: the first line of the file is the
+  password. With `-` it is read from standard input, one line for each password.
+- the environment variables `BONGO_IMPORT_DST_PASS` and `BONGO_IMPORT_SRC_PASS`.
+
+`--dst-pass` and `--src-pass` still work but are deprecated and print a warning:
+other accounts on the computer can read the arguments of a running program.
 
 The `--state` flag enables resumable imports. If the import is interrupted,
 re-running with the same state file skips already-imported messages.
@@ -132,15 +144,15 @@ preserving the folder hierarchy.
 
 ```bash
 # Auto-discover (finds Thunderbird profile automatically)
-./bin/bongo-import thunderbird --dst-user admin@localhost --dst-pass admin
+./bin/bongo-import thunderbird --dst-user admin@localhost
 
 # Specify a profile directory
 ./bin/bongo-import thunderbird --profile ~/Library/Thunderbird/Profiles/abc.default-release \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 
 # Specify the Local Folders directory directly
 ./bin/bongo-import thunderbird ~/Library/Thunderbird/Profiles/abc.default-release/Mail/Local\ Folders \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 ```
 
 Profile auto-discovery looks in:
@@ -163,8 +175,8 @@ Import from another IMAP server. All folders are migrated unless excluded.
 ```bash
 ./bin/bongo-import imap \
   --src-host mail.example.com \
-  --src-user user@example.com --src-pass oldpassword \
-  --dst-user admin@localhost --dst-pass admin
+  --src-user user@example.com \
+  --dst-user admin@localhost
 ```
 
 | Flag | Default | Description |
@@ -174,7 +186,7 @@ Import from another IMAP server. All folders are migrated unless excluded.
 | `--src-tls` | `true` | Use TLS from the start of the connection; with `--src-tls=false` STARTTLS is required |
 | `--src-insecure` | `false` | With `--src-tls=false`: send the source password without encryption |
 | `--src-user` | (required) | Source username |
-| `--src-pass` | (required) | Source password |
+| `--src-pass-file` | ask | File with the source password, or `-` for standard input |
 | `--exclude` | | Source folder to skip; repeat for several (e.g. `--exclude "[Gmail]/All Mail"`) |
 | `--folder-map` | | Rename a folder as `"Src=Dst"`; repeat for several (e.g. `--folder-map "Old Sent=Sent"`) |
 | `--gmail` | `false` | Force Gmail mode |
@@ -199,14 +211,14 @@ Import one or more mbox files into a single folder.
 
 ```bash
 # Import into INBOX (default)
-./bin/bongo-import mbox ~/mail/inbox.mbox --dst-user admin@localhost --dst-pass admin
+./bin/bongo-import mbox ~/mail/inbox.mbox --dst-user admin@localhost
 
 # Import into a specific folder
 ./bin/bongo-import mbox --folder "Archive/2024" ~/mail/archive.mbox \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 
 # Import multiple files
-./bin/bongo-import mbox ~/mail/*.mbox --dst-user admin@localhost --dst-pass admin
+./bin/bongo-import mbox ~/mail/*.mbox --dst-user admin@localhost
 ```
 
 Messages start at a line beginning `From `. A body line that was quoted by the
@@ -221,7 +233,7 @@ Import from a Maildir directory. Maildir++ subfolder conventions are
 supported (e.g., `.Sent`, `.Drafts`).
 
 ```bash
-./bin/bongo-import maildir ~/Maildir --dst-user admin@localhost --dst-pass admin
+./bin/bongo-import maildir ~/Maildir --dst-user admin@localhost
 ```
 
 ### EML Files
@@ -230,7 +242,7 @@ Import individual `.eml` files.
 
 ```bash
 ./bin/bongo-import eml --folder INBOX ~/exports/*.eml \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 ```
 
 ### Directory (Mail, Contacts and Calendar)
@@ -247,13 +259,16 @@ Recursively scan a directory and import everything recognised in it:
 Mail goes through IMAP APPEND using the common `--dst-*` flags. Files directly
 in the given directory go to `INBOX`; files in subdirectories go to a folder
 named after the relative path (e.g. `Archive/2024`). Contacts and calendar
-files are uploaded by logging in to the web UI with the same `--dst-user` and
-`--dst-pass`. The tool prints a summary of what it found and asks for
+files are uploaded by logging in to the web UI with the same user name and
+password. An account with two-factor authentication cannot be used for that:
+import its files on the Contacts and Calendar pages, and the mail with
+`--mail-only`. A file that the server does not take stops the import with an
+error, and a file of which entries were left out is named in a warning. The tool prints a summary of what it found and asks for
 confirmation before importing.
 
 ```bash
 ./bin/bongo-import directory ~/export \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 ```
 
 | Flag | Default | Description |
@@ -281,7 +296,7 @@ For large migrations, use the `--state` flag to track progress:
 
 ```bash
 ./bin/bongo-import thunderbird --state ~/.bongo-import-state.json \
-  --dst-user admin@localhost --dst-pass admin
+  --dst-user admin@localhost
 ```
 
 If interrupted, re-run the same command. Already-imported messages are skipped.
@@ -291,5 +306,5 @@ If interrupted, re-run the same command. Already-imported messages are skipped.
 Preview what would be imported without writing anything:
 
 ```bash
-./bin/bongo-import thunderbird --dry-run --dst-user admin@localhost --dst-pass admin
+./bin/bongo-import thunderbird --dry-run --dst-user admin@localhost
 ```

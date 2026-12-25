@@ -11,6 +11,7 @@ var (
 	dstInsecure bool
 	dstUser     string
 	dstPass     string
+	dstPassFile string
 	stateFile   string
 	dryRun      bool
 )
@@ -29,7 +30,11 @@ Supported sources:
   directory    Recursively scan a directory for mail, contacts, and calendar files
 
 All messages are written to the destination via IMAP APPEND, preserving
-flags, folders, and internal dates.`,
+flags, folders, and internal dates.
+
+Passwords are asked for in a terminal. Otherwise they come from
+--dst-pass-file and --src-pass-file, or from the environment variables
+BONGO_IMPORT_DST_PASS and BONGO_IMPORT_SRC_PASS.`,
 }
 
 func init() {
@@ -39,7 +44,7 @@ func init() {
 	pf.BoolVar(&dstTLS, "dst-tls", false, "Use TLS from the start for the destination; without it STARTTLS is required, except on this computer")
 	pf.BoolVar(&dstInsecure, "dst-insecure", false, "Send the destination password without encryption to another computer")
 	pf.StringVar(&dstUser, "dst-user", "", "Destination username (required)")
-	pf.StringVar(&dstPass, "dst-pass", "", "Destination password (required)")
+	addPassFlags(pf, "dst", "Destination", &dstPass, &dstPassFile)
 	pf.StringVar(&stateFile, "state", "", "Path to JSON state file for resume")
 	pf.BoolVar(&dryRun, "dry-run", false, "List what would be imported without writing")
 
