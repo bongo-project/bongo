@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -908,10 +909,11 @@ func (h *AdminHandler) RevokeAllAppPasswords(w http.ResponseWriter, r *http.Requ
 // DeleteUser permanently removes a user and all of their data. It refuses to
 // delete the acting admin's own account or the last remaining administrator.
 //
-// Deletion is not atomic: it issues one Raft delete per key under the user's
+// Deletion is not atomic: it deletes the profile, so the account can no longer
+// authenticate, then issues one Raft delete per other key under the user's
 // prefix, then removes the system.db row. A partial failure leaves orphaned
-// keys (harmless: indexes are rebuildable, blobs are reclaimed by GC), but the
-// profile is removed so the account can no longer authenticate.
+// keys (harmless: the ghost sweep removes them, indexes are rebuildable, blobs
+// are reclaimed by GC).
 //
 // Cascade (best-effort): domain-admin grants for the deleted user are revoked,
 // and domain-owner references are cleared. Cascade failures are logged but do
@@ -925,6 +927,13 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		h.hxRedirect(w, withFlash(fmt.Sprintf("/admin/users/%s", userID), flashCannotDeleteSelf))
 		return
 	}
+
+	// The same per-user lock as every other writer of the profile, until the
+	// profile is gone: a request of this user that read it before and saved it
+	// after would bring the account back. Taken before lastAdminMu, as
+	// everywhere.
+	unlock := sync.OnceFunc(lockUser(userID))
+	defer unlock()
 
 	profile, ok := h.requireUserAccess(w, scope, userID)
 	if !ok {
@@ -981,8 +990,23 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleted, failed := 0, 0
+	// The profile goes first and must go: without it every session and login of
+	// the account ends and no later profile write finds one to change. If this
+	// fails nothing has been deleted; if a later delete fails, the leader's
+	// sweep reclaims the keys of a user without a profile.
+	profileKey := []byte(fmt.Sprintf("/user/%s/profile", userID))
+	if err := h.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_DELETE, Key: profileKey}, 5*time.Second); err != nil {
+		h.logger.Error("admin: failed to delete user profile", "user_id", userID, "error", err)
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errDeleteUserFailed"), http.StatusInternalServerError)
+		return
+	}
+	unlock()
+
+	deleted, failed := 1, 0
 	for _, k := range keys {
+		if bytes.Equal(k, profileKey) {
+			continue
+		}
 		if err := h.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_DELETE, Key: k}, 5*time.Second); err != nil {
 			failed++
 			h.logger.Warn("admin: failed to delete user key", "user_id", userID, "key", string(k), "error", err)

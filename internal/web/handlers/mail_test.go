@@ -925,8 +925,8 @@ func TestServeBlobCacheControlPrivate(t *testing.T) {
 		check(t, "/mail/blob/"+f.skelHash)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mail/blob/"+f.skelHash, nil))
-		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age") {
-			t.Errorf("blob Cache-Control = %q, want a max-age", cc)
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Errorf("blob Cache-Control = %q, want no-store", cc)
 		}
 	})
 	t.Run("attachment", func(t *testing.T) {

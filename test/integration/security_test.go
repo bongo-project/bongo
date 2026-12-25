@@ -248,7 +248,7 @@ func TestTOTPSetupAndLogin(t *testing.T) {
 	}
 
 	// POST to the TOTP setup endpoint to get the setup page.
-	resp, err = client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{})
+	resp, err = client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{"password": {"admin"}})
 	if err != nil {
 		t.Fatalf("POST /settings/security/totp/setup: %v", err)
 	}
@@ -706,7 +706,7 @@ func TestRequire2FAPolicy(t *testing.T) {
 
 	// The policy now covers the admin console, so the admin must hold 2FA
 	// before the toggle is reachable.
-	key := enrolTOTP(t, adminClient2, baseURL)
+	key := enrolTOTP(t, adminClient2, baseURL, "admin")
 	adminClient2 = loginWithTOTP(t, baseURL, "admin@localhost", "admin", key)
 
 	resp, err = adminClient2.PostForm(baseURL+"/admin/settings/require-2fa", url.Values{
@@ -749,9 +749,9 @@ func TestRequire2FAPolicy(t *testing.T) {
 }
 
 // enrolTOTP completes TOTP setup for the logged-in user on client.
-func enrolTOTP(t *testing.T, client *http.Client, baseURL string) string {
+func enrolTOTP(t *testing.T, client *http.Client, baseURL, password string) string {
 	t.Helper()
-	resp, err := client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{})
+	resp, err := client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{"password": {password}})
 	if err != nil {
 		t.Fatalf("POST totp/setup: %v", err)
 	}
@@ -876,7 +876,7 @@ func TestRequire2FAPolicyCoversAdminConsole(t *testing.T) {
 
 	// Positive control: enrol, then sign in again with TOTP (confirming ends
 	// the enrolling session); the fresh session is served.
-	key := enrolTOTP(t, admin, baseURL)
+	key := enrolTOTP(t, admin, baseURL, "admin")
 	admin = loginWithTOTP(t, baseURL, "admin@localhost", "admin", key)
 	noRedir = newNoRedirectClient(admin.Jar)
 	for _, p := range []string{"/admin", "/admin/quarantine"} {

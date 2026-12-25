@@ -1792,7 +1792,9 @@ func (h *MailHandler) ServeBlob(w http.ResponseWriter, r *http.Request) {
 	// text/plain attachment whose bytes look like HTML); serve exactly the
 	// declared type.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	// Not stored by the browser: a copy in its cache would outlive the ownership
+	// check above, logout and a revoked session.
+	w.Header().Set("Cache-Control", "private, no-store")
 
 	switch {
 	case inline && inlineTextTypes[contentType]:

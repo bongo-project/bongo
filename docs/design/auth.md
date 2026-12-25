@@ -53,3 +53,23 @@ for this note; read the note before changing the code it describes.
   compared, and a new password is hashed only after the current one was proved.
 - The SMTP per-IP cap counts a connection from its first byte (`netx.LimitPerIP`), not
   from EHLO. An LDAP directory connection has three request timeouts to bind in all.
+
+## Web sessions
+
+- **An epoch never comes back.** The session epoch is a hash of the password hash, the TOTP
+  secret and flag, and `SessionGeneration`. Every change that must end sessions bumps the
+  generation in the same profile write, also when the hash changes anyway: turning 2FA on and off
+  again would otherwise restore the epoch from before, and the cookies with it.
+- **2FA setup needs the account password**, and the setup cookie carries the user id and the epoch
+  it was issued under; `ConfirmTOTP` refuses it for another user or after any credential change.
+- **A request that keeps running keeps checking.** `RequireAuth` decides once, at the start.
+  A long-lived response must watch `streamContext`, which asks `middleware.SessionStillValid` every
+  30 seconds and ends the stream when the session, or the admin right it started with, is gone.
+- **An unanswering directory hides only the admin right** (`LiveSessionState.AdminUnknown`): the
+  profile's disabled flag, web switch and epoch still apply. An unreadable profile keeps the
+  session without admin rights (SECURITY.md).
+- **Every writer of a profile holds `lockUser`** from the read to the write, and `DeleteUser` holds
+  it until the profile is deleted, which it does first. Writes run only on the leader, so the lock
+  covers all of them except a request that spans a change of leader.
+- `/mail/blob/{hash}` answers `no-store`, as every other route that serves mail does: a cached copy
+  would outlive the ownership check and the session.

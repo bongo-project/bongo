@@ -37,6 +37,11 @@ const (
 type totpPendingPayload struct {
 	Secret string `json:"secret"`
 	Exp    int64  `json:"exp"`
+	// UserID and Epoch tie the setup to the account and the credentials it
+	// was started with, so the cookie cannot be used for another account or
+	// again after either changed.
+	UserID string `json:"uid"`
+	Epoch  string `json:"ep"`
 }
 
 // SecurityHandler handles security settings (TOTP, password change).
@@ -124,7 +129,9 @@ func (h *SecurityHandler) SecuritySettings(w http.ResponseWriter, r *http.Reques
 	templ.Handler(templates.SecuritySettings(view.TotpEnabled, email, flashText(r), view)).ServeHTTP(w, r)
 }
 
-// SetupTOTP generates a new TOTP key and renders the setup page.
+// SetupTOTP generates a new TOTP key and renders the setup page, after the
+// account password: with a session alone, whoever copied the cookie could
+// enrol their own authenticator and lock the owner out.
 func (h *SecurityHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
 
@@ -134,6 +141,13 @@ func (h *SecurityHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, totpAlreadyEnabledRedirect, http.StatusSeeOther)
 		return
 	}
+
+	defer lockUser(userID)()
+	profile, ok := h.reauthenticate(w, r, userID, email, r.FormValue("password"), securityPath)
+	if !ok {
+		return
+	}
+	h.succeed(r, email)
 
 	key, err := auth.GenerateTOTP(email)
 	if err != nil {
@@ -155,7 +169,7 @@ func (h *SecurityHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store pending secret in a signed cookie (10 min TTL).
-	h.setTOTPPendingCookie(w, key.Secret())
+	h.setTOTPPendingCookie(w, key.Secret(), userID, profileEpoch(profile))
 
 	manualKey := key.Secret()
 	errMsg := r.URL.Query().Get("error")
@@ -180,15 +194,15 @@ func (h *SecurityHandler) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 	code := r.FormValue("code")
 
 	// Get pending secret from signed cookie.
-	secret, err := h.getTOTPPendingCookie(r)
-	if err != nil {
+	pending, err := h.getTOTPPendingCookie(r)
+	if err != nil || pending.UserID != userID {
 		http.Redirect(w, r, withFlash("/settings/security", flashSecuritySetupExpired), http.StatusSeeOther)
 		return
 	}
 
 	// Validate code against pending secret. The matched step is recorded below
 	// so the setup code cannot then be replayed to log in or re-authenticate.
-	setupStep, valid := auth.ValidateTOTPStep(secret, code, time.Now(), 0)
+	setupStep, valid := auth.ValidateTOTPStep(pending.Secret, code, time.Now(), 0)
 	if !valid {
 		// Re-render setup page with error.
 		// Re-generate QR code from the pending secret.
@@ -211,8 +225,15 @@ func (h *SecurityHandler) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The setup belongs to the credentials it was started with: not to those
+	// after a password change, and not to a later enrolment.
+	if pending.Epoch != profileEpoch(profile) {
+		http.Redirect(w, r, withFlash("/settings/security", flashSecuritySetupExpired), http.StatusSeeOther)
+		return
+	}
+
 	// Decode base32 secret to bytes for storage.
-	secretBytes, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	secretBytes, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(pending.Secret)
 	if err != nil {
 		http.Error(w, "Failed to decode TOTP secret", http.StatusInternalServerError)
 		return
@@ -220,6 +241,9 @@ func (h *SecurityHandler) ConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 	profile.TotpSecret = secretBytes
 	profile.TotpEnabled = true
 	profile.TotpLastStep = setupStep
+	// So that no later change can bring back an epoch from before: turning 2FA
+	// off would otherwise revive the sessions this enrolment ends.
+	profile.SessionGeneration++
 
 	// Generate recovery codes.
 	plaintextCodes, hashedCodes, err := auth.GenerateRecoveryCodes(8)
@@ -281,6 +305,7 @@ func (h *SecurityHandler) DisableTOTP(w http.ResponseWriter, r *http.Request) {
 	profile.TotpEnabled = false
 	profile.RecoveryCodes = nil
 	profile.RequireAppPasswords = false
+	profile.SessionGeneration++ // see ConfirmTOTP
 
 	if err := h.saveProfile(userID, profile); err != nil {
 		http.Error(w, "Failed to save profile", http.StatusInternalServerError)
@@ -429,8 +454,12 @@ func (h *SecurityHandler) reissueSessionCookie(w http.ResponseWriter, r *http.Re
 	if err != nil || data.UserID != userID {
 		return
 	}
-	epoch := security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration)
-	http.SetCookie(w, middleware.ReissueSessionCookie(h.sessionSecret, *data, h.tlsEnabled, epoch))
+	http.SetCookie(w, middleware.ReissueSessionCookie(h.sessionSecret, *data, h.tlsEnabled, profileEpoch(profile)))
+}
+
+// profileEpoch is the session epoch of the profile's current credentials.
+func profileEpoch(p *bongov1.UserProfile) string {
+	return security.SessionEpoch(p.PasswordHash, p.TotpSecret, p.TotpEnabled, p.SessionGeneration)
 }
 
 var totpAlreadyEnabledRedirect = withFlash("/settings/security", flashSecurity2FAAlreadyEnabled)
@@ -536,9 +565,11 @@ func (h *SecurityHandler) saveProfile(userID string, profile *bongov1.UserProfil
 	return h.applier.ApplyCommand(cmd, 5*time.Second)
 }
 
-func (h *SecurityHandler) setTOTPPendingCookie(w http.ResponseWriter, secret string) {
+func (h *SecurityHandler) setTOTPPendingCookie(w http.ResponseWriter, secret, userID, epoch string) {
 	payload := totpPendingPayload{
 		Secret: secret,
+		UserID: userID,
+		Epoch:  epoch,
 		Exp:    time.Now().Add(totpPendingCookieTTL).Unix(),
 	}
 
@@ -556,27 +587,27 @@ func (h *SecurityHandler) setTOTPPendingCookie(w http.ResponseWriter, secret str
 	})
 }
 
-func (h *SecurityHandler) getTOTPPendingCookie(r *http.Request) (string, error) {
+func (h *SecurityHandler) getTOTPPendingCookie(r *http.Request) (*totpPendingPayload, error) {
 	cookie, err := r.Cookie(totpPendingCookieName)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	data, err := middleware.VerifyValue(h.sessionSecret, middleware.TOTPSetupCookiePurpose, cookie.Value)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	var payload totpPendingPayload
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if time.Now().Unix() > payload.Exp {
-		return "", http.ErrNoCookie
+		return nil, http.ErrNoCookie
 	}
 
-	return payload.Secret, nil
+	return &payload, nil
 }
 
 func (h *SecurityHandler) clearTOTPPendingCookie(w http.ResponseWriter) {

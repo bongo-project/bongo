@@ -157,6 +157,7 @@
   "admin.errAliasTargetIsAlias": "o destino do alias também é um alias",
   "admin.errAliasTargetNotHosted": "o destino do alias não é um domínio hospedado",
   "admin.errCountAdminsFailed": "Não foi possível contar os administradores, portanto nada foi alterado. Tente novamente.",
+  "admin.errDeleteUserFailed": "Não foi possível excluir o usuário. Tente novamente.",
   "admin.errEmailRequired": "o e-mail é obrigatório",
   "admin.errFeatureUnknown": "recurso desconhecido",
   "admin.errFeaturesNotPerson": "somente uma conta de pessoa tem recursos e limites",

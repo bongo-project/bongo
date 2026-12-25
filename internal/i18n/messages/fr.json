@@ -1728,6 +1728,7 @@
   "admin.errLimitsInvalid": "les limites ne sont pas valides : utilisez des nombres entiers dans les plages indiquées et gardez les destinataires par heure au moins égaux aux destinataires par message",
   "admin.errLimitsAboveGlobal": "un administrateur de domaine ne peut pas définir une limite supérieure à la valeur globale",
   "admin.errCountAdminsFailed": "Les administrateurs n'ont pas pu être comptés, donc rien n'a été modifié. Réessayez.",
+  "admin.errDeleteUserFailed": "L'utilisateur n'a pas pu être supprimé. Veuillez réessayer.",
   "flash.userFeaturesSaved": "Fonctionnalités et limites enregistrées",
   "flash.cannotDisableLastAdminWeb": "Impossible de désactiver l'accès web du dernier administrateur pouvant se connecter",
   "admin.err2faResetFailed": "Échec de la réinitialisation de l'authentification à deux facteurs.",

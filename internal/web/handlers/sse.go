@@ -28,23 +28,38 @@ func disableStreamTimeouts(w http.ResponseWriter) {
 	_ = rc.SetReadDeadline(time.Time{})
 }
 
+// sessionCheckInterval is how often a stream checks that its session still
+// stands. A variable so tests need not wait.
+var sessionCheckInterval = 30 * time.Second
+
 // streamContext returns the context a long-lived stream should watch: it ends
-// when the client goes away or when the server starts shutting down.
+// when the client goes away, when the server starts shutting down, or within
+// sessionCheckInterval of the session ending (logout, a changed password, a
+// disabled or deleted account, lost admin rights, expiry). RequireAuth checks
+// the session only when a request starts, so every stream must watch this
+// context.
 // http.Server.Shutdown waits for active requests and does not cancel them, so
 // a stream that watched only r.Context() held every shutdown for the full
 // drain timeout while a browser tab was open. Container runtimes give 10s
 // before SIGKILL, which then landed before Raft and the stores were closed.
 func streamContext(r *http.Request) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
-	done := middleware.ServerShutdown(r.Context())
-	if done == nil {
-		return ctx, cancel
-	}
+	done := middleware.ServerShutdown(r.Context()) // nil blocks for ever
 	go func() {
-		select {
-		case <-done:
-			cancel()
-		case <-ctx.Done():
+		defer cancel()
+		tick := time.NewTicker(sessionCheckInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if !middleware.SessionStillValid(r.Context()) {
+					return
+				}
+			}
 		}
 	}()
 	return ctx, cancel

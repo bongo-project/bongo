@@ -456,7 +456,8 @@ func sessionStateFromProfile(get func([]byte) ([]byte, error), logger *slog.Logg
 // sessionStateWithDirectory is sessionStateFromProfile that also consults the
 // directory for a directory account: removed or filtered out there ends the
 // session (Missing, as for a deleted profile), an unknown directory state
-// keeps it without admin rights (the existing state-unavailable path), and
+// keeps it without admin rights (AdminUnknown) while the profile's disabled
+// flag, web switch and session epoch still apply, and
 // with an admin group the live admin right is the stored flag AND the cached
 // group membership, so removal from the group bites without any write.
 func sessionStateWithDirectory(get func([]byte) ([]byte, error), logger *slog.Logger, userID string, dir directoryStater) middleware.LiveSessionState {
@@ -481,31 +482,35 @@ func sessionStateWithDirectory(get func([]byte) ([]byte, error), logger *slog.Lo
 		logger.Warn("session: profile unreadable, keeping session without admin", "user_id", userID, "error", err)
 		return middleware.LiveSessionState{}
 	}
-	isAdmin := profile.IsAdmin
-	if profile.AuthSource == auth.AuthSourceLDAP {
-		if dir == nil {
-			logger.Warn("session: directory account without a directory, keeping session without admin", "user_id", userID)
-			return middleware.LiveSessionState{}
-		}
-		st, err := dir.DirectoryState(&profile)
-		if err != nil {
-			logger.Warn("session: directory state unavailable, keeping session without admin", "user_id", userID)
-			return middleware.LiveSessionState{}
-		}
-		if !st.Found {
-			logger.Debug("session: directory entry gone, revoking", "user_id", userID)
-			return middleware.LiveSessionState{Missing: true}
-		}
-		isAdmin = isAdmin && st.Admin
-	}
-	return middleware.LiveSessionState{
+	live := middleware.LiveSessionState{
 		Found: true,
 		// Web switched off ends the session like a disabled account.
 		Disabled:         profile.Disabled || store.FeatureDisabled(&profile, store.FeatureWeb),
-		IsAdmin:          isAdmin,
+		IsAdmin:          profile.IsAdmin,
 		Epoch:            security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration),
 		DisabledFeatures: profile.DisabledFeatures,
 	}
+	if profile.AuthSource != auth.AuthSourceLDAP {
+		return live
+	}
+	// What the profile says binds whatever the directory answers, or does not.
+	if dir == nil {
+		logger.Warn("session: directory account without a directory, keeping session without admin", "user_id", userID)
+		live.IsAdmin, live.AdminUnknown = false, true
+		return live
+	}
+	st, err := dir.DirectoryState(&profile)
+	if err != nil {
+		logger.Warn("session: directory state unavailable, keeping session without admin", "user_id", userID)
+		live.IsAdmin, live.AdminUnknown = false, true
+		return live
+	}
+	if !st.Found {
+		logger.Debug("session: directory entry gone, revoking", "user_id", userID)
+		return middleware.LiveSessionState{Missing: true}
+	}
+	live.IsAdmin = live.IsAdmin && st.Admin
+	return live
 }
 
 // Ready implements handlers.ReadinessChecker.

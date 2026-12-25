@@ -1728,6 +1728,7 @@
   "admin.errLimitsInvalid": "Die Limits sind ungültig: Verwenden Sie ganze Zahlen im angezeigten Bereich, und Empfänger pro Stunde dürfen nicht unter den Empfängern pro Nachricht liegen",
   "admin.errLimitsAboveGlobal": "Ein Domain-Administrator darf kein Limit über dem globalen Wert setzen",
   "admin.errCountAdminsFailed": "Die Administratoren konnten nicht gezählt werden, daher wurde nichts geändert. Versuchen Sie es erneut.",
+  "admin.errDeleteUserFailed": "Der Benutzer konnte nicht gelöscht werden. Bitte versuchen Sie es erneut.",
   "flash.userFeaturesSaved": "Funktionen und Limits gespeichert",
   "flash.cannotDisableLastAdminWeb": "Der Webzugang des letzten Administrators, der sich anmelden kann, lässt sich nicht abschalten",
   "admin.err2faResetFailed": "Die Zwei-Faktor-Authentifizierung konnte nicht zurückgesetzt werden.",

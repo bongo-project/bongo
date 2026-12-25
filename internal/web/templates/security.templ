@@ -226,6 +226,7 @@ templ SecuritySettings(totpEnabled bool, email string, flash string, apps AppPas
 									</div>
 								</div>
 								<form method="post" action="/settings/security/totp/setup">
+									@reauthFields("totp_setup", false)
 									<button type="submit" class="btn-primary">{ t(ctx, "security.setupTwoFactor") }</button>
 								</form>
 							}

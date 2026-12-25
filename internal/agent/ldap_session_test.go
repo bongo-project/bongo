@@ -138,8 +138,51 @@ func TestUnknownDirectoryStateKeepsSessionWithoutAdmin(t *testing.T) {
 		t.Fatalf("session must survive a directory outage: %d", rr.Code)
 	}
 	*ran = false
-	if rr := serveSession(admin, c); *ran || rr.Code == http.StatusOK {
-		t.Fatalf("admin rights must not survive an unknown directory state: %d", rr.Code)
+	if rr := serveSession(admin, c); *ran || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("admin rights with an unknown directory state: %d ran=%v, want 503", rr.Code, *ran)
+	}
+	if st := sessionStateWithDirectory(a.Store.Get, nil, "eve", nil); !st.Found || st.IsAdmin || !st.AdminUnknown {
+		t.Errorf("no directory wired: %+v, want the profile's state without the admin right", st)
+	}
+}
+
+// The local record is known when the directory is not: what it says binds.
+func TestUnknownDirectoryStateStillAppliesTheProfile(t *testing.T) {
+	for name, change := range map[string]func(p *bongov1.UserProfile){
+		"disabled":      func(p *bongov1.UserProfile) { p.Disabled = true },
+		"epoch changed": func(p *bongov1.UserProfile) { p.SessionGeneration++ },
+		"web off":       func(p *bongov1.UserProfile) { p.DisabledFeatures = []string{store.FeatureWeb} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, srv, clock := newLDAPSessionAgent(t, true)
+			user, _, ran := ldapSessionHandlers(a)
+			epoch := a.userSessionState("eve").Epoch
+			c := middleware.CreateSessionCookie(sessionTestSecret, "eve", "eve@example.com", false, false, false, epoch)
+			srv.Close()
+			*clock = clock.Add(ldapauth.CacheTTL + time.Second)
+			if rr := serveSession(user, c); rr.Code != http.StatusOK || !*ran {
+				t.Fatalf("before the change: %d ran=%v", rr.Code, *ran)
+			}
+
+			key := []byte("/user/eve/profile")
+			raw, err := a.Store.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p bongov1.UserProfile
+			if err := proto.Unmarshal(raw, &p); err != nil {
+				t.Fatal(err)
+			}
+			change(&p)
+			if raw, err = proto.Marshal(&p); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Store.Set(key, raw); err != nil {
+				t.Fatal(err)
+			}
+			*ran = false
+			assertRevoked(t, serveSession(user, c), *ran)
+		})
 	}
 }
 

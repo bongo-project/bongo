@@ -21,6 +21,7 @@ const (
 	adminKey            contextKey = "isAdmin"
 	stateUnavailableKey contextKey = "sessionStateUnavailable"
 	disabledFeaturesKey contextKey = "disabledFeatures"
+	sessionValidKey     contextKey = "sessionValid"
 
 	cookieName        = "bongo_session"
 	pendingCookieName = "bongo_2fa_pending"
@@ -76,10 +77,15 @@ type LiveSessionState struct {
 	Found bool
 	// Missing means the account no longer exists (profile not found): revoke.
 	// A separate field so the zero value means "store error", not "deleted".
-	Missing  bool
-	Disabled bool
-	IsAdmin  bool
-	Epoch    string
+	Missing bool
+	// AdminUnknown means the profile was read but whether the account is an
+	// admin could not be settled (the directory did not answer). IsAdmin is
+	// then false and admin gates answer 503; Disabled, Epoch and
+	// DisabledFeatures are known and bind as always.
+	AdminUnknown bool
+	Disabled     bool
+	IsAdmin      bool
+	Epoch        string
 	// DisabledFeatures are the switches an admin turned off for the account
 	// (store.Feature*), carried into the request context so a gated route
 	// needs no second profile read.
@@ -198,14 +204,13 @@ func RequireAuth(secret []byte, stateFn func(userID string) LiveSessionState) fu
 					return
 				}
 				if st.Found {
-					// Disabled account, or credentials changed since this
-					// session was issued -> revoke immediately.
-					if st.Disabled || (data.Epoch != "" && st.Epoch != "" && data.Epoch != st.Epoch) {
+					if st.revokes(data) {
 						http.SetCookie(w, ClearSessionCookie())
 						redirectToLogin(w, r)
 						return
 					}
-					isAdmin = st.IsAdmin
+					isAdmin = st.IsAdmin && !st.AdminUnknown
+					stateUnavailable = st.AdminUnknown
 					disabledFeatures = st.DisabledFeatures
 				} else {
 					isAdmin = false
@@ -220,9 +225,44 @@ func RequireAuth(secret []byte, stateFn func(userID string) LiveSessionState) fu
 				ctx = context.WithValue(ctx, stateUnavailableKey, true)
 			}
 			ctx = context.WithValue(ctx, disabledFeaturesKey, disabledFeatures)
+			ctx = context.WithValue(ctx, sessionValidKey, func() bool {
+				return sessionStands(data, isAdmin, stateFn)
+			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// revokes reports whether the live state ends the session: the account is
+// disabled, or its credentials changed since the session was issued.
+func (st LiveSessionState) revokes(data *SessionData) bool {
+	return st.Disabled || (data.Epoch != "" && st.Epoch != "" && data.Epoch != st.Epoch)
+}
+
+// sessionStands is RequireAuth's decision made again for a request that is
+// still running. wasAdmin is what the request was admitted with: losing the
+// admin right ends it too, because its handler checked that right once. A
+// store error keeps an ordinary session, as in RequireAuth.
+func sessionStands(data *SessionData, wasAdmin bool, stateFn func(userID string) LiveSessionState) bool {
+	if time.Now().Unix() > data.Exp {
+		return false
+	}
+	if stateFn == nil {
+		return true
+	}
+	st := stateFn(data.UserID)
+	if st.Missing || (st.Found && st.revokes(data)) {
+		return false
+	}
+	return !wasAdmin || (st.Found && st.IsAdmin && !st.AdminUnknown)
+}
+
+// SessionStillValid reports whether the session that started this request is
+// still good. A long-lived response must ask it regularly (see streamContext in
+// the handlers). Without RequireAuth in the chain it is always true.
+func SessionStillValid(ctx context.Context) bool {
+	valid, ok := ctx.Value(sessionValidKey).(func() bool)
+	return !ok || valid()
 }
 
 // redirectToLogin sends the client to /login. For HTMX requests it uses the

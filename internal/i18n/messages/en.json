@@ -1728,6 +1728,7 @@
   "admin.errLimitsInvalid": "the limits are not valid: use whole numbers within the ranges shown, and keep recipients per hour at or above recipients per message",
   "admin.errLimitsAboveGlobal": "a domain administrator may not set a limit above the global value",
   "admin.errCountAdminsFailed": "The administrators could not be counted, so nothing was changed. Try again.",
+  "admin.errDeleteUserFailed": "The user could not be deleted. Please try again.",
   "flash.userFeaturesSaved": "Features and limits saved",
   "flash.cannotDisableLastAdminWeb": "Cannot switch off web access for the last administrator who can sign in",
   "admin.err2faResetFailed": "failed to reset two-factor authentication",
