@@ -1317,9 +1317,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	r.Get("/health/ready", health.Ready)
 	// /metrics is control-plane data; gate it to private/loopback clients at the
 	// code layer so exposure never depends on the reverse proxy's IP allow-list alone.
-	// Dev serves plain HTTP without a proxy.
-	behindProxy := a.Config.Web.BehindTLSProxy || a.Config.Web.PlainHTTP && a.Config.Server.Role != "dev"
-	r.With(middleware.PrivateOnly(behindProxy)).Handle("/metrics", observability.Handler())
+	r.With(middleware.PrivateOnly(behindProxy(a.Config))).Handle("/metrics", observability.Handler())
 
 	sessionSecret, err := a.initInternalSecret()
 	if err != nil {
@@ -6252,6 +6250,13 @@ func (h *caldavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	serveDAVBody(w, r, h.budget, h.logger, userID, next)
 }
 
+// behindProxy reports whether the configuration says that a proxy is in front of
+// the web server. Plain HTTP is for that case, except in dev mode, which always
+// uses it.
+func behindProxy(cfg *config.Config) bool {
+	return cfg.Web.BehindTLSProxy || cfg.Web.PlainHTTP && cfg.Server.Role != "dev"
+}
+
 // newHTTPServer builds the web/health listener. ErrorLog routes net/http's
 // own messages (TLS handshake failures, handler panics) into slog. Every
 // request context carries a channel that closes when Shutdown starts
@@ -6266,6 +6271,7 @@ func newHTTPServer(addr string, h http.Handler, logger *slog.Logger) *http.Serve
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          observability.HTTPLibraryLogger(logger),
 		BaseContext: func(net.Listener) context.Context {
 			return middleware.WithServerShutdown(context.Background(), shutdown)
@@ -6285,6 +6291,7 @@ func newRedirectServer(addr string, h http.Handler, logger *slog.Logger) *http.S
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          observability.HTTPLibraryLogger(logger),
 	}
 }

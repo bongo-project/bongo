@@ -30,14 +30,38 @@ type ReauthLimiter interface {
 // of one TOTP code cannot both pass before either records it. It does not
 // cover a second node or a follower that has not yet applied the previous
 // write; a Raft compare-and-set would be needed for that.
-var userLocks sync.Map // userID -> *sync.Mutex
+var userLocks = struct {
+	sync.Mutex
+	held map[string]*userLock
+}{held: map[string]*userLock{}}
+
+// userLock is in the map only while someone holds it or waits for it: the id
+// can come from the address of a request.
+type userLock struct {
+	sync.Mutex
+	users int
+}
 
 // lockUser takes the per-user lock and returns its unlock function.
 func lockUser(userID string) func() {
-	m, _ := userLocks.LoadOrStore(userID, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	userLocks.Lock()
+	l := userLocks.held[userID]
+	if l == nil {
+		l = &userLock{}
+		userLocks.held[userID] = l
+	}
+	l.users++
+	userLocks.Unlock()
+
+	l.Lock()
+	return func() {
+		l.Unlock()
+		userLocks.Lock()
+		defer userLocks.Unlock()
+		if l.users--; l.users == 0 {
+			delete(userLocks.held, userID)
+		}
+	}
 }
 
 // consumeSecondFactor checks code as a TOTP code newer than the last one used,

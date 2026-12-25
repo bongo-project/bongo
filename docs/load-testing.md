@@ -264,7 +264,7 @@ ssh -N -L 9443:127.0.0.1:8443 user@$SERVER
 curl -ks https://127.0.0.1:9443/metrics | head
 ```
 
-If `web.behind_tls_proxy` is set while `server.trusted_proxies` is empty,
+If `web.behind_tls_proxy` or `web.plain_http` is set while `server.trusted_proxies` is empty,
 `/metrics` answers 403 to everyone. The test config sets neither.
 
 The seed subcommand needs a second tunnel to the control listener, which binds

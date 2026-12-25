@@ -3207,7 +3207,12 @@ func composeAdminUserEmail(rawEmail, rawUsername, rawDomain string, domains []te
 	return email, nil
 }
 
+// validEmailAddress reports whether email is one plain address of at most 254
+// bytes (RFC 5321 section 4.5.3.1.3, without the angle brackets).
 func validEmailAddress(email string) bool {
+	if len(email) > 254 {
+		return false
+	}
 	addr, err := mail.ParseAddress(email)
 	return err == nil && addr.Address == email && strings.Contains(email, "@")
 }

@@ -130,3 +130,15 @@ with every unknown key.
   gone or a newer policy cannot be fetched. It is fetched again after 7 days, and a failed
   fetch is remembered for 5 minutes. The cache is in memory: a restart forgets it. The
   policy host is reached under the same address rule as an MX host.
+
+## Filter rule limits (`internal/rules/limits.go`)
+
+- A user has at most 100 rules; a rule has at most 20 conditions, 10 actions, 20 tags per tag
+  action and a 255-byte name. The save path refuses more. Rules stored before these limits
+  still run.
+- A `matches` pattern is checked when it is saved: valid, and at most 5,000 instructions,
+  estimated from the parsed expression before anything is compiled. A stored pattern beyond
+  that never matches. Patterns see the first 8 KiB of a value.
+- All rules of a user share a fixed amount of work per message. It counts steps, not time, so
+  the answer does not depend on how busy the server is. When it is used up no condition is
+  true, that rule and those after it do not run, and a warning names the rule.

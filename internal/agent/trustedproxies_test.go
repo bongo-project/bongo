@@ -221,3 +221,18 @@ func TestSMTPServerBuiltOnlyThroughTrustHelper(t *testing.T) {
 		t.Fatalf("agent.go calls a.newSMTPServer %d times, want 2 (Run and startSMTPAgent)", n)
 	}
 }
+
+func TestBehindProxy(t *testing.T) {
+	for _, tc := range []struct {
+		role                 string
+		plain, behind, wants bool
+	}{
+		{"server", false, false, false}, {"server", true, false, true}, {"server", false, true, true}, {"dev", true, false, false}, {"dev", true, true, true},
+	} {
+		cfg := &config.Config{}
+		cfg.Server.Role, cfg.Web.PlainHTTP, cfg.Web.BehindTLSProxy = tc.role, tc.plain, tc.behind
+		if got := behindProxy(cfg); got != tc.wants {
+			t.Errorf("%+v: %v", tc, got)
+		}
+	}
+}

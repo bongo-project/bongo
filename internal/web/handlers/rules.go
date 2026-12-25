@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
@@ -183,6 +183,7 @@ func (h *RulesHandler) messageSender(userID, mailbox, uidStr string) string {
 // CreateRule processes the new rule form.
 func (h *RulesHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, maxRuleForm)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
@@ -198,7 +199,16 @@ func (h *RulesHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 	rule.UpdatedAt = rule.CreatedAt
 
 	// Set priority to max+1.
-	existing, _ := h.rules.List(userID)
+	defer lockUser(userID)() // so that two requests cannot both take the last place
+	existing, err := h.rules.List(userID)
+	if err != nil {
+		http.Error(w, "Failed to save rule", http.StatusInternalServerError)
+		return
+	}
+	if len(existing) >= rules.MaxRulesPerUser {
+		fwdError(w, r, "rules.errRuleLimit", http.StatusBadRequest)
+		return
+	}
 	var maxPriority int32
 	for _, ex := range existing {
 		if ex.Priority > maxPriority {
@@ -247,6 +257,7 @@ func (h *RulesHandler) UpdateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxRuleForm)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
@@ -298,12 +309,16 @@ func (h *RulesHandler) ReorderRules(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
 	var ruleIDs []string
-	if err := json.NewDecoder(r.Body).Decode(&ruleIDs); err != nil {
-		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &ruleIDs) {
 		return
 	}
 
-	if err := h.rules.Reorder(userID, ruleIDs); err != nil {
+	err := h.rules.Reorder(r.Context(), userID, ruleIDs)
+	if errors.Is(err, rules.ErrRuleOrder) {
+		http.Error(w, "The list of rules has changed", http.StatusConflict)
+		return
+	}
+	if err != nil {
 		http.Error(w, "Failed to reorder", http.StatusInternalServerError)
 		return
 	}
@@ -316,6 +331,10 @@ func (h *RulesHandler) parseRuleForm(r *http.Request) (*bongov1.FilterRule, stri
 		Name:           r.FormValue("name"),
 		Enabled:        r.FormValue("enabled") == "on" || r.FormValue("enabled") == "true",
 		StopProcessing: r.FormValue("stop_processing") == "on",
+	}
+
+	if len(rule.Name) > maxRuleName {
+		return nil, "rules.errNameLong"
 	}
 
 	// "" reads as all; the stored value is always explicit. Anything else is
@@ -346,6 +365,17 @@ func (h *RulesHandler) parseRuleForm(r *http.Request) (*bongov1.FilterRule, stri
 
 // ruleActionTypes are the action types the editor offers.
 var ruleActionTypes = []string{"move", "copy", "forward", "flag", "mark_read", "delete", "tag"}
+
+const (
+	// maxRuleForm bounds the body of the rule form: 20 conditions of 1024 bytes
+	// and 10 actions, URL-encoded, fit easily.
+	maxRuleForm = 256 << 10
+	// maxRuleName bounds the name of a rule in bytes.
+	maxRuleName = 255
+	// maxTypedTags bounds the names in one tag field before they are folded;
+	// what remains is held to store.MaxTagsPerMessage.
+	maxTypedTags = 100
+)
 
 // maxMailboxName bounds a folder name taken from the form.
 const maxMailboxName = store.MaxMailboxNameLen
@@ -390,7 +420,13 @@ func parseRuleActions(form url.Values) ([]*bongov1.FilterAction, string) {
 			}
 			act.Target = addr
 		case "tag":
+			if strings.Count(tagLists[i], ",") >= maxTypedTags {
+				return nil, "rules.errTagLimit"
+			}
 			act.Tags = ruleActionTags(strings.Split(tagLists[i], ","))
+			if len(act.Tags) > store.MaxTagsPerMessage {
+				return nil, "rules.errTagLimit"
+			}
 		}
 		actions = append(actions, act)
 	}

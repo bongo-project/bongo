@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -216,7 +217,7 @@ func TestReorderKeepsActions(t *testing.T) {
 	if err := rs.Save("u1", r); err != nil {
 		t.Fatal(err)
 	}
-	if err := rs.Reorder("u1", []string{"r"}); err != nil {
+	if err := rs.Reorder(context.Background(), "u1", []string{"r"}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := rs.Get("u1", "r")

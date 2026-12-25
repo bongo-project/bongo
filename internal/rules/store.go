@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -111,17 +113,42 @@ func (s *RuleStore) Delete(userID, ruleID string) error {
 	return s.applier.ApplyCommand(cmd, 5*time.Second)
 }
 
+// ErrRuleOrder is returned by Reorder for a list that names a rule twice or one
+// the user does not have. Nothing is written then.
+var ErrRuleOrder = errors.New("the order does not match the user's rules")
+
 // Reorder updates the priority field on each rule to match the given order.
-func (s *RuleStore) Reorder(userID string, ruleIDs []string) error {
-	for i, id := range ruleIDs {
-		rule, err := s.Get(userID, id)
-		if err != nil {
-			return fmt.Errorf("loading rule %s: %w", id, err)
+// Each changed rule is a write of its own: a failure or the end of ctx leaves
+// the earlier ones changed.
+func (s *RuleStore) Reorder(ctx context.Context, userID string, ruleIDs []string) error {
+	list, err := s.List(userID)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]*bongov1.FilterRule, len(list))
+	for _, rule := range list {
+		byID[rule.Id] = rule
+	}
+	ordered := make([]*bongov1.FilterRule, 0, len(list))
+	for _, id := range ruleIDs {
+		rule, ok := byID[id]
+		if !ok {
+			return ErrRuleOrder
+		}
+		delete(byID, id)
+		ordered = append(ordered, rule)
+	}
+	for i, rule := range ordered {
+		if rule.Priority == int32(i+1) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		rule.Priority = int32(i + 1)
 		rule.UpdatedAt = time.Now().Unix()
 		if err := s.Save(userID, rule); err != nil {
-			return fmt.Errorf("saving rule %s: %w", id, err)
+			return fmt.Errorf("saving rule %s: %w", rule.Id, err)
 		}
 	}
 	return nil

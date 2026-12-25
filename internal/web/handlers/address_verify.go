@@ -273,12 +273,11 @@ func (h *AddressVerifyHandler) AddSendAsAddress(w http.ResponseWriter, r *http.R
 		http.Redirect(w, r, "/settings/addresses?error=Address+is+required", http.StatusSeeOther)
 		return
 	}
-	atIdx := strings.LastIndex(address, "@")
-	if atIdx <= 0 || atIdx == len(address)-1 {
+	if !validEmailAddress(address) {
 		http.Redirect(w, r, "/settings/addresses?error=Invalid+email+address", http.StatusSeeOther)
 		return
 	}
-	domain := address[atIdx+1:]
+	domain := domainFromEmail(address)
 
 	hosted, hErr := domainHostedLocally(h.pebble, domain)
 	if hErr != nil {
@@ -408,6 +407,10 @@ func (h *AddressVerifyHandler) sendAsAddRedirect(w http.ResponseWriter, r *http.
 func (h *AddressVerifyHandler) RequestVerification(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
 	address := strings.ToLower(strings.TrimSpace(pathParam(r, "address")))
+	if !validEmailAddress(address) {
+		http.Error(w, "invalid email address", http.StatusBadRequest)
+		return
+	}
 
 	if h.addresses == nil || h.verifyStore == nil {
 		http.Error(w, "address store not available", http.StatusInternalServerError)
@@ -526,6 +529,10 @@ func (h *AddressVerifyHandler) RequestVerification(w http.ResponseWriter, r *htt
 func (h *AddressVerifyHandler) SubmitCode(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 	address := strings.ToLower(strings.TrimSpace(pathParam(r, "address")))
+	if !validEmailAddress(address) {
+		http.Error(w, "invalid email address", http.StatusBadRequest)
+		return
+	}
 
 	if h.addresses == nil || h.verifyStore == nil {
 		http.Error(w, "address store not available", http.StatusInternalServerError)

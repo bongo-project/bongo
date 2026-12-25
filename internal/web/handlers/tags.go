@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -104,8 +103,7 @@ func (h *TagsHandler) CreateTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
 	var req createTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -142,8 +140,7 @@ func (h *TagsHandler) UpdateTag(w http.ResponseWriter, r *http.Request) {
 	currentName := pathParam(r, "name")
 
 	var req updateTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -335,6 +332,9 @@ func normaliseTagInput(name string) (string, error) {
 
 // normaliseTagInputs applies normaliseTagInput to each name.
 func normaliseTagInputs(names []string) ([]string, error) {
+	if len(names) > store.MaxTagsPerMessage {
+		return nil, fmt.Errorf("at most %d tags at a time", store.MaxTagsPerMessage)
+	}
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		folded, err := normaliseTagInput(name)

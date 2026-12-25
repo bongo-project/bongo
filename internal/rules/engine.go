@@ -1,12 +1,9 @@
 package rules
 
 import (
-	"context"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 
@@ -14,7 +11,9 @@ import (
 )
 
 // Engine evaluates filter rules against inbound messages.
-type Engine struct{}
+type Engine struct {
+	patterns patternCache
+}
 
 // NewEngine creates a new rule evaluation engine.
 func NewEngine() *Engine {
@@ -36,11 +35,12 @@ func SetActions(rule *bongov1.FilterRule, actions []*bongov1.FilterAction) {
 // nil. It answers "does this rule match this message" for the rule tester; the
 // delivery pipeline uses MatchingRules, which honours stop_processing.
 func (e *Engine) Evaluate(rules []*bongov1.FilterRule, msg *Message) *bongov1.FilterAction {
+	ev := e.evaluate(msg)
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
 		}
-		if matchConditions(rule, msg) {
+		if ev.matchConditions(rule) {
 			if acts := Actions(rule); len(acts) > 0 {
 				return acts[0]
 			}
@@ -52,14 +52,19 @@ func (e *Engine) Evaluate(rules []*bongov1.FilterRule, msg *Message) *bongov1.Fi
 
 // MatchingRules returns the enabled rules that match, in the order given (the
 // caller sorts by priority). It stops after the first matching rule with
-// stop_processing set, which is included.
+// stop_processing set, which is included, and at the rule that uses up the work
+// allowed for one message, which is not.
 func (e *Engine) MatchingRules(rules []*bongov1.FilterRule, msg *Message) []*bongov1.FilterRule {
 	var matched []*bongov1.FilterRule
+	ev := e.evaluate(msg)
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
 		}
-		if !matchConditions(rule, msg) {
+		if !ev.matchConditions(rule) {
+			if ev.spent(rule.Id) {
+				break
+			}
 			continue
 		}
 		matched = append(matched, rule)
@@ -78,13 +83,13 @@ const MatchAny = "any"
 // matchConditions reports whether a rule's conditions hold for a message. Both
 // Evaluate (the rule tester) and MatchingRules (delivery) use it. A rule with
 // no conditions never matches, in either mode.
-func matchConditions(rule *bongov1.FilterRule, msg *Message) bool {
+func (ev *evaluation) matchConditions(rule *bongov1.FilterRule) bool {
 	if len(rule.Conditions) == 0 {
 		return false
 	}
 	anyOf := rule.Match == MatchAny
 	for _, cond := range rule.Conditions {
-		ok := matchCondition(cond, msg)
+		ok := ev.matchCondition(cond)
 		if anyOf && ok {
 			return true
 		}
@@ -95,11 +100,11 @@ func matchConditions(rule *bongov1.FilterRule, msg *Message) bool {
 	return !anyOf
 }
 
-func matchCondition(cond *bongov1.Condition, msg *Message) bool {
+func (ev *evaluation) matchCondition(cond *bongov1.Condition) bool {
 	if strings.EqualFold(cond.Field, FieldMIMEType) {
-		return matchMIMEType(cond, msg.MIMETypes)
+		return ev.matchMIMEType(cond, ev.msg.MIMETypes)
 	}
-	return matchOperator(cond.Operator, resolveField(cond.Field, msg), cond.Value)
+	return ev.matchOperator(cond.Operator, resolveField(cond.Field, ev.msg), cond.Value)
 }
 
 // FieldMIMEType is the condition field matched against the content type of
@@ -114,9 +119,8 @@ const HeaderPrefix = "header:"
 // matchMIMEType holds when any part type satisfies the condition. Only equals,
 // contains and matches are honoured: under any-part semantics not_contains is
 // almost always true, and an unknown operator must never widen a rule. A
-// matches pattern is compiled once, case-insensitively, and tried against
-// every part.
-func matchMIMEType(cond *bongov1.Condition, types []string) bool {
+// matches pattern ignores case and is tried against every part.
+func (ev *evaluation) matchMIMEType(cond *bongov1.Condition, types []string) bool {
 	var match func(string) bool
 	switch strings.ToLower(cond.Operator) {
 	case "equals":
@@ -127,11 +131,7 @@ func matchMIMEType(cond *bongov1.Condition, types []string) bool {
 	case "matches":
 		// Part types are lowercase; ignore case so a pattern with capitals
 		// behaves like equals and contains.
-		re := compileWithTimeout("(?i)" + cond.Value)
-		if re == nil {
-			return false
-		}
-		match = re.MatchString
+		match = func(t string) bool { return ev.match("(?i)"+cond.Value, t) }
 	default:
 		return false
 	}
@@ -168,8 +168,12 @@ func resolveField(field string, msg *Message) string {
 	}
 }
 
-func matchOperator(operator, fieldValue, condValue string) bool {
-	switch strings.ToLower(operator) {
+func (ev *evaluation) matchOperator(operator, fieldValue, condValue string) bool {
+	operator = strings.ToLower(operator)
+	if operator != "matches" && !ev.spend(2*(len(fieldValue)+1)) {
+		return false
+	}
+	switch operator {
 	case "contains":
 		return strings.Contains(strings.ToLower(fieldValue), strings.ToLower(condValue))
 	case "not_contains":
@@ -177,43 +181,13 @@ func matchOperator(operator, fieldValue, condValue string) bool {
 	case "equals":
 		return strings.EqualFold(fieldValue, condValue)
 	case "matches":
-		return regexpMatch(condValue, fieldValue)
+		return ev.match(condValue, fieldValue)
 	case "greater_than":
 		return numericCompare(fieldValue, condValue, func(a, b int64) bool { return a > b })
 	case "less_than":
 		return numericCompare(fieldValue, condValue, func(a, b int64) bool { return a < b })
 	default:
 		return false
-	}
-}
-
-func regexpMatch(pattern, value string) bool {
-	re := compileWithTimeout(pattern)
-	return re != nil && re.MatchString(value)
-}
-
-// compileWithTimeout compiles pattern, giving up after 100ms to prevent ReDoS,
-// and returns nil on a bad pattern or a timeout. Callers that test several
-// values compile once and reuse the result.
-func compileWithTimeout(pattern string) *regexp.Regexp {
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	done := make(chan *regexp.Regexp, 1)
-	go func() {
-		re, err := regexp.Compile(pattern)
-		if err != nil {
-			done <- nil
-			return
-		}
-		done <- re
-	}()
-
-	select {
-	case re := <-done:
-		return re
-	case <-ctx.Done():
-		return nil
 	}
 }
 
@@ -242,5 +216,5 @@ const (
 // ignores stop_processing: a run on existing mail judges one rule on its own.
 // It uses the same condition matching as delivery.
 func (e *Engine) Matches(rule *bongov1.FilterRule, msg *Message) bool {
-	return matchConditions(rule, msg)
+	return e.evaluate(msg).matchConditions(rule)
 }

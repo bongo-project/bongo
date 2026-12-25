@@ -140,8 +140,9 @@ empty list. Operators behind a proxy must set it to the proxy's address. If you
 list a whole container network rather than the proxy's own `/32`, any container on
 that network can still forge client IPs. With `web.behind_tls_proxy` set and no
 trusted proxy, forwarded headers are ignored: rate limits and lockout see the
-proxy's IP and `/metrics` sees a private address, so keep the proxy-level
-restriction on `/metrics`.
+proxy's IP. `/metrics` then answers 403 to everyone; so it does with
+`web.plain_http` and no trusted proxy. It has no login of its own: behind a NAT
+that hides client addresses it sees private ones, so block `/metrics` there.
 
 **Query-string messages.** `flash` carries only allow-listed keys and is
 translated: an unknown key, free text or more than three values shows no banner.

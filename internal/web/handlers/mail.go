@@ -2005,8 +2005,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req messageTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -2250,8 +2249,11 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
 	var req bulkTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, bulkFormMaxBytes, &req) {
+		return
+	}
+	if len(req.MessageIDs) > maxBulkTargets {
+		http.Error(w, "Too many messages selected", http.StatusBadRequest)
 		return
 	}
 

@@ -466,7 +466,8 @@ pop3 {
 
 # -----------------------------------------------------------------------------
 # web — HTMX web UI and admin. Also serves /metrics on this port, answered only
-# to loopback, private and link-local clients.
+# to loopback, private and link-local clients. Behind a proxy (plain_http or
+# behind_tls_proxy) that needs server.trusted_proxies; without it nobody is answered.
 # -----------------------------------------------------------------------------
 web {
   enabled = true   # currently unused: nothing reads it; the web UI always runs
