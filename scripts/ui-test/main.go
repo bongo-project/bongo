@@ -124,6 +124,9 @@ func main() {
 	// Phase 14: Settings > Folders search and tree state
 	phase14Folders(c, alicePage)
 
+	// Dragging messages onto a folder
+	phaseDrag(c, alicePage)
+
 	c.report()
 
 	if c.failed > 0 {

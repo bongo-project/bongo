@@ -60,7 +60,7 @@ var jsMessageIDs = []string{
 	"js.shortcutNextMessage", "js.shortcutPrevMessage", "js.shortcutOpenMessage", "js.shortcutReply",
 	"js.shortcutDelete", "js.shortcutArchive", "js.shortcutToggleStar", "js.shortcutToggleRead", "js.shortcutFocusSearch", "js.shortcutFocusSearchK", "js.shortcutCompose",
 	"js.shortcutCloseModal", "js.shortcutShowHelp", "js.close", "js.contentLoaded", "js.logConnecting",
-	"js.logConnected", "js.logConnectionLost",
+	"js.logConnected", "js.logConnectionLost", "js.actionFailed",
 }
 
 // i18nJSON returns a JSON object mapping each bongo.js message key to its

@@ -30,7 +30,7 @@ func TestHeaderViewActionsTargetTheRowsRealMailbox(t *testing.T) {
 		"deleteRow":       funcBody(t, js, "deleteRow"),
 		"context menu":    js[strings.Index(js, "openContextMenu(event"):],
 		"keyboard reply":  js[strings.Index(js, "case 'reply':"):],
-		"drag and drop":   funcBody(t, js, "initDragDrop"),
+		"drag and drop":   js[strings.Index(js, "moveDragged(row, destination) {"):],
 		"swipe to delete": js[strings.Index(js, "var row2 = this.swipeTarget;"):],
 	} {
 		if !strings.Contains(body, "actionMailbox(") {
@@ -66,8 +66,8 @@ func TestBulkActionUsesTheViewsBulkURL(t *testing.T) {
 	if b := funcBody(t, js, "bulkURL"); !strings.Contains(b, "bulkUrl") {
 		t.Error("bulkURL must read data-bulk-url")
 	}
-	if n := strings.Count(js, "await fetch(bulkURL(mailbox), {"); n != 2 {
-		t.Errorf("both bulkAction copies must post to bulkURL(mailbox); found %d", n)
+	if n := strings.Count(js, "await fetch(bulkURL(mailbox), {"); n != 3 {
+		t.Errorf("both bulkAction copies and _move must post to bulkURL(mailbox); found %d", n)
 	}
 	if strings.Contains(js, "await fetch('/mail/' + encodeURIComponent(mailbox) + '/bulk'") {
 		t.Error("a bulkAction still builds the folder bulk URL by hand")
@@ -90,12 +90,12 @@ func TestListReloadsKeepTheListURL(t *testing.T) {
 // the list's bulk URL, then reloads the same list.
 func TestBulkMoveSendsDestinationToBulkURL(t *testing.T) {
 	js := readJS(t, "bongo.js")
-	start := strings.Index(js, "async bulkMove(mailbox) {")
+	start := strings.Index(js, "    bulkMove(mailbox) {")
 	if start < 0 {
 		t.Fatal("messageList has no bulkMove")
 	}
 	body := js[start:]
-	body = body[:strings.Index(body, "\n    },")]
+	body = body[:strings.Index(body, "toggleBulkTag(event) {")]
 	for _, want := range []string{"'destination'", "'action', 'move'", "this.bulkMoveTo", "bulkURL(mailbox)", "_addBulkTargets(", "_bulkDone(", "this.count === 0"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bulkMove is missing %s", want)

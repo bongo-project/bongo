@@ -37,12 +37,12 @@ func TestSelectAllResultsIsClearedWithTheSelection(t *testing.T) {
 	if body := between("_addBulkTargets(params)", "_bulkDone("); !strings.Contains(body, "return") || strings.Index(body, "params.set('all', '1')") > strings.Index(body, "return") {
 		t.Error("all=1 must be sent without any target")
 	}
-	for _, name := range []string{"async bulkAction(", "async bulkMove("} {
+	for _, name := range []string{"async bulkAction("} {
 		if body := between(name, "bulkMove("); name == "async bulkAction(" && !strings.Contains(body, "_addBulkTargets") {
 			t.Error("bulkAction must name its targets through _addBulkTargets")
 		}
 	}
-	if !strings.Contains(between("async bulkMove(", "toggleBulkTag("), "_addBulkTargets") {
+	if !strings.Contains(between("    bulkMove(mailbox) {", "toggleBulkTag("), "_addBulkTargets") {
 		t.Error("bulkMove must name its targets through _addBulkTargets")
 	}
 	// The page-1 reload after an all-results action is the search's own list

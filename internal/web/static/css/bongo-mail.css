@@ -947,6 +947,11 @@
   background: var(--bongo-blue-light);
   color: var(--bongo-blue-dark);
 }
+/* The sidebar folder a dragged message would be moved to. */
+[data-folder].drag-over {
+  outline: 2px dashed var(--bongo-blue); outline-offset: -2px;
+  background: var(--bongo-blue-light);
+}
 .drop-zone-icon { font-size: 1.4rem; margin-bottom: 4px; }
 .drop-zone-link { color: var(--bongo-blue); font-weight: 500; cursor: pointer; }
 
