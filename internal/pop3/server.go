@@ -147,7 +147,7 @@ func (s *Server) Serve() error {
 
 func (s *Server) acceptLoop(ln net.Listener, isTLS bool) error {
 	for {
-		conn, err := ln.Accept()
+		conn, err := netx.Accept(ln, s.logger)
 		if err != nil {
 			select {
 			case <-s.closeCh:

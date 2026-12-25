@@ -1798,6 +1798,7 @@
   "admin.attachments.errMimeTypes": "Cada tipo MIME debe tener la forma tipo/subtipo, y puede haber como máximo 100.",
   "admin.attachments.errAction": "Elija entre eliminar el adjunto o retener el mensaje en cuarentena.",
   "admin.attachments.errLanguage": "Ese idioma no está disponible.",
+  "admin.attachments.errStageOff": "La configuración de este servidor no incluye la etapa attachment_policy, por lo que una política no tendría efecto. Añada la etapa al bloque pipeline del archivo de configuración y reinicie el servidor.",
   "admin.attachments.aliasDomain": "Este es un dominio alias, por lo que se aplica la política de su dominio de destino. Destino:",
   "admin.journal.title": "Copia de diario",
   "admin.journal.back": "Volver al dominio",

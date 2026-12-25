@@ -1276,6 +1276,9 @@ func TestShippedConfigsPassValidate(t *testing.T) {
 			if err := cfg.Validate(); err != nil {
 				t.Fatalf("Validate() on %q failed: %v", path, err)
 			}
+			if !slices.ContainsFunc(cfg.Pipeline.Stages, func(s StageConfig) bool { return s.Name == "attachment_policy" && s.Enabled }) {
+				t.Error("no attachment_policy stage: policies set in the web admin would do nothing")
+			}
 		})
 	}
 }

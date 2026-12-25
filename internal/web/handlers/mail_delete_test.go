@@ -212,3 +212,39 @@ func TestEmptyTrashPermanentlyDeletesAllTrashMessages(t *testing.T) {
 		t.Fatalf("Trash has %d messages, want 0", len(trash))
 	}
 }
+
+// Threads come from headers the sender writes: a delete stays in the folder.
+func TestBulkDeleteThreadLeavesOtherFoldersAlone(t *testing.T) {
+	env := newMailTagsTestEnv(t)
+	const userID = "user-thread-scope"
+	env.handler.SetThreadStore(store.NewThreadStore(env.ps, env.mailboxes))
+	deliver := func(mailbox, id, parent string) uint32 {
+		t.Helper()
+		uid, err := env.mailboxes.DeliverMessage(userID, mailbox, &bongov1.MailMeta{
+			Guid: id, MessageId: "<" + id + "@example.test>", InReplyTo: parent, References: parent,
+			Subject: "Contract", From: "sender@example.test", ReceivedAt: time.Now().Unix(),
+		}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uid
+	}
+	for _, mb := range []string{"Sent", "Archive"} {
+		if err := env.mailboxes.CreateMailbox(userID, mb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver("Archive", "contract", "")
+	deliver("Sent", "answer", "<contract@example.test>")
+	forged := deliver("INBOX", "forged", "<contract@example.test>")
+
+	if rec := doBulkDeleteRequest(t, env.handler, userID, "INBOX", forged); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	for mb, want := range map[string]int{"INBOX": 0, trashMailbox: 1, "Sent": 1, "Archive": 1} {
+		msgs, err := env.mailboxes.ListMessages(userID, mb)
+		if err != nil || len(msgs) != want {
+			t.Errorf("%s has %d messages (%v), want %d", mb, len(msgs), err, want)
+		}
+	}
+}

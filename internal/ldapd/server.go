@@ -209,17 +209,13 @@ func (s *Server) Serve() error {
 
 func (s *Server) acceptLoop(ln net.Listener, implicit bool) error {
 	for {
-		conn, err := ln.Accept()
+		conn, err := netx.Accept(ln, s.logger)
 		if err != nil {
 			s.mu.Lock()
 			closed := s.closed
 			s.mu.Unlock()
 			if closed {
 				return nil
-			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
 			}
 			return fmt.Errorf("ldap-directory accept: %w", err)
 		}

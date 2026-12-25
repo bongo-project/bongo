@@ -252,3 +252,28 @@ func TestAttachmentPolicyBodyBounded(t *testing.T) {
 		t.Fatalf("status %d, want 400", w.Code)
 	}
 }
+
+// Without the stage a policy would be stored, shown as on, and never applied.
+func TestAttachmentPolicyWithoutTheStage(t *testing.T) {
+	e := newAttEnv(t, nil)
+	global := middleware.AdminScope{Global: true}
+	e.h.SetStageActive(false)
+	if w := e.do(http.MethodGet, "example.com", global, nil); !strings.Contains(w.Body.String(), "attachment_policy") {
+		t.Error("the page does not say that the stage is missing")
+	}
+	if w := e.do(http.MethodPost, "example.com", global, validForm()); w.Code != http.StatusConflict {
+		t.Errorf("enabling: status = %d, want 409", w.Code)
+	}
+	if p, err := e.pol.Get("example.com"); err != nil || p != nil {
+		t.Errorf("stored policy = %v, %v, want none", p, err)
+	}
+	off := validForm()
+	off.Del("enabled")
+	if w := e.do(http.MethodPost, "example.com", global, off); w.Code != http.StatusSeeOther {
+		t.Errorf("saving a policy that is off: status = %d, want 303", w.Code)
+	}
+	e.h.SetStageActive(true)
+	if w := e.do(http.MethodPost, "example.com", global, validForm()); w.Code != http.StatusSeeOther {
+		t.Errorf("with the stage: status = %d, want 303", w.Code)
+	}
+}

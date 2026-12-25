@@ -356,3 +356,33 @@ func TestBlockedForwardStillDeliversLocally(t *testing.T) {
 }
 
 var _ = pipeline.MsgFlagDelivered
+
+// "Forward and delete" must not become "delete" when the forward is refused.
+func TestRuleThatForwardsAndDeletesKeepsRefusedMail(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		allowed    bool
+		reqs       []*bongov1.ForwardRequest
+		copies     []string
+		wantStored int
+	}{
+		{"forward sent", true, ruleFwd("user-alice", extTarget), nil, 0},
+		{"forward refused", false, ruleFwd("user-alice", extTarget), nil, 1},
+		{"one of two sent", true, append(ruleFwd("user-alice", "unverified@other.com"), ruleFwd("user-alice", extTarget)...), nil, 0},
+		{"request without a user", true, ruleFwd("", extTarget), nil, 1},
+		{"refused with a copy", false, ruleFwd("user-alice", extTarget), []string{"Backup"}, 1},
+		{"another user's request", false, ruleFwd("user-bob", extTarget), nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFwdFixture(t, &fakeTargets{allowed: map[string]bool{"user-alice|" + extTarget: tt.allowed}}, nil)
+			f.deliver(t, &bongov1.QueueEnvelope{
+				Id: "env-fd", Recipients: []string{"alice@example.com"}, DiscardNormal: true,
+				ForwardRequests: tt.reqs, CopyMailboxes: tt.copies,
+			}, rawFor("alice@example.com"))
+			got := decodeDeliveries(t, f.applier)
+			if len(got) != tt.wantStored {
+				t.Fatalf("%d stored, want %d", len(got), tt.wantStored)
+			}
+		})
+	}
+}

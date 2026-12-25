@@ -1798,6 +1798,7 @@
   "admin.attachments.errMimeTypes": "Chaque type MIME doit avoir la forme type/sous-type, avec au plus 100 types.",
   "admin.attachments.errAction": "Choisissez entre supprimer la pièce jointe et retenir le message en quarantaine.",
   "admin.attachments.errLanguage": "Cette langue n'est pas disponible.",
+  "admin.attachments.errStageOff": "La configuration de ce serveur ne comporte pas l'étape attachment_policy : une politique n'aurait aucun effet. Ajoutez l'étape au bloc pipeline du fichier de configuration et redémarrez le serveur.",
   "admin.attachments.aliasDomain": "Ceci est un domaine alias : la politique de son domaine cible s'applique. Cible :",
   "admin.journal.title": "Copie de journal",
   "admin.journal.back": "Retour au domaine",

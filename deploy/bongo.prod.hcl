@@ -278,6 +278,12 @@ pipeline {
     backend = "builtin"
   }
 
+  # Per-domain attachment policy (web admin, Domains). A file that lists its
+  # own stages must name it, or the policies set there have no effect.
+  stage "attachment_policy" {
+    enabled = true
+  }
+
   stage "rules" {
     enabled = true
   }

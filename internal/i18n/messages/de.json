@@ -1798,6 +1798,7 @@
   "admin.attachments.errMimeTypes": "Jeder MIME-Typ muss die Form Typ/Untertyp haben, höchstens 100 sind erlaubt.",
   "admin.attachments.errAction": "Wählen Sie, ob der Anhang entfernt oder die Nachricht in Quarantäne gehalten wird.",
   "admin.attachments.errLanguage": "Diese Sprache ist nicht verfügbar.",
+  "admin.attachments.errStageOff": "Die Konfiguration dieses Servers enthält keine Stufe attachment_policy, daher hätte eine Richtlinie keine Wirkung. Ergänzen Sie die Stufe im Block pipeline der Konfigurationsdatei und starten Sie den Server neu.",
   "admin.attachments.aliasDomain": "Dies ist eine Alias-Domain, daher gilt die Richtlinie ihrer Zieldomain. Ziel:",
   "admin.journal.title": "Journalkopie",
   "admin.journal.back": "Zurück zur Domain",

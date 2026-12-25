@@ -710,6 +710,15 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			continue
 		}
 
+		// A delete rule skips the normal destination, unless the message was to
+		// be forwarded instead and no forward is sent: then it is kept.
+		discard := env.DiscardNormal
+		if discard && len(env.CopyMailboxes) == 0 && gate.refusedAll(userID) {
+			discard = false
+			p.logger.Warn("deliver: rule deletes but its forward was refused, keeping the message",
+				"recipient", rcpt, "user", userID, "id", env.Id)
+		}
+
 		// Check account-level forwarding preferences.
 		skipLocal := false
 		var userPrefs *bongov1.UserPreferences
@@ -767,7 +776,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 		// everything else, plain mail included, is stored below. An answered
 		// booking is recorded in delivered_destinations, so a retry after a later
 		// recipient failed does not answer it again.
-		if p.resourceBookings != nil && !env.DiscardNormal && !strings.EqualFold(targetMailbox, "Junk") {
+		if p.resourceBookings != nil && !discard && !strings.EqualFold(targetMailbox, "Junk") {
 			if !booking.looked {
 				booking.looked = true
 				if part, ctMethod, ok := imip.FindPart(parsed); ok {
@@ -840,7 +849,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 		// the same at-least-once behaviour as the recipient loop.
 		var copyMetas []*copyDelivery
 		for _, mb := range env.CopyMailboxes {
-			if mb == "" || (!env.DiscardNormal && strings.EqualFold(mb, targetMailbox)) {
+			if mb == "" || (!discard && strings.EqualFold(mb, targetMailbox)) {
 				continue
 			}
 			if slices.ContainsFunc(copyMetas, func(c *copyDelivery) bool { return strings.EqualFold(c.mailbox, mb) }) {
@@ -859,7 +868,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 
 		applyStart := time.Now()
 		var applyErr error
-		if env.DiscardNormal {
+		if discard {
 			// A delete rule won and the rules also asked for copies or
 			// forwards: the normal destination is skipped, nothing else.
 			p.logger.Info("deliver: normal destination skipped (delete rule)",
@@ -897,7 +906,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			return nil, fmt.Errorf("deliver: apply delivery command for %s: %w", rcpt, applyErr)
 		}
 
-		if env.DiscardNormal {
+		if discard {
 			continue
 		}
 		// A copy in Junk never edits a calendar, even when DMARC passed.
@@ -1071,6 +1080,19 @@ func (g *forwardGate) vetRuleRequests() {
 		g.p.logger.Warn("deliver: dropping legacy unattributed forward addresses",
 			"id", g.env.Id, "count", len(g.env.GetForwardAddresses()))
 	}
+}
+
+// refusedAll reports whether rules asked to forward the message for userID and
+// none of that user's forwards is sent. A request that names no user is dropped
+// and counts as refused.
+func (g *forwardGate) refusedAll(userID string) bool {
+	if slices.ContainsFunc(g.approved, func(a approvedForward) bool { return a.userID == userID }) {
+		return false
+	}
+	return len(g.env.GetForwardAddresses()) > 0 ||
+		slices.ContainsFunc(g.env.GetForwardRequests(), func(r *bongov1.ForwardRequest) bool {
+			return r.GetUserId() == userID || r.GetUserId() == ""
+		})
 }
 
 // permit decides whether userID's forward to target is sent, records it when

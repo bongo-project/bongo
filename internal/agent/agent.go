@@ -837,6 +837,10 @@ func (a *Agent) buildPipelineStages(resolver *store.RecipientResolver) ([]pipeli
 		}
 	}
 
+	if !a.attachmentStageConfigured() {
+		a.logger.Warn("pipeline: no attachment_policy stage is configured, attachment policies of domains have no effect")
+	}
+
 	// Deliver processor is always the final stage.
 	deliverProc := pipelinedeliver.NewDeliverProcessor(a, resolver, a.logger)
 	if a.Preferences != nil {
@@ -1738,6 +1742,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Post("/admin/domains/{domain}/quota", adminH.SetDomainQuota)
 		if a.AttachmentPolicy != nil && a.Store != nil {
 			attH := handlers.NewAdminAttachmentsHandler(a.AttachmentPolicy, a.Store, a.logger)
+			attH.SetStageActive(a.attachmentStageConfigured())
 			r.Get("/admin/domains/{domain}/attachments", attH.Show)
 			r.Post("/admin/domains/{domain}/attachments", attH.Save)
 		}

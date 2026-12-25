@@ -37,6 +37,7 @@
   "admin.attachments.errExtensions": "Cada extensão deve ter de 1 a 16 letras ou dígitos, e pode haver no máximo 100.",
   "admin.attachments.errFailed": "Não foi possível carregar ou salvar a política de anexos. Tente novamente.",
   "admin.attachments.errLanguage": "Esse idioma não está disponível.",
+  "admin.attachments.errStageOff": "A configuração deste servidor não tem a etapa attachment_policy, portanto uma política não teria efeito. Adicione a etapa ao bloco pipeline do arquivo de configuração e reinicie o servidor.",
   "admin.attachments.errMimeTypes": "Cada tipo MIME deve ter o formato tipo/subtipo, e pode haver no máximo 100.",
   "admin.attachments.extensions": "Extensões de arquivo bloqueadas",
   "admin.attachments.extensionsHelp": "Uma por linha ou separadas por vírgulas, sem o ponto. Somente a última extensão do nome do arquivo conta, então invoice.pdf.exe é um exe.",

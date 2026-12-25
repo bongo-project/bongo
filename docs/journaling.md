@@ -43,7 +43,7 @@ points domain D's journal at an account of domain E, E's domain administrators
 can reset that account's password and read all of D's mail.
 
 An alias domain has no setting of its own: the setting of its target domain
-applies.
+applies, also to accounts whose own address is on the alias domain.
 
 ## What is copied
 

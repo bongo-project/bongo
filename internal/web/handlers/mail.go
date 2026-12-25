@@ -965,7 +965,8 @@ func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
 // header view, a tag view or a virtual mailbox; targetsOnly) a UID alone is
 // ambiguous, so the client names each message by its real mailbox in
 // "targets" and bare "uids" are not read. expandThreads makes a delete take the
-// whole thread of each selected message, which suits a thread-grouped list; a
+// selected message's thread as far as it lies in the same folder, which suits a
+// thread-grouped list; a
 // list with one row per message passes false so only the selected rows go. The
 // mailbox argument is never logged: a folder name is user data.
 func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox string, targetsOnly, expandThreads bool) {
@@ -1288,9 +1289,13 @@ func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarg
 		for i, node := range summary.AllNodes {
 			guids[i] = node.GUID
 		}
+		// Only the thread's messages in this folder, which the row stands for.
+		// Threads are built from headers the sender writes, so a forged
+		// In-Reply-To must not reach mail in Sent, an archive or another folder.
+		addTarget(realMailbox, uid)
 		places := h.locateMessages(userID, realMailbox, guids)
 		for _, guid := range guids {
-			if at, ok := places[guid]; ok {
+			if at, ok := places[guid]; ok && at.mailbox == realMailbox {
 				addTarget(at.mailbox, at.msg.Uid)
 			}
 		}

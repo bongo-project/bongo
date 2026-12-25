@@ -1798,6 +1798,7 @@
   "admin.attachments.errMimeTypes": "Each MIME type must look like type/subtype, and there can be at most 100.",
   "admin.attachments.errAction": "Choose either removing the attachment or holding the message in quarantine.",
   "admin.attachments.errLanguage": "That language is not available.",
+  "admin.attachments.errStageOff": "This server's configuration has no attachment_policy stage, so a policy would have no effect. Add the stage to the pipeline block of the configuration file and restart the server.",
   "admin.attachments.aliasDomain": "This is an alias domain, so the policy of its target domain applies. Target:",
   "admin.journal.title": "Journal copy",
   "admin.journal.back": "Back to the domain",
