@@ -249,11 +249,10 @@ the `/admin` dashboard shows it to a global admin.
 A catch-up re-indexes the user's whole mailbox, not only the missed messages,
 so on a large mailbox it can hold the indexer for minutes.
 
-Not measured: the delivery-throughput criterion (delivery with the index keeping
-up at or above a target set from the US-P1 baseline). The operator sets the
-target and runs it on the US-P1 load-test machine; the run is described in
-`docs/load-testing.md` ("Delivery with the index keeping up"). Nothing here
-reports a figure for it, and none was measured on the development machine.
+The target for 1.0 is 50 messages a second delivered on 2 shared vCPU and 4 GB,
+with 95% of the mail searchable within 5 seconds and none missing. How it is
+measured, and where it stands, is in `docs/load-testing.md` ("Delivery with the
+index keeping up").
 
 ## Memory under backlog (US-P5)
 
