@@ -106,7 +106,7 @@ func TestImportAllDay(t *testing.T) {
 func TestImportCountsEncodeFailures(t *testing.T) {
 	evs, loc := importICS(t, importHead+
 		"BEGIN:VEVENT\r\nUID:ok@x\r\nDTSTAMP:20301101T000000Z\r\nDTSTART:20301105T090000Z\r\nSUMMARY:Good\r\nEND:VEVENT\r\n"+
-		"BEGIN:VEVENT\r\nUID:bad@x\r\nDTSTAMP:20301101T000000Z\r\nSUMMARY:No start\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+		"BEGIN:VEVENT\r\nUID:bad@x\r\nDTSTAMP:20301101T000000Z\r\nDTSTAMP:20301102T000000Z\r\nDTSTART:20301106T090000Z\r\nSUMMARY:Two stamps\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
 	if len(evs) != 1 || evs[0].Title != "Good" {
 		t.Fatalf("want only the good event stored, got %d", len(evs))
 	}

@@ -256,7 +256,7 @@ func TestReportOriginalFields(t *testing.T) {
 	bs, hash := putBlob(t, messageOfLen(600))
 	msg := &bongov1.OutboundMessage{
 		SenderEmail: "alice@example.test", BlobHash: hash,
-		Recipients: []string{"bob@external.example", "Carol@External.com", "dave@external.example"},
+		Recipients: []string{"bob@external.example", "Carol@External.example", "dave@external.example"},
 		DsnEnvid:   "envelope id+1",
 		RecipientDsn: []*bongov1.RecipientDSN{
 			{Address: "bob@external.example", OrcptType: "rfc822", Orcpt: "bob.original@else.example"},
@@ -270,7 +270,7 @@ func TestReportOriginalFields(t *testing.T) {
 		// The ASCII letters of the UTF-8 address are written literally; only
 		// the non-ASCII character and the reserved '+' are escaped. Carol's
 		// record is found although the recipient list has a different case.
-		"Original-Recipient: utf-8; j\\x{FC}rgen\\x{2B}x@else.example\r\nFinal-Recipient: rfc822; Carol@External.com\r\n",
+		"Original-Recipient: utf-8; j\\x{FC}rgen\\x{2B}x@else.example\r\nFinal-Recipient: rfc822; Carol@External.example\r\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
