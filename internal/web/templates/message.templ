@@ -683,7 +683,7 @@ templ attachmentList(attachments []Attachment) {
 					<div class="attachment-preview">
 						<div
 							class="text-preview"
-							hx-get={ fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, att.ContentType) }
+							hx-get={ fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, url.QueryEscape(att.ContentType)) }
 							hx-trigger="load"
 							hx-swap="innerHTML"
 						>
@@ -826,7 +826,7 @@ func isTextType(ct string) bool {
 }
 
 func inlineBlobURL(hash, contentType string) string {
-	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, contentType)
+	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, url.QueryEscape(contentType))
 }
 
 func formatSize(bytes int64) string {

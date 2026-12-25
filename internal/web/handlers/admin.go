@@ -1190,7 +1190,7 @@ func (h *AdminHandler) ListDomains(w http.ResponseWriter, r *http.Request) {
 // A nonexistent domain returns 404 to a global admin; a domain-admin gets 403 for any
 // out-of-scope request (zero-leak: no existence information is revealed).
 func (h *AdminHandler) ShowDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	_, email := middleware.UserFromContext(r.Context())
 	flash := flashText(r)
@@ -1306,7 +1306,7 @@ func (h *AdminHandler) resolveServerIPs(ctx context.Context) (v4, v6 string) {
 // GET /admin/domains/{domain}/dns.zone
 // Domain-admins may only download zones for their authorized domains.
 func (h *AdminHandler) DownloadDNSZone(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domain) {
 		return
@@ -1782,7 +1782,7 @@ func (h *AdminHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
 
 // ToggleDomain toggles the enabled state of a domain.
 func (h *AdminHandler) ToggleDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domain) {
 		return
@@ -1841,7 +1841,7 @@ func (h *AdminHandler) ToggleDomain(w http.ResponseWriter, r *http.Request) {
 // re-created domain. The DKIM signer is removed from this node's registry
 // only; other nodes drop it on restart. Blobs are never touched (GC only).
 func (h *AdminHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireGlobalAdmin(w, scope) {
 		return
@@ -1938,7 +1938,7 @@ func (h *AdminHandler) GenerateDKIMKey(w http.ResponseWriter, r *http.Request) {
 	// The key is stored and the signer registered under the lower-case name:
 	// scope checks and the DKIM registry are case-insensitive, so a mixed-case
 	// URL must rotate the same record rather than create a second one.
-	rawDomain := chi.URLParam(r, "domain")
+	rawDomain := pathParam(r, "domain")
 	domain := strings.ToLower(strings.TrimSpace(rawDomain))
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
@@ -2059,7 +2059,7 @@ func (h *AdminHandler) removeStaleDKIMKeys(canonicalKey string) {
 // the catch-all key dangles and routes to a dead user_id, failing downstream
 // delivery; cleanup is the administrator's responsibility.
 func (h *AdminHandler) SetCatchAll(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2130,7 +2130,7 @@ func (h *AdminHandler) SetCatchAll(w http.ResponseWriter, r *http.Request) {
 // Idempotent: clearing a domain with no catch-all is not an error.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) ClearCatchAll(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2171,7 +2171,7 @@ func (h *AdminHandler) SetDomainOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2206,7 +2206,7 @@ func (h *AdminHandler) SetDomainOwner(w http.ResponseWriter, r *http.Request) {
 // Both the domain and the user must exist. Granting an already-granted user is idempotent.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) GrantDomainAdmin(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2252,7 +2252,7 @@ func (h *AdminHandler) GrantDomainAdmin(w http.ResponseWriter, r *http.Request) 
 // Revoking a non-existent grant is idempotent.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) RevokeDomainAdmin(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2288,7 +2288,7 @@ func (h *AdminHandler) RevokeDomainAdmin(w http.ResponseWriter, r *http.Request)
 // This is a global-admin-only operation; domain-admins may only VIEW quotas.
 // A value of 0 means unlimited for each field.
 func (h *AdminHandler) SetDomainQuota(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2433,6 +2433,11 @@ func (h *AdminHandler) CreateAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !validEmailAddress(address) {
+		http.Error(w, "address must be a valid email address", http.StatusBadRequest)
+		return
+	}
+
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domainFromEmail(address)) {
 		return
@@ -2523,7 +2528,7 @@ func (h *AdminHandler) CreateAlias(w http.ResponseWriter, r *http.Request) {
 // DeleteAlias removes an alias.
 // Domain-admins may only delete aliases in their authorized domains.
 func (h *AdminHandler) DeleteAlias(w http.ResponseWriter, r *http.Request) {
-	address := strings.TrimSpace(chi.URLParam(r, "address"))
+	address := strings.TrimSpace(pathParam(r, "address"))
 
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domainFromEmail(address)) {
@@ -2865,12 +2870,11 @@ func (h *AdminHandler) AddAddress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "address is required", http.StatusBadRequest)
 		return
 	}
-	atIdx := strings.LastIndex(address, "@")
-	if atIdx <= 0 || atIdx == len(address)-1 {
+	if !validEmailAddress(address) {
 		http.Error(w, "address must be a valid email address containing '@'", http.StatusBadRequest)
 		return
 	}
-	domain := address[atIdx+1:]
+	domain := domainFromEmail(address)
 
 	// Guard: check the target account exists AND is in scope.
 	if _, ok := h.requireUserAccess(w, scope, userID); !ok {

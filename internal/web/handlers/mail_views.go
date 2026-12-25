@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
@@ -46,7 +45,7 @@ func (h *MailHandler) ListFromContacts(w http.ResponseWriter, r *http.Request) {
 // path parameter. List-Id is attacker-controlled: only an id from the stored
 // character set is a view, anything else is not found.
 func listViewFromRequest(r *http.Request) (store.HeaderView, bool) {
-	id := decodeMailbox(chi.URLParam(r, "listID"))
+	id := pathParam(r, "listID")
 	if !store.ValidListID(id) {
 		return store.HeaderView{}, false
 	}

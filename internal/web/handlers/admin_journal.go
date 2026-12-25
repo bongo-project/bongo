@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
@@ -264,7 +263,7 @@ func (h *AdminJournalHandler) refuse(w http.ResponseWriter, r *http.Request, dom
 // a global administrator gets 404 for a missing domain and 400 for an alias
 // domain, whose target's setting applies.
 func (h *AdminJournalHandler) scoped(w http.ResponseWriter, r *http.Request) (string, bool) {
-	domain := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "domain")))
+	domain := strings.ToLower(strings.TrimSpace(pathParam(r, "domain")))
 	scope := middleware.AdminScopeFromContext(r.Context())
 	forbidden := func() (string, bool) {
 		http.Error(w, "Forbidden", http.StatusForbidden)

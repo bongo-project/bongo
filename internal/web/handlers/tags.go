@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/store"
@@ -140,7 +139,7 @@ func (h *TagsHandler) CreateTag(w http.ResponseWriter, r *http.Request) {
 // Returns 200 OK with the updated tag.
 func (h *TagsHandler) UpdateTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	currentName := chi.URLParam(r, "name")
+	currentName := pathParam(r, "name")
 
 	var req updateTagRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -208,7 +207,7 @@ func (h *TagsHandler) UpdateTag(w http.ResponseWriter, r *http.Request) {
 // Removes the tag definition and strips the tag from all messages that carry it.
 func (h *TagsHandler) DeleteTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	name := chi.URLParam(r, "name")
+	name := pathParam(r, "name")
 
 	// Confirm the tag exists before doing anything.
 	if _, err := h.tags.GetTag(userID, name); err != nil {

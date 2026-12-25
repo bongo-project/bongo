@@ -1,5 +1,7 @@
 package templates
 
+import "net/url"
+
 // UserAddressInfo holds display data for one address on the self-serve page.
 type UserAddressInfo struct {
 	Address             string
@@ -59,7 +61,7 @@ templ AddressVerifyPage(addresses []UserAddressInfo, email, flash, errMsg string
 															<!-- Enter code form -->
 															<details class="u-inline">
 																<summary class="btn-flush">{ t(ctx, "settings.enterCode") }</summary>
-																<form method="post" action={ templ.SafeURL("/settings/addresses/" + ai.Address + "/verify-submit") } class="u-mt-8px">
+																<form method="post" action={ templ.SafeURL("/settings/addresses/" + url.PathEscape(ai.Address) + "/verify-submit") } class="u-mt-8px">
 																	<div class="u-flex-gap-4">
 																		<input type="text" name="code" placeholder={ t(ctx, "settings.codeInputPlaceholder") } required class="form-input u-m0"/>
 																		<button type="submit" class="btn-primary">{ t(ctx, "settings.verifyCode") }</button>
@@ -67,7 +69,7 @@ templ AddressVerifyPage(addresses []UserAddressInfo, email, flash, errMsg string
 																</form>
 															</details>
 														} else {
-															<form method="post" action={ templ.SafeURL("/settings/addresses/" + ai.Address + "/verify-request") }>
+															<form method="post" action={ templ.SafeURL("/settings/addresses/" + url.PathEscape(ai.Address) + "/verify-request") }>
 																<button type="submit" class="btn-flush">{ t(ctx, "settings.requestVerification") }</button>
 															</form>
 														}

@@ -39,6 +39,7 @@ func TestIsForbiddenAddr(t *testing.T) {
 		"fec0::1", "feff:ffff::1", // site-local
 		"2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:0:ffff:ffff::1", // Teredo
 		"192.88.99.1", "192.88.99.255", "::ffff:192.88.99.1", // 6to4 relay anycast
+		"::1%1", "fe80::1%eth0", "fd00::1%1", "::ffff:127.0.0.1%1", // a zone changes nothing
 	}
 	for _, s := range forbidden {
 		if !IsForbiddenAddr(netip.MustParseAddr(s)) {
@@ -79,6 +80,8 @@ func TestValidateURL(t *testing.T) {
 		{"https://user@example.com/a.ics", "", true},
 		{"https://user:pw@example.com/a.ics", "", true},
 		{"https:///a.ics", "", true},
+		{"https://[fe80::1%25eth0]/a.ics", "", true},
+		{"https://[2606:4700::1111%251]/a.ics", "", true},
 		{"example.com/a.ics", "", true},
 		{"", "", true},
 		{"https://exa\r\nmple.com/", "", true},

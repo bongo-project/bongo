@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/go-chi/chi/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/antispam"
@@ -84,7 +83,7 @@ func scanKey(userID, mailbox string) string {
 // Optional query param: force=true rescans messages that already have a spam score.
 func (h *ScanHandler) StartScan(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	force := r.URL.Query().Get("force") == "true"
 
 	key := scanKey(userID, mailbox)
@@ -144,7 +143,7 @@ func (h *ScanHandler) StartScan(w http.ResponseWriter, r *http.Request) {
 // Events are JSON objects: {"scanned":N,"spam":N,"total":N,"done":false}
 func (h *ScanHandler) ScanProgress(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 
 	key := scanKey(userID, mailbox)
 
@@ -202,7 +201,7 @@ func (h *ScanHandler) ScanProgress(w http.ResponseWriter, r *http.Request) {
 // Returns 204 No Content on success, 404 if no scan is running.
 func (h *ScanHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 
 	key := scanKey(userID, mailbox)
 

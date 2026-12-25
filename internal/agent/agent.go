@@ -1317,7 +1317,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	r.Get("/health/ready", health.Ready)
 	// /metrics is control-plane data; gate it to private/loopback clients at the
 	// code layer so exposure never depends on the reverse proxy's IP allow-list alone.
-	r.With(middleware.PrivateOnly(a.Config.Web.BehindTLSProxy)).Handle("/metrics", observability.Handler())
+	// Dev serves plain HTTP without a proxy.
+	behindProxy := a.Config.Web.BehindTLSProxy || a.Config.Web.PlainHTTP && a.Config.Server.Role != "dev"
+	r.With(middleware.PrivateOnly(behindProxy)).Handle("/metrics", observability.Handler())
 
 	sessionSecret, err := a.initInternalSecret()
 	if err != nil {

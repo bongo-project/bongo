@@ -190,7 +190,7 @@ func (h *ContactsHandler) SharedShow(w http.ResponseWriter, r *http.Request) {
 	}
 	// ContactStore.Get does not tell a missing record from a read error, and the
 	// owner's own page treats both as 404; so does this one.
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	if !validOwnerID(guid) {
 		sharedNotFound(w)
 		return

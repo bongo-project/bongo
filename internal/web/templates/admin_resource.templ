@@ -1,5 +1,7 @@
 package templates
 
+import "net/url"
+
 import "fmt"
 
 // ResourceBooking is one booking on the admin page of a resource.
@@ -96,7 +98,7 @@ templ AdminResourceBookings(user *AdminUserInfo, bookings []ResourceBooking, ema
 									<td>{ b.Title }</td>
 									<td>{ b.Organizer }</td>
 									<td>
-										<form method="post" action={ templ.SafeURL(fmt.Sprintf("/admin/users/%s/bookings/%s/cancel", user.UserID, b.Guid)) }>
+										<form method="post" action={ templ.SafeURL(fmt.Sprintf("/admin/users/%s/bookings/%s/cancel", user.UserID, url.PathEscape(b.Guid))) }>
 											<button type="submit" class="btn-danger">{ t(ctx, "admin.resourceCancelBooking") }</button>
 										</form>
 									</td>

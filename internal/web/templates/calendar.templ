@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"net/url"
 	"context"
 	"fmt"
 	"strings"
@@ -224,7 +225,7 @@ templ EventFormPage(event *bongov1.Event, calendars []*bongov1.Calendar, isNew b
 					action="/calendar/event"
 				} else {
 					method="post"
-					action={ templ.SafeURL("/calendar/event/" + event.Guid) }
+					action={ templ.SafeURL("/calendar/event/" + url.PathEscape(event.Guid)) }
 				}
 				class="event-form"
 				x-data={ eventFormData(ctx, event, isNew, date) }

@@ -2396,9 +2396,9 @@ func attachmentList(attachments []Attachment) templ.Component {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var119 string
-				templ_7745c5c3_Var119, templ_7745c5c3_Err = templruntime.NewAttributeExpression(fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, att.ContentType)).Resolve(ctx)
+				templ_7745c5c3_Var119, templ_7745c5c3_Err = templruntime.NewAttributeExpression(fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, url.QueryEscape(att.ContentType))).Resolve(ctx)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/templates/message.templ`, Line: 686, Col: 86}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/templates/message.templ`, Line: 686, Col: 103}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var119)
 				if templ_7745c5c3_Err != nil {
@@ -2695,7 +2695,7 @@ func isTextType(ct string) bool {
 }
 
 func inlineBlobURL(hash, contentType string) string {
-	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, contentType)
+	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, url.QueryEscape(contentType))
 }
 
 func formatSize(bytes int64) string {

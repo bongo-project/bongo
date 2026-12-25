@@ -215,7 +215,7 @@ func (h *MailHandler) SetTagStore(tags *store.TagStore) {
 
 // ListMessages renders the message list for a mailbox.
 func (h *MailHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
@@ -305,7 +305,7 @@ func (h *MailHandler) serveList(w http.ResponseWriter, r *http.Request, mailbox 
 // and preview pipeline as an ordinary mailbox request.
 func (h *MailHandler) LiveMessageRow(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid64, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil || uid64 == 0 {
 		http.Error(w, "Invalid message UID", http.StatusBadRequest)
@@ -334,14 +334,14 @@ func (h *MailHandler) LiveMessageRow(w http.ResponseWriter, r *http.Request) {
 // target is checked against the user's own mailboxes, and the page of such a
 // folder posts here too (the templates know a tag view only by its prefix).
 func (h *MailHandler) BulkTagView(w http.ResponseWriter, r *http.Request) {
-	h.bulkAction(w, r, "tag:"+decodeMailbox(chi.URLParam(r, "name")), true, true)
+	h.bulkAction(w, r, "tag:"+pathParam(r, "name"), true, true)
 }
 
 // ListTagMessages renders the message list for a tag virtual view.
 // GET /mail/tag/{name}
 func (h *MailHandler) ListTagMessages(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	tagName := chi.URLParam(r, "name")
+	tagName := pathParam(r, "name")
 
 	if err := store.ValidateTagName(tagName); err != nil {
 		http.Error(w, "Invalid tag name", http.StatusBadRequest)
@@ -530,7 +530,7 @@ func paginateMessageSummaries(all []templates.MessageSummary, offset, limit int)
 // ShowMessage renders a single message detail view.
 func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -917,7 +917,7 @@ func (h *MailHandler) messageDetailFromMeta(userID, mailbox string, msg *bongov1
 // POST /mail/{mailbox}/bulk takes plain UIDs of that folder; for a virtual
 // mailbox (unread, starred, all-mail) it takes uid:mailbox targets instead.
 func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	h.bulkAction(w, r, mailbox, store.VirtualMailboxes[mailbox], true)
 }
 
@@ -1283,7 +1283,7 @@ func (h *MailHandler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
 // ShowThread returns an HTMX partial with child messages for thread expansion.
 func (h *MailHandler) ShowThread(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	rootGUID := chi.URLParam(r, "rootGUID")
 
 	if h.threads == nil {
@@ -1476,7 +1476,7 @@ func (h *MailHandler) ImportMbox(w http.ResponseWriter, r *http.Request) {
 // ExportEML downloads a message as a .eml file (raw RFC 5322).
 func (h *MailHandler) ExportEML(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1547,7 +1547,7 @@ const messageSourceMaxBytes = 256 << 10
 // for the untruncated message).
 func (h *MailHandler) ViewSource(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1748,7 +1748,7 @@ func (h *MailHandler) ServeAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1830,7 +1830,7 @@ func (h *MailHandler) writeAttachmentPart(w http.ResponseWriter, ownerID, guid s
 // ToggleFlags handles flag toggling via HTMX.
 func (h *MailHandler) ToggleFlags(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	action := r.FormValue("action")
@@ -1888,7 +1888,7 @@ func (h *MailHandler) ToggleFlags(w http.ResponseWriter, r *http.Request) {
 // MoveMessage moves a message to another mailbox.
 func (h *MailHandler) MoveMessage(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	dest := r.FormValue("destination")
 	if dest == "" {
@@ -1938,7 +1938,7 @@ func (h *MailHandler) UnarchiveMessage(w http.ResponseWriter, r *http.Request) {
 
 func (h *MailHandler) archiveOrUnarchive(w http.ResponseWriter, r *http.Request, archive bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1997,7 +1997,7 @@ type messageTagListResponse struct {
 // and Bleve. New tag names are auto-created in the TagStore on "add".
 func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -2346,7 +2346,7 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 // DeleteMessage marks a message as deleted and expunges.
 func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	// A missing message is not found, and so is one under a list mailbox
@@ -2533,9 +2533,6 @@ func inlineStyleBlocks(htmlStr string) string {
 	}
 }
 
-// decodeMailbox URL-decodes a mailbox name from a chi URL parameter.
-// Sidebar links encode '/' as %2F so nested mailboxes like INBOX/Important
-// are routed as a single path segment.
 // mailboxRedirect returns the URL of a mailbox with a flash message. The name
 // is path-escaped so a folder such as "INBOX/Important" stays one segment;
 // unescaped, the router reads "Important" as a message UID.
@@ -2543,11 +2540,19 @@ func mailboxRedirect(mailbox string, flash ...flashKey) string {
 	return withFlash("/mail/"+url.PathEscape(mailbox), flash...)
 }
 
-func decodeMailbox(encoded string) string {
-	if decoded, err := url.PathUnescape(encoded); err == nil {
+// pathParam returns a route parameter as it was before the link escaped it. The
+// router matches the escaped path when the request has one that differs from
+// the default encoding (RawPath), and the decoded path otherwise, so decoding
+// without that condition would decode a name such as "%41" twice.
+func pathParam(r *http.Request, name string) string {
+	v := chi.URLParam(r, name)
+	if r.URL.RawPath == "" {
+		return v
+	}
+	if decoded, err := url.PathUnescape(v); err == nil {
 		return decoded
 	}
-	return encoded
+	return v
 }
 
 // resolveMessage returns the mailbox message and the mailbox it lives in. A
@@ -2753,7 +2758,7 @@ func (h *MailHandler) MarkNotSpam(w http.ResponseWriter, r *http.Request) {
 // spam score, and trains the Bayes filter.
 func (h *MailHandler) setSpamStatus(w http.ResponseWriter, r *http.Request, isSpam bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	target, score, action, flash := "INBOX", float32(0.0), "marked as not spam", []flashKey{flashMarkedNotSpam}

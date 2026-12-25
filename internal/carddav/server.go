@@ -558,6 +558,9 @@ func (b *Backend) PutAddressObject(ctx context.Context, path string, card vcard.
 
 	// Check if contact exists (update vs create).
 	existing, _ := b.contacts.Get(userID, guid)
+	if existing == nil && !store.ValidObjectName(guid) {
+		return nil, webdav.NewHTTPError(http.StatusBadRequest, errors.New("this object name cannot be used"))
+	}
 	if existing != nil && store.ContactBook(existing) != bookID {
 		if t.shared {
 			// The same answer a read share gets: a recipient learns nothing

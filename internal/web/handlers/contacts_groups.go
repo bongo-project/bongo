@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	"github.com/bongo-project/bongo/internal/web/templates"
@@ -84,7 +82,7 @@ func (h *ContactsHandler) CreateContactGroup(w http.ResponseWriter, r *http.Requ
 // RenameContactGroup handles POST /contacts/groups/{guid}/rename.
 func (h *ContactsHandler) RenameContactGroup(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	name := store.CleanAddressBookText(r.FormValue("name"), maxContactGroupNameLen)
 
 	unlock := h.groupLocks.lock(groupLockKey(userID, guid))
@@ -114,7 +112,7 @@ func (h *ContactsHandler) RenameContactGroup(w http.ResponseWriter, r *http.Requ
 // group card only; the contacts in it are kept.
 func (h *ContactsHandler) DeleteContactGroup(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	unlock := h.groupLocks.lock(groupLockKey(userID, guid))
 	defer unlock()
@@ -135,7 +133,7 @@ func (h *ContactsHandler) DeleteContactGroup(w http.ResponseWriter, r *http.Requ
 // group is full (400).
 func (h *ContactsHandler) AddToContactGroup(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	memberGUID := chi.URLParam(r, "guid")
+	memberGUID := pathParam(r, "guid")
 	groupGUID := r.FormValue("group")
 
 	member, err := h.contacts.Get(userID, memberGUID)
@@ -227,7 +225,7 @@ func (h *ContactsHandler) AddToContactGroup(w http.ResponseWriter, r *http.Reque
 // the form's "member" is the reference to drop, as the group page lists it.
 func (h *ContactsHandler) RemoveContactGroupMember(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	ref := store.ContactMemberRef(r.FormValue("member"))
 
 	unlock := h.groupLocks.lock(groupLockKey(userID, guid))

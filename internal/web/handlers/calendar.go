@@ -593,7 +593,7 @@ func buildAgenda(from time.Time, days int, events []*bongov1.Event, tasks []*bon
 // RescheduleEvent handles POST to update only start/end times (drag-and-drop).
 func (h *CalendarHandler) RescheduleEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, event, _, status := h.resolveEventTarget(r, userID, guid, needWrite)
 	if status != 0 {
@@ -1017,7 +1017,7 @@ func (h *CalendarHandler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 // ShowEvent renders an event detail/edit view.
 func (h *CalendarHandler) ShowEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, event, level, status := h.resolveEventTarget(r, userID, guid, needRead)
 	if status != 0 {
@@ -1139,7 +1139,7 @@ func (h *CalendarHandler) eventZoneName(userID string, allDay bool) string {
 // UpdateEvent handles PUT to update an event.
 func (h *CalendarHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, existing, _, status := h.resolveEventTarget(r, userID, guid, needWrite)
 	if status != 0 {
@@ -1241,7 +1241,7 @@ func (h *CalendarHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 // DeleteEvent handles DELETE to remove an event.
 func (h *CalendarHandler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	// Deleting an event that is already gone stays a success for the owner's
 	// own calendar; for someone else's it is the same 404 as no access.

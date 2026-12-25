@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
@@ -18,7 +16,7 @@ import (
 // 400 for an alias domain, whose target's setting applies. failID and aliasID
 // are the message ids of the page's own failure and alias texts.
 func scopedAdminDomain(w http.ResponseWriter, r *http.Request, pebble *store.PebbleStore, logger *slog.Logger, failID, aliasID string) (string, bool) {
-	domain := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "domain")))
+	domain := strings.ToLower(strings.TrimSpace(pathParam(r, "domain")))
 	scope := middleware.AdminScopeFromContext(r.Context())
 	locale := middleware.LocaleFromContext(r.Context())
 	forbidden := func() (string, bool) {

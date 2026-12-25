@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
@@ -19,7 +17,7 @@ import (
 // book shared with the user, answers 404. A contact group is refused (400).
 func (h *ContactsHandler) MarkSelf(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	switch err := h.contacts.SetSelfContact(userID, guid); {
 	case err == nil:
@@ -41,7 +39,7 @@ func (h *ContactsHandler) MarkSelf(w http.ResponseWriter, r *http.Request) {
 // while that card is the marked one, so a stale tab cannot unmark another.
 func (h *ContactsHandler) ClearSelf(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	if err := h.contacts.ClearSelfContact(userID, guid); err != nil {
 		slog.Error("clearing own contact failed", "user_id", userID, "contact_id", guid, "error", err)

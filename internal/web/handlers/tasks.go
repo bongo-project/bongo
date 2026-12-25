@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/i18n"
@@ -329,7 +328,7 @@ func (h *TasksHandler) List(w http.ResponseWriter, r *http.Request) {
 // guid the user does not hold, which is the same for another user's task.
 func (h *TasksHandler) loadTask(w http.ResponseWriter, r *http.Request) (userID string, task *bongov1.Task, ok bool) {
 	userID, _ = middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	if guid == "" || len(guid) > 255 {
 		fail(w, r, http.StatusNotFound, "tasks.errNotFound")
 		return "", nil, false

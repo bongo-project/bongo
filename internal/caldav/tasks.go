@@ -140,6 +140,9 @@ func (b *Backend) putTodo(t target, calendar *ical.Calendar, raw []byte, opts *c
 		}
 		existing = nil
 	}
+	if existing == nil && !store.ValidObjectName(guid) {
+		return nil, httpErr(http.StatusBadRequest, errObjectName)
+	}
 	// Create with a set guid is an upsert, so a PUT through a shared
 	// collection must not overwrite a task kept in another calendar. The
 	// answer is the same 403 a read share gives, so it does not confirm the

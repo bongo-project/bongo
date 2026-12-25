@@ -414,6 +414,9 @@ func (b *Backend) PutCalendarObject(ctx context.Context, path string, calendar *
 
 	// Check if event exists (update vs create).
 	existing, _ := b.events.Get(userID, guid)
+	if existing == nil && !store.ValidObjectName(guid) {
+		return nil, httpErr(http.StatusBadRequest, errObjectName)
+	}
 	// Create with a set guid is an upsert. A PUT through a shared collection
 	// must not overwrite an owner event kept in another calendar, so a guid
 	// that exists elsewhere is refused. The answer is the same 403 as a read

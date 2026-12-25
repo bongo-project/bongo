@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/queue"
@@ -408,7 +407,7 @@ func (h *AddressVerifyHandler) sendAsAddRedirect(w http.ResponseWriter, r *http.
 //     stores are missing or the background sender is not running.
 func (h *AddressVerifyHandler) RequestVerification(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	address := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "address")))
+	address := strings.ToLower(strings.TrimSpace(pathParam(r, "address")))
 
 	if h.addresses == nil || h.verifyStore == nil {
 		http.Error(w, "address store not available", http.StatusInternalServerError)
@@ -526,7 +525,7 @@ func (h *AddressVerifyHandler) RequestVerification(w http.ResponseWriter, r *htt
 // unverified address, cannot happen.
 func (h *AddressVerifyHandler) SubmitCode(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	address := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "address")))
+	address := strings.ToLower(strings.TrimSpace(pathParam(r, "address")))
 
 	if h.addresses == nil || h.verifyStore == nil {
 		http.Error(w, "address store not available", http.StatusInternalServerError)

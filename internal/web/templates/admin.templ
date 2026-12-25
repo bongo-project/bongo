@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"net/url"
 	"context"
 	"fmt"
 	"strings"
@@ -1244,7 +1245,7 @@ templ AdminAliasList(aliases []AliasInfo, users []string, email, flash string) {
 								<td><code class="u-font-088">{ a.Address }</code></td>
 								<td>{ a.TargetUser }</td>
 								<td>
-									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/admin/aliases/%s/delete", a.Address)) }>
+									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/admin/aliases/%s/delete", url.PathEscape(a.Address))) }>
 										<button type="submit" class="btn-flush">{ t(ctx, "common.delete") }</button>
 									</form>
 								</td>

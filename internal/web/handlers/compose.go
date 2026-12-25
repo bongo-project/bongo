@@ -349,7 +349,7 @@ func (h *ComposeHandler) ReplyList(w http.ResponseWriter, r *http.Request) {
 // and its envelope once, works out the recipients and renders the composer.
 func (h *ComposeHandler) serveReply(w http.ResponseWriter, r *http.Request, toList bool) {
 	userID, replyEmail := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))
@@ -508,7 +508,7 @@ func (h *ComposeHandler) isOwnAddress(userID, primary, addr string) bool {
 // Forward renders the forward form.
 func (h *ComposeHandler) Forward(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))
@@ -1431,7 +1431,7 @@ func (h *ComposeHandler) SaveDraft(w http.ResponseWriter, r *http.Request) {
 // GET /compose/draft/{mailbox}/{uid}.
 func (h *ComposeHandler) EditDraft(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))

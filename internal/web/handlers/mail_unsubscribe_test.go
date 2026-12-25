@@ -192,7 +192,7 @@ func TestShowMessageUnsubscribePanel(t *testing.T) {
 				f.h.unsubPoster = nil
 			}
 			uid := f.deliver(unsubMsg{mailbox: tt.mailbox, guid: "g1", headers: tt.headers, spam: tt.spam})
-			w := f.do(http.MethodGet, fmt.Sprintf("/mail/%s/%d", url.PathEscape(strings.ReplaceAll(tt.mailbox, "/", "%2F")), uid), "", nil)
+			w := f.do(http.MethodGet, fmt.Sprintf("/mail/%s/%d", url.PathEscape(tt.mailbox), uid), "", nil)
 			if w.Code != http.StatusOK {
 				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 			}
