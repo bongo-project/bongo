@@ -150,13 +150,13 @@ func TestLDAPPasswordFromEnvironment(t *testing.T) {
 	v := viper.New()
 	v.Set("auth.ldap.bind_password", "from-env")
 	with := ldapCfg(func(l *LDAPConfig) { l.BindPassword = "from-file" })
-	ApplyOverrides(v, with)
+	ApplyOverrides(v, with, nil)
 	if with.Auth.LDAP.BindPassword != "from-env" {
 		t.Fatalf("env did not override: %q", with.Auth.LDAP.BindPassword)
 	}
 	// With no auth block the environment alone never switches the directory on.
 	without := Defaults()
-	ApplyOverrides(v, without)
+	ApplyOverrides(v, without, nil)
 	if without.Auth != nil {
 		t.Fatal("the environment created an auth block")
 	}

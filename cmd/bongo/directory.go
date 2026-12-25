@@ -8,14 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/bongo-project/bongo/internal/security"
 	"github.com/bongo-project/bongo/internal/store"
 )
 
@@ -31,7 +29,7 @@ type directoryOpts struct {
 
 func (o *directoryOpts) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.httpAddr, "http-addr", "127.0.0.1:8081", "address of the local node's control listener (server.control_addr); host:port or http://host:port")
-	cmd.Flags().StringVar(&o.secret, "session-secret", "", "web.session_secret of the node, required to authenticate the internal request (falls back to BONGO_WEB_SESSION_SECRET)")
+	addSessionSecretFlags(cmd.Flags(), &o.secret)
 	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "print a JSON array instead of a table")
 	if o.withScope {
 		cmd.Flags().StringVar(&o.domain, "domain", "", "only list entries on this email domain")
@@ -72,12 +70,8 @@ func fetchDirectory[T any](o *directoryOpts, path string) ([]T, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("building request: %w", err)
 	}
-	secret := o.secret
-	if secret == "" {
-		secret = os.Getenv("BONGO_WEB_SESSION_SECRET")
-	}
-	if secret != "" {
-		security.SignInternalRequest(req, []byte(secret))
+	if err := signControl(req, o.secret); err != nil {
+		return nil, false, err
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -97,7 +91,7 @@ func fetchDirectory[T any](o *directoryOpts, path string) ([]T, bool, error) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return nil, false, errors.New("server returned 401 Unauthorized: pass --session-secret (or set BONGO_WEB_SESSION_SECRET) matching the node's web.session_secret")
+		return nil, false, errControlUnauthorized
 	default:
 		return nil, false, fmt.Errorf("server returned %s: %s", resp.Status, oneLine(string(body)))
 	}

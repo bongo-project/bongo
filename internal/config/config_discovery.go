@@ -22,7 +22,7 @@ const envVarConfig = "BONGO_CONFIG"
 // following this priority order:
 //
 //  1. flagPath — explicit -c/--config flag value (error if set but not found)
-//  2. BONGO_CONFIG environment variable (silently skipped if not found)
+//  2. BONGO_CONFIG environment variable (error if set but not found)
 //  3. ./bongo.hcl in the current working directory
 //  4. /etc/bongo/bongo.hcl system default
 //  5. No file found — returns ("", nil); caller should use defaults
@@ -54,10 +54,12 @@ func DiscoverConfigFile(flagPath string) (string, error) {
 		// This only stats the path to decide whether to use it; the file is
 		// parsed as HCL, never executed. Same trust model as the --config flag
 		// above and as internal/importer/state.go.
-		if _, err := os.Stat(abs); err == nil {
-			return abs, nil
+		if _, err := os.Stat(abs); err != nil {
+			// Going on would start another configuration, in the end dev
+			// mode with an empty store, in place of the one asked for.
+			return "", fmt.Errorf("BONGO_CONFIG: config file %s: %w", abs, err)
 		}
-		// Silently fall through if env-specified file is not found.
+		return abs, nil
 	}
 
 	// 3 & 4. Walk the ordered search paths.

@@ -34,12 +34,14 @@ either applied or reported as "needs restart"; none is dropped silently.
    `internal/config/config.go:1039`), which:
    - starts from `Defaults()` (`:1040`);
    - runs file discovery (`DiscoverConfigFile`, `:1048`): explicit `--config`,
-     then `BONGO_CONFIG`, then `./bongo.hcl`, then `/etc/bongo/bongo.hcl`;
+     then `BONGO_CONFIG` (a file named by either that is missing is an error), then `./bongo.hcl`, then `/etc/bongo/bongo.hcl`;
    - decodes the file with `hclsimple.DecodeFile` (`LoadFromFile`, `:1021`,
      hcl/v2 v2.24.0). Note `LoadFromFile` decodes ONTO `Defaults()`, so a key
      absent from the file keeps its default;
    - enables `AutomaticEnv` with prefix `BONGO` and `.` replaced by `_`
      (`:1063-1065`);
+   - binds the dev role to `127.0.0.1` when neither the file nor `--bind` nor
+     `BONGO_BIND` sets an address, at startup and on reload alike;
    - applies overrides from viper for `role` (`:1068`), `bind` (`:1071`),
      `join` (`:1074`), `log-level` (`:1078`) and `web.session_secret`
      (`:1083`, reachable as `BONGO_WEB_SESSION_SECRET`).

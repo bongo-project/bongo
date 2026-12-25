@@ -3,7 +3,6 @@ package cluster
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -90,7 +89,6 @@ func NewRaftNode(
 		snaps = raft.NewInmemSnapshotStore()
 
 	case "server":
-		// TCP transport for production clusters.
 		raftPort := strconv.Itoa(cfg.Cluster.Raft.Port)
 		bindHost, err := cfg.ClusterBindHost()
 		if err != nil {
@@ -101,75 +99,32 @@ func NewRaftNode(
 		if cfg.Server.AdvertiseAddr != "" {
 			advertise = net.JoinHostPort(cfg.Server.AdvertiseAddr, raftPort)
 		}
+		raftAddr = raft.ServerAddress(advertise)
 
-		addr, err := net.ResolveTCPAddr("tcp", advertise)
-		if err != nil {
-			return nil, fmt.Errorf("resolving raft advertise address: %w", err)
-		}
-
-		// A node with peers needs mutually authenticated TLS. Everything is
-		// loaded and checked before any listener opens, and there is no
-		// plaintext fallback.
-		strict := cfg.ClusterHasPeers()
-		var tlsCfg *tls.Config
-		if strict {
-			tlsCfg, err = loadStrictRaftTLS(cfg)
+		if cfg.ClusterHasPeers() {
+			transport, err = newPeerTransport(cfg, bindAddr, advertise)
 			if err != nil {
 				return nil, err
 			}
-		}
-
-		var netTransport *raft.NetworkTransport
-		useTLS := strict || (cfg.Cluster.TLS.CertFile != "" && cfg.Cluster.TLS.KeyFile != "")
-		// Single node only: tolerate a not-yet-provisioned cert on first boot
-		// (mirrors the mail listeners). Raft then listens on loopback alone, so
-		// the plaintext transport is unreachable from other hosts.
-		if useTLS && !strict {
-			if _, statErr := os.Stat(cfg.Cluster.TLS.CertFile); os.IsNotExist(statErr) {
-				logger.Warn("raft: TLS certificate not found, using an unencrypted transport; provide the cert and restart", "cert_file", cfg.Cluster.TLS.CertFile)
-				useTLS = false
-			}
-		}
-		if useTLS {
-			if tlsCfg == nil {
-				tlsCfg, err = loadRaftTLS(cfg)
-				if err != nil {
-					return nil, fmt.Errorf("loading raft TLS: %w", err)
-				}
-			}
-			stream, streamErr := NewTLSStreamLayer(bindAddr, addr, tlsCfg)
-			if streamErr != nil {
-				return nil, fmt.Errorf("creating TLS stream layer: %w", streamErr)
-			}
-			netTransport = raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-				Stream:  stream,
-				MaxPool: 3,
-				Timeout: 10 * time.Second,
-			})
-			logger.Info("raft: TLS transport enabled", "mutual_auth", strict)
+			logger.Info("raft: TLS transport enabled")
 		} else {
-			netTransport, err = raft.NewTCPTransport(bindAddr, addr, 3, 10*time.Second, io.Discard)
-			if err != nil {
-				return nil, fmt.Errorf("creating tcp transport: %w", err)
-			}
+			// A single node has nobody to talk to, so it opens no port: any
+			// program on this computer could otherwise write to the store
+			// through it. The address stays the one in the persisted
+			// configuration.
+			_, transport = raft.NewInmemTransport(raftAddr)
 		}
-		transport = netTransport
-		raftAddr = raft.ServerAddress(advertise)
 
 		// File-based snapshot store for server mode.
 		snapDir := filepath.Join(cfg.Storage.DataDir, "raft-snapshots")
 		if err := os.MkdirAll(snapDir, 0o750); err != nil {
-			if closeErr := netTransport.Close(); closeErr != nil {
-				logger.Warn("raft: failed to close transport after snapshot dir failure", "error", closeErr)
-			}
+			closeTransport(transport, logger)
 			return nil, fmt.Errorf("creating snapshot dir: %w", err)
 		}
 
 		fileSnaps, err := raft.NewFileSnapshotStore(snapDir, 2, io.Discard)
 		if err != nil {
-			if closeErr := netTransport.Close(); closeErr != nil {
-				logger.Warn("raft: failed to close transport after snapshot store failure", "error", closeErr)
-			}
+			closeTransport(transport, logger)
 			return nil, fmt.Errorf("creating file snapshot store: %w", err)
 		}
 		snaps = fileSnaps
@@ -264,6 +219,29 @@ func prepareFSMForStart(raftCfg *raft.Config, fsm *FSM, logs raft.LogStore, snap
 		fsm.SetSearchManager(o.search)
 	}
 	return checkDerivedIndexes(o.dataDir, ps, blobs, metadata, o.search, logger, restore, o.missing...)
+}
+
+// newPeerTransport opens the raft listener of a node with peers. It needs
+// mutually authenticated TLS: everything is loaded and checked before the
+// listener opens, and there is no plaintext fallback.
+func newPeerTransport(cfg *config.Config, bindAddr, advertise string) (raft.Transport, error) {
+	addr, err := net.ResolveTCPAddr("tcp", advertise)
+	if err != nil {
+		return nil, fmt.Errorf("resolving raft advertise address: %w", err)
+	}
+	tlsCfg, err := loadStrictRaftTLS(cfg)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := NewTLSStreamLayer(bindAddr, addr, tlsCfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating TLS stream layer: %w", err)
+	}
+	return raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
+		Stream:  stream,
+		MaxPool: 3,
+		Timeout: 10 * time.Second,
+	}), nil
 }
 
 // closeTransport releases a transport NewRaftNode created but will not hand
@@ -469,45 +447,6 @@ func loadStrictRaftTLS(cfg *config.Config) (*tls.Config, error) {
 // handing it to a server or transport.
 func LoadPeerTLS(cfg *config.Config) (*tls.Config, error) {
 	return loadStrictRaftTLS(cfg)
-}
-
-// loadRaftTLS builds a tls.Config from the cluster TLS configuration.
-func loadRaftTLS(cfg *config.Config) (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.Cluster.TLS.CertFile, cfg.Cluster.TLS.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("loading TLS key pair: %w", err)
-	}
-
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
-	}
-
-	// A single node has no peers to authenticate. Without a CA file it trusts
-	// only its own certificate chain, so the listener still requires a client
-	// certificate and the dialer still verifies.
-	// The listener is loopback-only in this mode.
-	var caPool *x509.CertPool
-	if cfg.Cluster.TLS.CAFile != "" {
-		caPool, err = security.LoadCAPool(cfg.Cluster.TLS.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("loading CA pool: %w", err)
-		}
-	} else {
-		certPEM, readErr := os.ReadFile(cfg.Cluster.TLS.CertFile) // #nosec G304 -- operator-configured path
-		if readErr != nil {
-			return nil, fmt.Errorf("reading TLS certificate: %w", readErr)
-		}
-		caPool = x509.NewCertPool()
-		if !caPool.AppendCertsFromPEM(certPEM) {
-			return nil, errors.New("no certificates found in cluster.tls.cert_file")
-		}
-	}
-	tlsCfg.ClientCAs = caPool
-	tlsCfg.RootCAs = caPool
-	tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-
-	return tlsCfg, nil
 }
 
 // TLSStreamLayer implements raft.StreamLayer over TLS.

@@ -44,7 +44,7 @@ func init() {
 	serveCmd.Flags().StringVar(&serveRole, "role", "", "Server role: server, edge, dev, or agent")
 	serveCmd.Flags().BoolVar(&serveDev, "dev", false, "Shorthand for --role=dev")
 	serveCmd.Flags().StringVarP(&serveConfig, "config", "c", "", "Path to HCL config file")
-	serveCmd.Flags().StringVarP(&serveBind, "bind", "b", "0.0.0.0", "Address to bind listeners to")
+	serveCmd.Flags().StringVarP(&serveBind, "bind", "b", "", "Address to bind listeners to (default server.bind_addr, or 127.0.0.1 in dev mode)")
 	serveCmd.Flags().StringVarP(&serveJoin, "join", "j", "", "Address of an existing node to join")
 	serveCmd.Flags().StringVar(&serveLogLevel, "log-level", "", "Log level: debug, info, warn, error")
 	serveCmd.Flags().BoolVar(&servePlainHTTP, "plain-http", false, "Disable TLS for the web server (use behind a reverse proxy)")
@@ -116,6 +116,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if servePlainHTTP {
 		cfg.Web.PlainHTTP = true
 	}
+	devPassword := os.Getenv(envDevPassword)
+	if err := checkDevExposure(cfg, devPassword); err != nil {
+		return err
+	}
 
 	// Pin the config file and snapshot the running config for the reloader.
 	// The baseline is taken here, before NewAgent mutates cfg (dev mode sets
@@ -173,6 +177,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	a.SetDevPassword(devPassword)
 	if reloadBaseline != nil {
 		a.EnableReload(v, reloadFile, servePlainHTTP, reloadBaseline)
 	}
@@ -185,6 +190,19 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	return a.Run(ctx)
+}
+
+// envDevPassword names the environment variable with the password of the dev
+// mode administrator.
+const envDevPassword = "BONGO_DEV_ADMIN_PASSWORD"
+
+// checkDevExposure refuses a dev mode server that other computers can reach
+// while its administrator has the password from the documentation.
+func checkDevExposure(cfg *config.Config, password string) error {
+	if cfg.Server.Role != "dev" || password != "" || config.IsLoopbackHost(cfg.Server.BindAddr) {
+		return nil
+	}
+	return fmt.Errorf("dev mode on %q can be reached from other computers, and its administrator has a published password: set %s to another password, or bind to 127.0.0.1", cfg.Server.BindAddr, envDevPassword)
 }
 
 // newServeAgent creates the agent and hands it what it needs before Run: the

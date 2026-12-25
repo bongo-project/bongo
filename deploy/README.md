@@ -314,8 +314,8 @@ controlling terminal on a foreground `serve`, and a process started under
   what the container sees before sending the signal:
   `docker compose exec bongo cat /etc/bongo/bongo.hcl`.
 - **Cluster ports are loopback-only on a single node.** With
-  `advertise_addr = "127.0.0.1"` (the shipped default), raft (8300) and gossip
-  (8301) listen on loopback inside the container even though `bind_addr` is
+  `advertise_addr = "127.0.0.1"` (the shipped default), raft opens no port and gossip
+  (8301) listens on loopback inside the container even though `bind_addr` is
   `0.0.0.0` for the mail and HTTP listeners. Not publishing the ports is not
   enough on its own: other containers on the `traefik` network could otherwise
   reach them. Setting a routable `advertise_addr` restores the wide bind.
@@ -334,13 +334,15 @@ and read the session secret:
 docker compose exec bongo \
   bongo user create \
     --email you@example.com \
-    --password 'a-strong-password' \
     --admin
 ```
 
+The command asks for the new password. In a script, pass a file with
+`--password-file`, or `-` to read it from standard input.
+
 `--admin` grants administrator rights (needed to reach the `/admin` UI). Without
 it you get a normal mailbox user. The internal control-plane endpoint requires a
-request signed with the session secret. Without `--session-secret` the CLI uses
+request signed with the session secret. The CLI uses
 `BONGO_WEB_SESSION_SECRET` from its environment, which the compose file sets in
 the bongo container from `.env`, so no flag is needed here. Once you have one
 admin, create further users (admin or not) from **Admin → Users** in the web UI.

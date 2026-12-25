@@ -151,7 +151,7 @@ func TestFetchEnvOverrideWins(t *testing.T) {
 	t.Setenv("BONGO_FETCH_CREDENTIALS_KEY", envKey)
 	v := viper.New()
 	cfg := fetchCfg(fileKey)
-	ApplyOverrides(v, cfg)
+	ApplyOverrides(v, cfg, nil)
 	if cfg.Fetch.CredentialsKey != envKey {
 		t.Fatal("env did not override the file")
 	}
@@ -159,7 +159,7 @@ func TestFetchEnvOverrideWins(t *testing.T) {
 	// With no block in the file, the env still switches fetch on.
 	v = viper.New()
 	cfg = Defaults()
-	ApplyOverrides(v, cfg)
+	ApplyOverrides(v, cfg, nil)
 	if cfg.Fetch == nil || cfg.Fetch.CredentialsKey != envKey {
 		t.Fatal("env did not create the block")
 	}
@@ -171,7 +171,7 @@ func TestFetchEnvOverrideWins(t *testing.T) {
 func TestFetchEnvUnsetLeavesConfigAlone(t *testing.T) {
 	t.Setenv("BONGO_FETCH_CREDENTIALS_KEY", "")
 	cfg := Defaults()
-	ApplyOverrides(viper.New(), cfg)
+	ApplyOverrides(viper.New(), cfg, nil)
 	if cfg.Fetch != nil {
 		t.Fatal("block created without a key")
 	}

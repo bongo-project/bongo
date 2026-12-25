@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -243,6 +244,35 @@ func TestWebTLSConfigPlainHTTPAndMissingFile(t *testing.T) {
 	cfg.Web.TLS.KeyFile = filepath.Join(t.TempDir(), "absent-key.pem")
 	if _, err := a.webTLSConfig(); err == nil {
 		t.Fatal("a configured web certificate that cannot load must fail startup")
+	}
+}
+
+// Without a certificate the web listener makes its own instead of serving
+// passwords in the clear. Only a proxy that terminates TLS gets plain HTTP.
+func TestWebTLSConfigWithoutCertificate(t *testing.T) {
+	logger, _ := certTestLogger()
+	for _, role := range []string{"server", "edge", "dev"} {
+		cfg := &config.Config{}
+		cfg.Server.Role = role
+		cfg.SMTP.Hostname = "mail.example.org"
+		a := &Agent{Config: cfg, logger: logger}
+		c, err := a.webTLSConfig()
+		if err != nil || c == nil || len(c.Certificates) != 1 {
+			t.Fatalf("%s: %v, %v; want a self-signed certificate", role, c, err)
+		}
+		leaf, err := x509.ParseCertificate(c.Certificates[0].Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := leaf.VerifyHostname("mail.example.org"); err != nil {
+			t.Errorf("%s: %v", role, err)
+		}
+	}
+	cfg := &config.Config{}
+	cfg.Server.Role = "server"
+	cfg.Web.BehindTLSProxy = true
+	if c, err := (&Agent{Config: cfg, logger: logger}).webTLSConfig(); c != nil || err != nil {
+		t.Errorf("behind a TLS proxy: %v, %v; want nil, nil", c, err)
 	}
 }
 

@@ -208,8 +208,6 @@ var keyValidation = map[string]string{
 	"pop3.max_connections_per_ip":                   "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"web.enabled":                                   "any value valid: nothing reads it today (reload class noop)",
 	"web.session_secret":                            "validated: at startup and reload (validateSessionSecret): required outside dev, at least 32 bytes",
-	"web.tls.cert_file":                             "validated: the pair is loaded at startup and a bad pair stops the server",
-	"web.tls.key_file":                              "validated: the pair is loaded at startup and a bad pair stops the server",
 	"web.tls.ca_file":                               "any value valid: nothing reads it today (reload class noop)",
 	"web.tls.acme.enabled":                          "validated: validateACME, only while web.tls.acme.enabled is set",
 	"web.tls.acme.email":                            "validated: validateACME, only while web.tls.acme.enabled is set",

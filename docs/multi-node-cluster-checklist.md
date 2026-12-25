@@ -8,8 +8,8 @@ what a cluster requires before it is formed.
 
 The shipped deployment is a **single node**: one `server`-role process that only
 ever talks to itself (`advertise_addr = 127.0.0.1`, no peers). In that mode raft
-and gossip bind to loopback only, whatever `bind_addr` says, so they are not
-reachable from other hosts or containers. Leaving the ports unpublished is not
+runs in memory and opens no port, and gossip binds to loopback only, whatever
+`bind_addr` says, so neither is reachable from other hosts or containers. Leaving the ports unpublished is not
 what protects them: other containers on a shared compose network can reach
 unpublished ports. The transport-hardening findings in
 `security-review-2026-07-06.md` (H3/H4/M8) are therefore not exploitable on a

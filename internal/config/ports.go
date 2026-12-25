@@ -126,7 +126,7 @@ type listenerPort struct {
 //     port is not 0 and the node is dev or has an smtp.tls certificate and
 //     key. Without a certificate the listener never binds, so a bad or
 //     clashing value there passes validation (NewServer warns and skips it).
-//   - raft binds TCP only for the server role; dev raft is in-memory.
+//   - raft binds TCP only when ClusterHasPeers; a single node keeps it in memory.
 //   - gossip runs on server and dev nodes.
 //   - the peer listener runs only when ClusterHasPeers.
 //   - telemetry.prometheus.port is dead config (nothing binds it) and is
@@ -193,10 +193,8 @@ func (c *Config) enabledListenerPorts() ([]listenerPort, error) {
 		}
 		add("cluster.gossip.port", c.Cluster.Gossip.Port)
 	}
-	if c.Server.Role == "server" {
-		add("cluster.raft.port", c.Cluster.Raft.Port)
-	}
 	if c.ClusterHasPeers() {
+		add("cluster.raft.port", c.Cluster.Raft.Port)
 		add("cluster.peer_port", c.Cluster.PeerPort)
 	}
 	return ports, nil

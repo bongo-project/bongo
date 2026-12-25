@@ -228,7 +228,7 @@ type RaftConfig struct {
 	// DataDir is where the Raft state was meant to live. The running server does
 	// not read it today; only the backup lists it.
 	DataDir string `hcl:"data_dir,optional" mapstructure:"data_dir"`
-	// Port is the TCP port of the Raft transport.
+	// Port is the TCP port of the Raft transport. A server without peers does not open it.
 	Port int `hcl:"port,optional" mapstructure:"port"`
 	// SnapshotThreshold is how many committed Raft log entries trigger a snapshot.
 	SnapshotThreshold int `hcl:"snapshot_threshold,optional" mapstructure:"snapshot_threshold"`
@@ -1440,6 +1440,9 @@ func (c *Config) Validate() error {
 	if err := c.validateACME(); err != nil {
 		return err
 	}
+	if err := c.validateWebTLS(); err != nil {
+		return err
+	}
 	if err := c.validateUpdateCheck(); err != nil {
 		return err
 	}
@@ -2238,12 +2241,16 @@ func Load(v *viper.Viper) (*Config, error) {
 	return cfg, err
 }
 
+// devBindAddr is where the dev role listens when nothing sets a bind address.
+const devBindAddr = "127.0.0.1"
+
 // ApplyOverrides applies the flag and environment overrides held by v onto
 // cfg, in place: BONGO_* env vars bind through viper, then role, bind, join,
 // log-level and web.session_secret replace the file values when set. Startup
 // and the config reloader both call it so the precedence (CLI flags > env >
-// file > defaults) cannot drift between them. v is not goroutine-safe.
-func ApplyOverrides(v *viper.Viper, cfg *Config) {
+// file > defaults) cannot drift between them. fileKeys names the keys the file
+// set. v is not goroutine-safe.
+func ApplyOverrides(v *viper.Viper, cfg *Config, fileKeys FileKeys) {
 	// Override from env vars (BONGO_SERVER_ROLE, etc.)
 	v.SetEnvPrefix("BONGO")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
@@ -2255,6 +2262,11 @@ func ApplyOverrides(v *viper.Viper, cfg *Config) {
 	}
 	if v.IsSet("bind") {
 		cfg.Server.BindAddr = v.GetString("bind")
+	} else if cfg.Server.Role == "dev" && !fileKeys["server.bind_addr"] {
+		// Dev mode has an administrator whose password is in the
+		// documentation, so only this computer reaches it unless told
+		// otherwise.
+		cfg.Server.BindAddr = devBindAddr
 	}
 	if v.IsSet("join") {
 		cfg.Cluster.Join = strings.Split(v.GetString("join"), ",")
@@ -2317,7 +2329,7 @@ func LoadWithDiscoveryKeys(v *viper.Viper) (*Config, string, FileStamp, FileKeys
 		cfg, stamp, keys = fileCfg, st, fk
 	}
 
-	ApplyOverrides(v, cfg)
+	ApplyOverrides(v, cfg, keys)
 
 	return cfg, configFile, stamp, keys, nil
 }

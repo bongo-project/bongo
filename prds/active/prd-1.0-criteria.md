@@ -1253,14 +1253,14 @@ Not planned:
   file as an attachment and a reader that follows the standard shows it as text,
   so the exposure is small. Decide whether the policy looks inside such parts,
   and pin the answer with a test.
-- (v0.23.0 work, 2026-12-25; release scope v0.23.0 proposed) Mail to a domain
+- (v0.23.0 work, 2026-12-25; fixed in v0.23.0) Mail to a domain
   that has an address record but no MX record is never delivered. RFC 5321
   section 5.1 makes the domain itself its mail server then, and the comment of
   `lookupMXHosts` (`internal/smtp/relay.go`) says so, but `net.LookupMX` answers
   "no such host" instead of an empty list, so the message is retried until it
   bounces. Fix: treat `DNSError.IsNotFound` as an implicit MX. With DANE on and
   a signed domain the implicit MX already works.
-- (v0.23.0 work, 2026-12-25; release scope v0.23.0 proposed) `bongo-import
+- (v0.23.0 work, 2026-12-25; fixed in v0.23.0) `bongo-import
   directory` cannot upload contacts or calendars. `webLogin`
   (`cmd/bongo-import/directory.go`) posts the address as `username` while the
   login form reads `email`, and the uploads carry no CSRF token, which every

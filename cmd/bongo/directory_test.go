@@ -74,8 +74,10 @@ func runDirectoryCLI(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func listArgs(cmd []string, addr, secret, domain string, jsonOut bool) []string {
-	args := append(append([]string{}, cmd...), "--http-addr="+addr, "--session-secret="+secret, "--domain="+domain)
+func listArgs(t *testing.T, cmd []string, addr, secret, domain string, jsonOut bool) []string {
+	t.Helper()
+	t.Setenv(envSessionSecret, secret)
+	args := append(append([]string{}, cmd...), "--http-addr="+addr, "--domain="+domain)
 	if domain == "" && cmd[0] == "domain" {
 		args = args[:len(args)-1]
 	}
@@ -106,7 +108,7 @@ func TestDirectoryCLITextAndJSON(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := runDirectoryCLI(t, listArgs(tc.cmd, tc.addr, directoryTestSecret, tc.domain, false)...)
+			out, err := runDirectoryCLI(t, listArgs(t, tc.cmd, tc.addr, directoryTestSecret, tc.domain, false)...)
 			if err != nil {
 				t.Fatalf("text: %v\n%s", err, out)
 			}
@@ -119,7 +121,7 @@ func TestDirectoryCLITextAndJSON(t *testing.T) {
 				t.Error("secret in output")
 			}
 
-			out, err = runDirectoryCLI(t, listArgs(tc.cmd, tc.addr, directoryTestSecret, tc.domain, true)...)
+			out, err = runDirectoryCLI(t, listArgs(t, tc.cmd, tc.addr, directoryTestSecret, tc.domain, true)...)
 			if err != nil {
 				t.Fatalf("json: %v\n%s", err, out)
 			}
@@ -143,7 +145,7 @@ func TestDirectoryCLIAuthAndReachability(t *testing.T) {
 	srv := directoryTestServer(t)
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
-	_, err := runDirectoryCLI(t, listArgs([]string{"user", "list"}, addr, "wrong-secret-wrong-secret-0000000", "", false)...)
+	_, err := runDirectoryCLI(t, listArgs(t, []string{"user", "list"}, addr, "wrong-secret-wrong-secret-0000000", "", false)...)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("wrong secret: err = %v, want a 401 message", err)
 	}
@@ -156,7 +158,7 @@ func TestDirectoryCLIAuthAndReachability(t *testing.T) {
 	dead := ln.Addr().String()
 	_ = ln.Close()
 
-	out, err := runDirectoryCLI(t, listArgs([]string{"domain", "list"}, dead, directoryTestSecret, "", false)...)
+	out, err := runDirectoryCLI(t, listArgs(t, []string{"domain", "list"}, dead, directoryTestSecret, "", false)...)
 	if err == nil {
 		t.Fatal("expected an error for an unreachable server")
 	}
@@ -193,7 +195,7 @@ func TestDirectoryCLITruncatedExitsNonZero(t *testing.T) {
 		_, _ = w.Write([]byte(`{"count":1,"truncated":true,"items":[{"address":"a@b.c","target":"t"}]}`))
 	}))
 	defer srv.Close()
-	out, err := runDirectoryCLI(t, listArgs([]string{"alias", "list"}, strings.TrimPrefix(srv.URL, "http://"), "", "", false)...)
+	out, err := runDirectoryCLI(t, listArgs(t, []string{"alias", "list"}, strings.TrimPrefix(srv.URL, "http://"), "", "", false)...)
 	if err == nil || !strings.Contains(err.Error(), "truncated") {
 		t.Errorf("err = %v, want a truncation error", err)
 	}
@@ -239,7 +241,7 @@ func TestDirectoryCLITableRenderings(t *testing.T) {
 	})
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
-	out, err := runDirectoryCLI(t, listArgs([]string{"user", "list"}, addr, directoryTestSecret, "", false)...)
+	out, err := runDirectoryCLI(t, listArgs(t, []string{"user", "list"}, addr, directoryTestSecret, "", false)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +258,7 @@ func TestDirectoryCLITableRenderings(t *testing.T) {
 		t.Errorf("bob row = %v", bob)
 	}
 
-	out, err = runDirectoryCLI(t, listArgs([]string{"domain", "list"}, addr, directoryTestSecret, "", false)...)
+	out, err = runDirectoryCLI(t, listArgs(t, []string{"domain", "list"}, addr, directoryTestSecret, "", false)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +275,7 @@ func TestDirectoryCLITableRenderings(t *testing.T) {
 	if strings.Contains(out, "DKIMPRIVATEBYTES") || strings.Contains(out, "HASHBYTES") {
 		t.Error("secret in table output")
 	}
-	out, err = runDirectoryCLI(t, listArgs([]string{"user", "list"}, addr, directoryTestSecret, "", true)...)
+	out, err = runDirectoryCLI(t, listArgs(t, []string{"user", "list"}, addr, directoryTestSecret, "", true)...)
 	if err != nil || strings.Contains(out, "HASHBYTES") {
 		t.Errorf("json: err=%v leak=%v", err, strings.Contains(out, "HASHBYTES"))
 	}

@@ -81,7 +81,7 @@ func TestListeners(t *testing.T) {
 				ListenerSMTPMX:      {true, 25, TLSNone, CertNone},
 				ListenerSubmissions: {false, 465, TLSImplicit, CertNone},
 				ListenerIMAP:        {true, 143, TLSStartTLS, CertSelfSigned},
-				ListenerWeb:         {true, 443, TLSNone, CertNone},
+				ListenerWeb:         {true, 443, TLSImplicit, CertSelfSigned},
 			},
 		},
 		{
@@ -112,7 +112,7 @@ func TestListeners(t *testing.T) {
 				ListenerSubmissions: {false, 465, TLSImplicit, CertNone},
 				ListenerIMAP:        {false, 143, TLSStartTLS, CertSelfSigned},
 				ListenerPOP3:        {false, 110, TLSStartTLS, CertSelfSigned},
-				ListenerWeb:         {true, 443, TLSNone, CertNone},
+				ListenerWeb:         {true, 443, TLSImplicit, CertSelfSigned},
 			},
 		},
 		{
@@ -124,6 +124,19 @@ func TestListeners(t *testing.T) {
 				ListenerWeb:     {true, 443, TLSNone, CertProxy},
 				ListenerCardDAV: {true, 443, TLSNone, CertProxy},
 			},
+		},
+		{
+			name: "behind a TLS proxy without a certificate",
+			cfg:  listenerConfig("server", func(c *Config) { c.Web.BehindTLSProxy = true }),
+			want: map[string]want{ListenerWeb: {true, 443, TLSNone, CertProxy}},
+		},
+		{
+			name: "behind a TLS proxy that speaks TLS to us",
+			cfg: listenerConfig("server", func(c *Config) {
+				c.Web.BehindTLSProxy = true
+				c.Web.TLS.CertFile, c.Web.TLS.KeyFile = "w.crt", "w.key"
+			}),
+			want: map[string]want{ListenerWeb: {true, 443, TLSImplicit, CertFile}},
 		},
 		{
 			name: "plain http without a proxy",
@@ -303,5 +316,24 @@ func TestListenerIDsOrder(t *testing.T) {
 		ListenerPOP3, ListenerPOP3S, ListenerLDAPS, ListenerLDAP, ListenerWeb, ListenerCalDAV, ListenerCardDAV}
 	if !slices.Equal(ids, want) {
 		t.Errorf("ids = %v, want %v", ids, want)
+	}
+}
+
+func TestValidateWebTLSPair(t *testing.T) {
+	for _, tt := range []struct {
+		cert, key string
+		plain, ok bool
+	}{
+		{"", "", false, true},
+		{"w.crt", "w.key", false, true},
+		{"w.crt", "", false, false},
+		{"", "w.key", false, false},
+		{"w.crt", "", true, true},
+	} {
+		c := listenerConfig("server", func(c *Config) { c.Server.AdvertiseAddr = "127.0.0.1" })
+		c.Web.TLS.CertFile, c.Web.TLS.KeyFile, c.Web.PlainHTTP = tt.cert, tt.key, tt.plain
+		if err := c.Validate(); (err == nil) != tt.ok {
+			t.Errorf("cert %q, key %q, plain %v: %v, want accepted: %v", tt.cert, tt.key, tt.plain, err, tt.ok)
+		}
 	}
 }

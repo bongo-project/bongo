@@ -121,7 +121,7 @@ The `Agent` struct is the central orchestrator. Config is loaded and validated i
 `cmd/bongo` (viper: CLI flags > the few `BONGO_*` env vars > HCL file > defaults) before
 `NewAgent` runs. Startup order:
 1. `NewAgent`: storage (Pebble, BlobStore, MetadataManager per-user SQLite, SearchManager
-   per-user Bleve), then Raft for `server` and `dev` (dev: in-memory transport and snapshots,
+   per-user Bleve), then Raft for `server` and `dev` (in-memory transport, no port, unless the server has peers; dev: in-memory snapshots,
    Pebble-backed log in a temp dir). The `agent` role returns before storage. Before raft
    starts, `NewRaftNode` skips raft's snapshot restore unless Pebble is behind the newest
    snapshot, and rebuilds SQLite and Bleve (mail, contacts and events) from Pebble, after resetting per-user Bleve indexes built with an older mapping, unless the last run left the

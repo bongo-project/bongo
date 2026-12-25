@@ -405,6 +405,9 @@ type Agent struct {
 	dataDir string
 	// tmpDir is set in dev mode so we can clean up on shutdown.
 	tmpDir string
+	// devPassword is the password of the dev mode administrator; empty means
+	// the documented one. Never logged.
+	devPassword string
 }
 
 // IsLeader returns whether this node is the Raft leader.
@@ -1417,18 +1420,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	loginRL := middleware.NewLoginRateLimiter(middleware.DefaultMaxAttempts, middleware.DefaultWindow)
 
 	// Determine whether HTTPS will be used so we can set the Secure cookie flag.
-	tlsEnabled := a.Config.Web.TLS.CertFile != "" && a.Config.Web.TLS.KeyFile != "" || a.Config.Web.TLS.ACMEEnabled()
-	if a.Config.Server.Role == "dev" && !a.Config.Web.PlainHTTP {
-		tlsEnabled = true
-	}
-	if a.Config.Web.PlainHTTP {
-		tlsEnabled = false
-	}
 	// Behind a trusted TLS-terminating proxy, users reach us over HTTPS even
 	// though the local connection is plain HTTP: mark cookies Secure.
-	if a.Config.Web.BehindTLSProxy {
-		tlsEnabled = true
-	}
+	tlsEnabled := a.Config.WebServesTLS() || a.Config.Web.BehindTLSProxy
 
 	// Client-certificate login: the CA pool is read once here, so a bad file
 	// fails startup (Config.Validate already checked it).
@@ -3119,16 +3113,23 @@ func (a *Agent) Run(ctx context.Context) error {
 	return a.Shutdown()
 }
 
+// SetDevPassword sets the password of the dev mode administrator. Without it
+// the password is the one in the documentation.
+func (a *Agent) SetDevPassword(p string) { a.devPassword = p }
+
 // createDevUser creates the admin@localhost test user in dev mode.
 func (a *Agent) createDevUser() error {
-	userID, err := auth.CreateUser(a, a.Metadata, "admin@localhost", "Admin", "admin", true)
+	password := a.devPassword
+	if password == "" {
+		password = "admin"
+	}
+	userID, err := auth.CreateUser(a, a.Metadata, "admin@localhost", "Admin", password, true)
 	if err != nil {
 		return err
 	}
 
 	a.logger.Info("dev mode: test user created",
 		"email", "admin@localhost",
-		"password", "admin",
 		"user_id", userID,
 		"is_admin", true,
 	)
@@ -5462,9 +5463,10 @@ func (a *Agent) shutdownAgent() error {
 	return nil
 }
 
-// webTLSConfig resolves the web listener's TLS config: nil with plain_http,
-// a reloadable holder (registered for SIGHUP and the poll) when files are
-// configured, a throwaway self-signed certificate in dev, else nil.
+// webTLSConfig resolves the web listener's TLS config: nil with plain_http or
+// behind a TLS proxy, a reloadable holder (registered for SIGHUP and the poll)
+// when files are configured, else a throwaway self-signed certificate, so that
+// a missing setting never means plain HTTP.
 func (a *Agent) webTLSConfig() (*tls.Config, error) {
 	if a.Config.Web.PlainHTTP {
 		a.logger.Warn("web: running in plain HTTP mode (no TLS) -- use only behind a TLS-terminating reverse proxy")
@@ -5481,14 +5483,22 @@ func (a *Agent) webTLSConfig() (*tls.Config, error) {
 		a.certs.register(holder)
 		return holder.TLSConfig(), nil
 	}
-	if a.Config.Server.Role == "dev" {
-		generatedTLS, err := security.LoadOrGenerate("", "", []string{"localhost", "127.0.0.1"})
-		if err != nil {
-			return nil, fmt.Errorf("generating web self-signed cert: %w", err)
-		}
-		return generatedTLS, nil
+	if !a.Config.WebServesTLS() {
+		a.logger.Warn("web: no certificate configured, serving plain HTTP for the TLS proxy in front (web.behind_tls_proxy)")
+		return nil, nil
 	}
-	return nil, nil
+	if a.Config.Server.Role != "dev" {
+		a.logger.Warn("web: no TLS certificate configured, serving a self-signed certificate that browsers will NOT trust; set web.tls, or web.plain_http behind a TLS proxy, and restart")
+	}
+	hosts := []string{"localhost", "127.0.0.1"}
+	if h := a.Config.SMTP.Hostname; h != "" {
+		hosts = append(hosts, h)
+	}
+	generatedTLS, err := security.LoadOrGenerate("", "", hosts)
+	if err != nil {
+		return nil, fmt.Errorf("generating web self-signed cert: %w", err)
+	}
+	return generatedTLS, nil
 }
 
 // mailListenerTLS resolves the TLS config for a mail protocol listener (IMAP, POP3).
