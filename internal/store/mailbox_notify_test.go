@@ -355,3 +355,15 @@ func TestMailboxLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestUnchangedFlagsDoNotNotify(t *testing.T) {
+	ms, rec, uid := newNotifyTestEnv(t)
+	for i, want := range []int{1, 0} {
+		if err := ms.AddFlags("u1", "INBOX", uid, FlagSeen); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.drain(); len(got) != want {
+			t.Errorf("change %d: events = %+v, want %d", i+1, got, want)
+		}
+	}
+}

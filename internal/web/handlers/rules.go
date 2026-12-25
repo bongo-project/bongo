@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/a-h/templ"
@@ -37,8 +36,6 @@ type RulesHandler struct {
 	ruleRun   *ruleRunGuard
 	// tagger adds tags to stored messages for a run; nil fails tag actions.
 	tagger ruleRunTagger
-	// ensureMu serialises the lazy creation of a run's target folders.
-	ensureMu sync.Mutex
 }
 
 // SetForwardVerifier injects the forwarding-target verifier. Without it a

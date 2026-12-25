@@ -606,7 +606,13 @@ func (f *FSM) applyProto(cmd *bongov1.RaftCommand) interface{} {
 	if cmd.Op == bongov1.Op_OP_PUT && store.IsMailboxSyntheticCommand(cmd.Key) {
 		result, err := store.ApplyMailboxCommand(f.store, cmd)
 		if err != nil {
-			f.logger.Error("fsm: mailbox synthetic command failed", "key", string(cmd.Key), "error", err)
+			// A name taken or a message gone since the caller looked is the
+			// normal losing outcome of a race.
+			level := slog.LevelError
+			if errors.Is(err, store.ErrMailboxExists) || errors.Is(err, store.ErrNotFound) {
+				level = slog.LevelDebug
+			}
+			f.logger.Log(context.Background(), level, "fsm: mailbox synthetic command failed", "key", string(cmd.Key), "error", err)
 			return err
 		}
 		f.logger.Debug("fsm: mailbox synthetic command applied", "key", string(cmd.Key))

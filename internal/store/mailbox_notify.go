@@ -139,6 +139,9 @@ func (p PendingNotify) Emit(result *MailboxCommandResult) {
 		for _, ref := range result.Arrivals {
 			p.emitArrival(ref, counts)
 		}
+		if ref := result.FlagChange; ref != nil {
+			p.notifier.NotifyFlagChange(ref.UserID, ref.Mailbox, ref.UID, result.FlagsNow)
+		}
 		return
 	}
 
@@ -194,13 +197,16 @@ func (p PendingNotify) countMessages(userID, mailbox string) uint32 {
 	start := time.Now()
 	var total uint32
 
-	iter, err := p.store.PrefixScan(mailboxMsgPrefix(userID, mailbox))
+	prefix := mailboxMsgPrefix(userID, mailbox)
+	iter, err := p.store.PrefixScan(prefix)
 	if err != nil {
 		p.warn("store: mailbox message count scan failed", "user", userID, "mailbox", mailbox, "error", err)
 		return 0
 	}
 	for iter.Next() {
-		total++
+		if isMailboxMsgKey(iter.Key(), len(prefix)) {
+			total++
+		}
 	}
 	if err := iter.Close(); err != nil {
 		p.warn("store: failed to close mailbox count iterator", "user", userID, "mailbox", mailbox, "error", err)

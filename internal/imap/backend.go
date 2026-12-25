@@ -557,8 +557,11 @@ func (s *session) Create(mailbox string, options *imap.CreateOptions) error {
 	return nil
 }
 
-// mapCreateError gives the mailbox limit its response code.
+// mapCreateError gives a taken name and the mailbox limit their response codes.
 func mapCreateError(err error) error {
+	if errors.Is(err, store.ErrMailboxExists) {
+		return errAlreadyExists
+	}
 	if errors.Is(err, store.ErrTooManyMailboxes) {
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "Too many mailboxes"}
 	}
@@ -1439,7 +1442,15 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 		return errNoPermission
 	}
 	owner, name := s.sel()
-	expunged, err := s.mailboxes.Expunge(owner, name)
+	var expunged []uint32
+	var err error
+	if uids == nil {
+		expunged, err = s.mailboxes.Expunge(owner, name)
+	} else {
+		// UID EXPUNGE (RFC 4315): only what the client names. Others may have
+		// marked messages in a shared folder.
+		expunged, err = s.mailboxes.ExpungeDeleted(owner, name, func(uid uint32) bool { return uids.Contains(imap.UID(uid)) })
+	}
 	if err != nil {
 		return err
 	}
@@ -2064,8 +2075,19 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 	// keywords (tags): \Seen needs s, \Deleted needs t, every other flag and
 	// any keyword change needs w, and new keywords answer to the owner's tag
 	// limits.
+	settable := ^uint32(0)
+	var copyOnly map[string]bool
 	if s.selShared {
 		if err := s.checkSharedStore(owner, msgs, numSet, flags.Op, flagBits, keywords); err != nil {
+			return err
+		}
+		settable = store.FlagRecent
+		for _, bit := range []uint32{store.FlagSeen, store.FlagAnswered, store.FlagFlagged, store.FlagDeleted, store.FlagDraft} {
+			if s.selHas(storeNeeds(bit)) {
+				settable |= bit
+			}
+		}
+		if copyOnly, err = s.sharedKeywordScope(owner, msgs, numSet, flags.Op, keywords); err != nil {
 			return err
 		}
 	}
@@ -2086,7 +2108,9 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		if flagBits != 0 || flags.Op == imap.StoreFlagsSet {
 			switch flags.Op {
 			case imap.StoreFlagsSet:
-				err = s.mailboxes.SetFlags(owner, name, msg.Uid, flagBits)
+				// Only flags the user may change: another user's change since
+				// the check above is not undone.
+				err = s.mailboxes.UpdateFlags(owner, name, msg.Uid, settable, flagBits&settable)
 			case imap.StoreFlagsAdd:
 				err = s.mailboxes.AddFlags(owner, name, msg.Uid, flagBits)
 			case imap.StoreFlagsDel:
@@ -2102,7 +2126,12 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// a message's keywords as they are writes nothing, so a user without w
 		// can still change flags with FLAGS.
 		if s.selShared {
-			if keywordChanges(flags.Op, keywords, msg) {
+			if keywordChanges(flags.Op, keywords, msg) && copyOnly[msg.MailGuid] {
+				if err := s.applyCopyKeywords(owner, name, msg, flags.Op, keywords); err != nil {
+					s.logger.Warn("imap: shared keyword update failed", "guid", msg.MailGuid, "user", s.userID, "error", err)
+					return err
+				}
+			} else if keywordChanges(flags.Op, keywords, msg) {
 				if err := s.applyKeywords(owner, name, msg.MailGuid, msg.Uid, flags.Op, keywords); err != nil {
 					s.logger.Warn("imap: shared keyword update failed", "guid", msg.MailGuid, "user", s.userID, "error", err)
 					return err
@@ -2301,6 +2330,7 @@ func (s *session) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) 
 
 	var srcUIDs, dstUIDs imap.UIDSet
 	var copyCount int
+	dropFlags, dropTags := transferDrops(dst)
 
 	// A copy into or out of Junk is a spam report, made on the COPY itself:
 	// the STORE \Deleted and EXPUNGE that complete a client's "move" may never
@@ -2319,7 +2349,7 @@ func (s *session) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) 
 			continue
 		}
 
-		if err := s.mailboxes.CopyMessage(srcOwner, srcName, msg.Uid, dst.name); err != nil {
+		if err := s.mailboxes.TransferMessage(srcOwner, srcName, msg.Uid, dst.name, false, dropFlags, dropTags); err != nil {
 			return nil, err
 		}
 
@@ -2390,6 +2420,7 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string
 	var srcUIDs, dstUIDs imap.UIDSet
 	var expungeSeqNums []uint32
 	var movedUIDs []uint32
+	dropFlags, dropTags := transferDrops(dst)
 
 	// Moves within the user's own account into or out of Junk are spam
 	// reports; a cross-owner transfer (the branch below) never is.
@@ -2422,7 +2453,7 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string
 			continue
 		}
 
-		if err := s.mailboxes.MoveMessage(srcOwner, srcName, msg.Uid, dst.name); err != nil {
+		if err := s.mailboxes.TransferMessage(srcOwner, srcName, msg.Uid, dst.name, true, dropFlags, dropTags); err != nil {
 			return err
 		}
 

@@ -62,24 +62,14 @@ const archiveMailbox = store.ArchiveMailbox
 // common path: CreateMailbox does an existence check and only writes when the
 // mailbox is missing.
 //
-// The check and the write are separate steps and the FSM has no create-if-
-// absent guard, so two concurrent first creates would both write UidNext=1
-// and the second move could overwrite the first message's key. ensureMailboxMu
-// serialises creation within this process. Two nodes creating the same mailbox
-// at the same instant remain a small residual window.
+// Of two concurrent creates the FSM refuses the second, which is success here.
 func (h *MailHandler) ensureMailbox(userID, name string) error {
-	return ensureMailboxLocked(&h.ensureMailboxMu, h.mailboxes, userID, name)
+	return ensureMailboxExists(h.mailboxes, userID, name)
 }
 
-// ensureMailboxLocked creates a mailbox under mu and treats "already exists"
-// as success. Each handler that creates folders lazily keeps its own mutex, so
-// two handlers can still race on the same first create; that window is as
-// small as the cross-node one described on ensureMailbox.
-func ensureMailboxLocked(mu *sync.Mutex, mailboxes *store.MailboxStore, userID, name string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if err := mailboxes.CreateMailbox(userID, name); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
+// ensureMailboxExists creates a mailbox and treats one that is there as success.
+func ensureMailboxExists(mailboxes *store.MailboxStore, userID, name string) error {
+	if err := mailboxes.CreateMailbox(userID, name); err != nil && !errors.Is(err, store.ErrMailboxExists) {
 		return err
 	}
 	return nil
@@ -142,9 +132,6 @@ type MailHandler struct {
 	// listFolders lists the user's folders for ownMailboxes; nil means
 	// mailboxes.ListMailboxes. Tests set it to make the listing fail.
 	listFolders func(userID string) ([]*bongov1.MailboxMeta, error)
-
-	// ensureMailboxMu serialises lazy mailbox creation (see ensureMailbox).
-	ensureMailboxMu sync.Mutex
 }
 
 // SetThreadStore sets the thread store for conversation grouping.
@@ -1130,7 +1117,7 @@ func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requ
 				if err := h.mailboxes.AddFlags(userID, targetMailbox, uid, store.FlagDeleted); err != nil {
 					return fail("Bulk delete failed")
 				}
-				if _, err := h.mailboxes.Expunge(userID, targetMailbox); err != nil {
+				if _, err := h.mailboxes.ExpungeDeleted(userID, targetMailbox, func(u uint32) bool { return u == uid }); err != nil {
 					return fail("Bulk delete failed")
 				}
 			} else {
@@ -2201,7 +2188,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if err := h.persistMessageTags(userID, realMailbox, uint32(uid), msg.MailGuid, msg, meta); err != nil {
+	if err := h.persistMessageTags(userID, realMailbox, uint32(uid), msg.MailGuid, meta); err != nil {
 		http.Error(w, "Failed to update message", http.StatusInternalServerError)
 		return
 	}
@@ -2222,7 +2209,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 // record was read by (the message's MailGuid) and names every key written: a
 // record whose own Guid is empty is written back under it, and one whose Guid
 // names another message is refused before anything is written.
-func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, guid string, msg *bongov1.MailboxMessage, meta *bongov1.MailMeta) error {
+func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, guid string, meta *bongov1.MailMeta) error {
 	if guid == "" {
 		return errors.New("persisting tags: message has no mail guid")
 	}
@@ -2244,14 +2231,7 @@ func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, gui
 
 	// The MailboxMessage tags are a cache of MailMeta, so a failure here is
 	// not fatal.
-	msg.Tags = meta.Tags
-	if msgBytes, merr := proto.Marshal(msg); merr != nil {
-		h.logger.Error("web: marshaling mailbox message", "error", merr)
-	} else if err := h.applier.ApplyCommand(&bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   []byte(fmt.Sprintf("/user/%s/mailbox/%s/msg/%010d", userID, mailbox, uid)),
-		Value: msgBytes,
-	}, 5*time.Second); err != nil {
+	if err := h.mailboxes.WriteMessageTags(userID, mailbox, uid, meta.Tags); err != nil {
 		h.logger.Warn("web: updating mailbox message tags", "error", err)
 	}
 
@@ -2289,7 +2269,7 @@ func (h *MailHandler) AddMessageTags(userID, mailbox string, uid uint32, tags []
 			}
 		}
 	}
-	return h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta)
+	return h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, meta)
 }
 
 // reindexTaggedMail re-indexes a message whose tags changed. Bleve's Index
@@ -2433,7 +2413,7 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if err := h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta); err != nil {
+		if err := h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, meta); err != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("%s/%d: store error", mailbox, uid))
 			continue
@@ -2472,7 +2452,7 @@ func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to mark message deleted", http.StatusInternalServerError)
 			return
 		}
-		if _, err := h.mailboxes.Expunge(userID, realMailbox); err != nil {
+		if _, err := h.mailboxes.ExpungeDeleted(userID, realMailbox, func(u uint32) bool { return uint64(u) == uid }); err != nil {
 			http.Error(w, "failed to delete message", http.StatusInternalServerError)
 			return
 		}

@@ -3,6 +3,7 @@ package imap
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -304,6 +305,72 @@ func transferFlagMask(dst resolvedMailbox) uint32 {
 	return maskSharedAppendFlags(all, dst)
 }
 
+// transferDrops is what a copy within one account loses on dst: the flags the
+// user may not set there and, without w, the keywords.
+func transferDrops(dst resolvedMailbox) (flags uint32, tags bool) {
+	if !dst.shared {
+		return 0, false
+	}
+	return ^transferFlagMask(dst), !dst.has("w")
+}
+
+// sharedKeywordScope names the messages whose keywords this STORE may change
+// only on the entry in the selected folder. Keywords live in the MailMeta, which
+// a copy shares with its original, so changing them there reaches every folder
+// that holds the message, and the user needs w in each. The scan runs only when
+// keywords change.
+func (s *session) sharedKeywordScope(owner string, msgs []*bongov1.MailboxMessage, numSet imap.NumSet, op imap.StoreFlagsOp, keywords []string) (map[string]bool, error) {
+	guids := map[string]bool{}
+	for i, msg := range msgs {
+		if numSetContains(numSet, uint32(i+1), imap.UID(msg.Uid)) && keywordChanges(op, keywords, msg) {
+			guids[msg.MailGuid] = true
+		}
+	}
+	if len(guids) == 0 {
+		return nil, nil
+	}
+	held, err := s.mailboxes.MailboxesHolding(owner, guids)
+	if err != nil {
+		return nil, fmt.Errorf("looking for other copies: %w", err)
+	}
+	mayWrite := map[string]bool{}
+	copyOnly := map[string]bool{}
+	for guid, boxes := range held {
+		for _, box := range boxes {
+			may, known := mayWrite[box.Name]
+			if !known {
+				rights, err := s.acl.MailboxRights(owner, box.Id, s.userID, time.Now())
+				if err != nil {
+					return nil, fmt.Errorf("reading rights: %w", err)
+				}
+				may = strings.Contains(rights, "w")
+				mayWrite[box.Name] = may
+			}
+			if !may {
+				copyOnly[guid] = true
+			}
+		}
+	}
+	return copyOnly, nil
+}
+
+// applyCopyKeywords changes the keywords of one entry and of nothing else that
+// refers to the message.
+func (s *session) applyCopyKeywords(owner, mailbox string, msg *bongov1.MailboxMessage, op imap.StoreFlagsOp, keywords []string) error {
+	entry := &bongov1.MailMeta{Tags: slices.Clone(msg.Tags)}
+	change := store.SetTags
+	switch op {
+	case imap.StoreFlagsAdd:
+		change = store.AddTags
+	case imap.StoreFlagsDel:
+		change = store.RemoveTags
+	}
+	if err := change(entry, keywords); err != nil {
+		return fmt.Errorf("changing keywords: %w", err)
+	}
+	return s.mailboxes.WriteMessageTags(owner, mailbox, msg.Uid, entry.Tags)
+}
+
 // checkTransferQuota refuses a cross-owner transfer the destination owner has
 // no room for. It runs after the rights checks, so OVERQUOTA is only ever
 // answered to a user who may write to dst. Usage is a recomputed figure, so this
@@ -485,12 +552,15 @@ func (s *session) sharedParent(name string) (parent resolvedMailbox, leaf string
 // window, invite people to a folder they were never offered, and let a k holder
 // fill the owner's grant cap.
 //
-// This is several commands and not atomic: the folder, its id, the creator's
-// grant and each other grantee's copy are separate applies. If the creator's own
-// grant cannot be written the command fails, and the folder then exists with no
-// grant, so only its owner can see or delete it. The copies for the other
-// grantees are best-effort and logged; a missing copy leaves that grantee
-// without the new folder until the owner shares it.
+// The creator gets no grant of their own beyond the one they hold on the parent.
+// Rights that come from a group reach the new folder through the group's copied
+// grant, and so end with the membership.
+//
+// This is several commands and not atomic: the folder with its id, and each
+// grant, are separate applies. If the creator's own grant cannot be written the
+// command fails and the folder stays. The other copies are best-effort and
+// logged; a missing copy leaves that grantee without the new folder until the
+// owner shares it.
 func (s *session) createShared(name string) error {
 	parent, leaf, err := s.sharedParent(name)
 	if err != nil {
@@ -509,28 +579,19 @@ func (s *session) createShared(name string) error {
 	case !errors.Is(err, store.ErrNotFound):
 		return fmt.Errorf("looking up mailbox %q: %w", name, err)
 	}
-	if err := s.mailboxes.CreateMailbox(parent.owner, child); err != nil {
+	id, err := s.mailboxes.CreateMailboxWithID(parent.owner, child)
+	if err != nil {
 		s.logger.Warn("imap: create shared mailbox failed", "mailbox", name, "user", s.userID, "error", err)
 		return mapCreateError(err)
 	}
-	id, err := s.mailboxes.EnsureMailboxID(parent.owner, child)
-	if err != nil {
-		s.logger.Warn("imap: shared mailbox created but not given an id", "mailbox", name, "user", s.userID, "error", err)
-		return err
-	}
 	now := time.Now()
-	if err := s.acl.SetGrantKeepState(store.ACLKindMailbox, parent.owner, id, store.GranteeUser(s.userID), "",
-		parent.rights, store.GrantStateAccepted, parent.owner, now); err != nil {
-		s.logger.Warn("imap: shared mailbox created but the creator's grant failed", "mailbox", name, "user", s.userID, "error", err)
-		return err
-	}
 	grants, err := s.acl.ListResourceGrants(store.ACLKindMailbox, parent.owner, parent.id)
 	if err != nil {
-		s.logger.Warn("imap: could not read the parent's grants to copy", "mailbox", name, "user", s.userID, "error", err)
-		return nil
+		s.logger.Warn("imap: shared mailbox created but its parent's grants could not be read", "mailbox", name, "user", s.userID, "error", err)
+		return err
 	}
 	for _, g := range grants {
-		if g.Principal == store.GranteeUser(s.userID) || g.Grant.State != store.GrantStateAccepted || !store.ValidMailboxRights(g.Grant.Rights) {
+		if g.Grant.State != store.GrantStateAccepted || !store.ValidMailboxRights(g.Grant.Rights) {
 			continue
 		}
 		by := g.Grant.GrantedBy
@@ -540,6 +601,9 @@ func (s *session) createShared(name string) error {
 		if err := s.acl.SetGrantKeepState(store.ACLKindMailbox, parent.owner, id, g.Principal, "",
 			g.Grant.Rights, g.Grant.State, by, now); err != nil {
 			s.logger.Warn("imap: could not copy a grant to the new shared mailbox", "mailbox", name, "grantee", g.Principal, "error", err)
+			if g.Principal == store.GranteeUser(s.userID) {
+				return err
+			}
 		}
 	}
 	s.logger.Info("imap: shared mailbox created", "mailbox", name, "user", s.userID)

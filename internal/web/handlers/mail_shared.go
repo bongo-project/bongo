@@ -385,9 +385,8 @@ func (h *MailHandler) SharedFlags(w http.ResponseWriter, r *http.Request) {
 }
 
 // SharedDelete deletes a shared message permanently. It needs "t" and "e", sets
-// \Deleted and expunges the folder, which removes every message of the folder
-// already marked \Deleted (an IMAP client's too), exactly as IMAP EXPUNGE
-// would. There is no Trash move: it would need the right to insert into the
+// \Deleted and expunges that message; others marked \Deleted stay, as with IMAP
+// UID EXPUNGE. There is no Trash move: it would need the right to insert into the
 // owner's Trash.
 func (h *MailHandler) SharedDelete(w http.ResponseWriter, r *http.Request) {
 	f, uid, ok := h.sharedMessageFor(w, r, "te")
@@ -401,7 +400,7 @@ func (h *MailHandler) SharedDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "mail.errMarkDeleted"), http.StatusInternalServerError)
 		return
 	}
-	if _, err := h.mailboxes.Expunge(f.Owner, f.Name); err != nil {
+	if _, err := h.mailboxes.ExpungeDeleted(f.Owner, f.Name, func(u uint32) bool { return u == uid }); err != nil {
 		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "mail.errDeleteMessage"), http.StatusInternalServerError)
 		return
 	}

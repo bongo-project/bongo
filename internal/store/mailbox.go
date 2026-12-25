@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,6 +63,13 @@ const (
 	// mailboxAssignIDPrefix gives a mailbox its stable id and writes the
 	// lookup key in one batch.
 	mailboxAssignIDPrefix = "/__mailbox_assignid__/"
+
+	// mailboxCreatePrefix creates a mailbox unless one of that name exists.
+	mailboxCreatePrefix = "/__mailbox_create__/"
+
+	// mailboxUpdatePrefix changes flags or tags of one message that is still
+	// there.
+	mailboxUpdatePrefix = "/__mailbox_update__/"
 )
 
 // mailboxIDLen is the length of a mailbox id: 16 random bytes, hex encoded.
@@ -94,6 +102,36 @@ type mailboxTransferPayload struct {
 	SrcMailbox string `json:"src_mailbox"`
 	SrcUID     uint32 `json:"src_uid"`
 	DstMailbox string `json:"dst_mailbox"`
+
+	// What the new entry does not keep of the source: flags and keywords the
+	// caller has no right to set in the destination.
+	DropFlags uint32 `json:"drop_flags,omitempty"`
+	DropTags  bool   `json:"drop_tags,omitempty"`
+}
+
+func (p mailboxTransferPayload) tags(src *bongov1.MailboxMessage) []string {
+	if p.DropTags {
+		return nil
+	}
+	return append([]string(nil), src.Tags...)
+}
+
+// mailboxCreatePayload carries what the FSM may not make up: the clock value
+// and, for a folder that is shared at once, its id.
+type mailboxCreatePayload struct {
+	UIDValidity uint32 `json:"uid_validity"`
+	ID          string `json:"id,omitempty"`
+}
+
+// mailboxUpdatePayload is a change to one message, not a new record. GUID is
+// the message the caller read: a folder deleted and made again reuses uids.
+type mailboxUpdatePayload struct {
+	UID     uint32   `json:"uid"`
+	GUID    string   `json:"guid"`
+	Clear   uint32   `json:"clear,omitempty"` // applied before Set
+	Set     uint32   `json:"set,omitempty"`
+	SetTags bool     `json:"set_tags,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
 }
 
 type mailboxRenamePayload struct {
@@ -109,9 +147,11 @@ type mailboxDeliveryPayload struct {
 // mailboxExpungePayload is the body of an expunge-by-uid command. (The
 // flag-based expunge has no body and removes every message flagged \Deleted.)
 // It removes exactly the listed UIDs, whatever their flags, so a message the user flagged
-// \Deleted and left in place stays unless it is listed.
+// \Deleted and left in place stays unless it is listed. With DeletedOnly a
+// listed message goes only if it is flagged \Deleted (IMAP UID EXPUNGE).
 type mailboxExpungePayload struct {
-	UIDs []uint32 `json:"uids"`
+	UIDs        []uint32 `json:"uids"`
+	DeletedOnly bool     `json:"deleted_only,omitempty"`
 }
 
 // mailboxSubscribePayload carries the state the client asked for, in the
@@ -141,6 +181,11 @@ type MailboxCommandResult struct {
 	// Expunged lists messages that are no longer in their mailbox: the ones an
 	// EXPUNGE removed, and the source half of a move.
 	Expunged []MailboxMessageRef
+
+	// FlagChange is the message whose flags an update changed, FlagsNow what
+	// they are now.
+	FlagChange *MailboxMessageRef
+	FlagsNow   uint32
 
 	// NewMails lists MailMeta records a cross-owner transfer wrote. They exist
 	// only so every node can feed the derived indexes and the blob syncer, as
@@ -226,6 +271,14 @@ func mailboxAssignIDKey(userID, mailbox string) []byte {
 	return []byte(mailboxAssignIDPrefix + userID + "/" + mailbox)
 }
 
+func mailboxCreateKey(userID, mailbox string) []byte {
+	return []byte(mailboxCreatePrefix + userID + "/" + mailbox)
+}
+
+func mailboxUpdateKey(userID, mailbox string) []byte {
+	return []byte(mailboxUpdatePrefix + userID + "/" + mailbox)
+}
+
 func mailboxSubscribeKey(userID, mailbox string) []byte {
 	return []byte(mailboxSubscribePrefix + userID + "/" + mailbox)
 }
@@ -250,7 +303,9 @@ func IsMailboxSyntheticCommand(key []byte) bool {
 		strings.HasPrefix(keyStr, mailboxRenamePrefix) ||
 		strings.HasPrefix(keyStr, mailboxSubscribePrefix) ||
 		strings.HasPrefix(keyStr, mailboxTransferXPrefix) ||
-		strings.HasPrefix(keyStr, mailboxAssignIDPrefix)
+		strings.HasPrefix(keyStr, mailboxAssignIDPrefix) ||
+		strings.HasPrefix(keyStr, mailboxCreatePrefix) ||
+		strings.HasPrefix(keyStr, mailboxUpdatePrefix)
 }
 
 // ApplyMailboxCommand applies a synthetic mailbox command directly to the
@@ -279,6 +334,10 @@ func ApplyMailboxCommand(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCom
 		return applyMailboxTransferX(ps, cmd)
 	case strings.HasPrefix(string(cmd.Key), mailboxAssignIDPrefix):
 		return nil, applyMailboxAssignID(ps, cmd)
+	case strings.HasPrefix(string(cmd.Key), mailboxCreatePrefix):
+		return nil, applyMailboxCreate(ps, cmd)
+	case strings.HasPrefix(string(cmd.Key), mailboxUpdatePrefix):
+		return applyMailboxUpdate(ps, cmd)
 	default:
 		return nil, fmt.Errorf("not a synthetic mailbox command")
 	}
@@ -408,9 +467,9 @@ func applyMailboxCopy(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxComman
 	newMsg := &bongov1.MailboxMessage{
 		Uid:          newUID,
 		MailGuid:     srcMsg.MailGuid,
-		Flags:        srcMsg.Flags &^ FlagRecent,
+		Flags:        srcMsg.Flags &^ (FlagRecent | payload.DropFlags),
 		InternalDate: srcMsg.InternalDate,
-		Tags:         append([]string(nil), srcMsg.Tags...),
+		Tags:         payload.tags(srcMsg),
 	}
 	if err := commitSyncBatch(ps, func(batch *pebble.Batch) error {
 		if err := writeMailboxMetaBatch(batch, userID, payload.DstMailbox, dstMeta); err != nil {
@@ -488,6 +547,7 @@ func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand, prefix strin
 		return nil, fmt.Errorf("listing for expunge: %w", err)
 	}
 	var only map[uint32]struct{}
+	deletedOnly := true
 	// Only the by-uid key reads a body. The flag-based key ignores any value,
 	// exactly as earlier binaries do, so every node agrees on what it removes.
 	// The by-uid command never falls back to the flag rule: a missing body is
@@ -504,6 +564,7 @@ func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand, prefix strin
 		for _, uid := range payload.UIDs {
 			only[uid] = struct{}{}
 		}
+		deletedOnly = payload.DeletedOnly
 	}
 	// Which UIDs go is decided here and nowhere else: the flags are read on this
 	// node, inside the serialised apply. A caller that recomputed the set before
@@ -517,7 +578,8 @@ func applyMailboxExpunge(ps *PebbleStore, cmd *bongov1.RaftCommand, prefix strin
 				if _, ok := only[msg.Uid]; !ok {
 					continue
 				}
-			} else if msg.Flags&FlagDeleted == 0 {
+			}
+			if deletedOnly && msg.Flags&FlagDeleted == 0 {
 				continue
 			}
 			if err := batch.Delete(mailboxMsgKey(userID, mailbox, msg.Uid), nil); err != nil {
@@ -554,9 +616,9 @@ func applyMailboxMove(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxComman
 	newMsg := &bongov1.MailboxMessage{
 		Uid:          newUID,
 		MailGuid:     srcMsg.MailGuid,
-		Flags:        srcMsg.Flags &^ FlagRecent,
+		Flags:        srcMsg.Flags &^ (FlagRecent | payload.DropFlags),
 		InternalDate: srcMsg.InternalDate,
-		Tags:         append([]string(nil), srcMsg.Tags...),
+		Tags:         payload.tags(srcMsg),
 	}
 	if err := commitSyncBatch(ps, func(batch *pebble.Batch) error {
 		if err := writeMailboxMetaBatch(batch, userID, payload.DstMailbox, dstMeta); err != nil {
@@ -719,6 +781,79 @@ func applyMailboxAssignID(ps *PebbleStore, cmd *bongov1.RaftCommand) error {
 	})
 }
 
+// ErrMailboxExists reports that a mailbox of that name is already there.
+var ErrMailboxExists = errors.New("mailbox already exists")
+
+// applyMailboxCreate creates a mailbox, and refuses when one of that name
+// exists: writing a fresh record over it would hand out its uids again and cut
+// its grants off.
+func applyMailboxCreate(ps *PebbleStore, cmd *bongov1.RaftCommand) error {
+	userID, mailbox, err := parseMailboxScopedKey(cmd.Key, mailboxCreatePrefix)
+	if err != nil {
+		return err
+	}
+	var payload mailboxCreatePayload
+	if err := json.Unmarshal(cmd.Value, &payload); err != nil {
+		return fmt.Errorf("parsing mailbox create payload: %w", err)
+	}
+	if payload.ID != "" && !ValidMailboxID(payload.ID) {
+		return fmt.Errorf("invalid mailbox id")
+	}
+	if _, err := ps.Get(mailboxMetaKey(userID, mailbox)); err == nil {
+		return fmt.Errorf("creating %q: %w", mailbox, ErrMailboxExists)
+	} else if !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("checking mailbox to create: %w", err)
+	}
+	meta := &bongov1.MailboxMeta{Name: mailbox, UidValidity: payload.UIDValidity, UidNext: 1, Id: payload.ID}
+	return commitSyncBatch(ps, func(batch *pebble.Batch) error {
+		if payload.ID != "" {
+			if err := batch.Set(mailboxIDKey(userID, payload.ID), []byte(mailbox), nil); err != nil {
+				return fmt.Errorf("writing mailbox id key: %w", err)
+			}
+		}
+		return writeMailboxMetaBatch(batch, userID, mailbox, meta)
+	})
+}
+
+// applyMailboxUpdate changes flags or tags of a message. The record is read
+// here, inside the serialised apply: a caller that sent the whole record back
+// would restore a message expunged or moved since it read it, and undo flag
+// changes of others that it has no right to make. A message that is gone, or is
+// another one by now, answers ErrNotFound and writes nothing.
+func applyMailboxUpdate(ps *PebbleStore, cmd *bongov1.RaftCommand) (*MailboxCommandResult, error) {
+	userID, mailbox, err := parseMailboxScopedKey(cmd.Key, mailboxUpdatePrefix)
+	if err != nil {
+		return nil, err
+	}
+	var payload mailboxUpdatePayload
+	if err := json.Unmarshal(cmd.Value, &payload); err != nil {
+		return nil, fmt.Errorf("parsing mailbox update payload: %w", err)
+	}
+	msg, err := readMailboxMessage(ps, userID, mailbox, payload.UID)
+	if err != nil {
+		return nil, err
+	}
+	if msg.MailGuid != payload.GUID {
+		return nil, fmt.Errorf("message uid %d is another message now: %w", payload.UID, ErrNotFound)
+	}
+	was := msg.Flags
+	msg.Flags = msg.Flags&^payload.Clear | payload.Set
+	if payload.SetTags {
+		msg.Tags = payload.Tags
+	}
+	if err := commitSyncBatch(ps, func(batch *pebble.Batch) error {
+		return writeMailboxMessageBatch(batch, userID, mailbox, payload.UID, msg)
+	}); err != nil {
+		return nil, err
+	}
+	result := &MailboxCommandResult{}
+	if msg.Flags != was {
+		result.FlagChange = &MailboxMessageRef{UserID: userID, Mailbox: mailbox, UID: payload.UID}
+		result.FlagsNow = msg.Flags
+	}
+	return result, nil
+}
+
 func readMailboxMeta(ps *PebbleStore, userID, mailbox string) (*bongov1.MailboxMeta, error) {
 	data, err := ps.Get(mailboxMetaKey(userID, mailbox))
 	if err != nil {
@@ -812,20 +947,35 @@ var commitSyncBatch = func(ps *PebbleStore, fn func(batch *pebble.Batch) error) 
 }
 
 func listMailboxMessages(ps *PebbleStore, userID, mailbox string) ([]*bongov1.MailboxMessage, error) {
-	iter, err := ps.PrefixScan(mailboxMsgPrefix(userID, mailbox))
+	prefix := mailboxMsgPrefix(userID, mailbox)
+	iter, err := ps.PrefixScan(prefix)
 	if err != nil {
 		return nil, fmt.Errorf("listing messages: %w", err)
 	}
+	return readMailboxMessages(iter, len(prefix), false)
+}
+
+// readMailboxMessages reads the messages iter yields and closes it. Keys that
+// are not a message of the scanned mailbox are skipped (see isMailboxMsgKey);
+// a message that cannot be parsed is skipped when skipUnreadable is set and an
+// error otherwise.
+func readMailboxMessages(iter Iterator, prefixLen int, skipUnreadable bool) ([]*bongov1.MailboxMessage, error) {
 	defer iter.Close()
 
 	var msgs []*bongov1.MailboxMessage
 	for iter.Next() {
+		if !isMailboxMsgKey(iter.Key(), prefixLen) {
+			continue
+		}
 		val, err := iter.Value()
 		if err != nil {
 			return nil, fmt.Errorf("reading message: %w", err)
 		}
 		var msg bongov1.MailboxMessage
 		if err := proto.Unmarshal(val, &msg); err != nil {
+			if skipUnreadable {
+				continue
+			}
 			return nil, fmt.Errorf("parsing mailbox message: %w", err)
 		}
 		msgs = append(msgs, &msg)
@@ -909,11 +1059,26 @@ func (ms *MailboxStore) GetMailbox(userID, name string) (*bongov1.MailboxMeta, e
 	return &meta, nil
 }
 
-// CreateMailbox creates a new mailbox via Raft.
+// CreateMailbox creates a new mailbox via Raft. It answers ErrMailboxExists
+// when there is one of that name; the FSM decides.
 func (ms *MailboxStore) CreateMailbox(userID, name string) error {
-	// Check if it already exists.
+	return ms.createMailbox(userID, name, "")
+}
+
+// CreateMailboxWithID creates a mailbox that carries an id from the start and
+// returns it. The id then names the mailbox this call created and no other, so
+// a grant on it cannot reach a mailbox that took the name in the meantime.
+func (ms *MailboxStore) CreateMailboxWithID(userID, name string) (string, error) {
+	id, err := newMailboxID()
+	if err != nil {
+		return "", err
+	}
+	return id, ms.createMailbox(userID, name, id)
+}
+
+func (ms *MailboxStore) createMailbox(userID, name, id string) error {
 	if _, err := ms.store.Get(mailboxMetaKey(userID, name)); err == nil {
-		return fmt.Errorf("mailbox %q already exists", name)
+		return fmt.Errorf("creating %q: %w", name, ErrMailboxExists)
 	}
 	boxes, err := ms.ListMailboxes(userID)
 	if err != nil {
@@ -923,22 +1088,25 @@ func (ms *MailboxStore) CreateMailbox(userID, name string) error {
 		return ErrTooManyMailboxes
 	}
 
-	meta := &bongov1.MailboxMeta{
-		Name:        name,
-		UidValidity: uint32(time.Now().Unix() & 0xffffffff),
-		UidNext:     1,
-	}
-	metaBytes, err := proto.Marshal(meta)
-	if err != nil {
-		return fmt.Errorf("marshaling mailbox meta: %w", err)
-	}
+	return ms.applyPayload(mailboxCreateKey(userID, name),
+		mailboxCreatePayload{UIDValidity: uint32(time.Now().Unix() & 0xffffffff), ID: id})
+}
 
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxMetaKey(userID, name),
-		Value: metaBytes,
+// applyPayload sends one synthetic command with a JSON body.
+func (ms *MailboxStore) applyPayload(key []byte, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshaling mailbox command payload: %w", err)
 	}
-	return ms.applier.ApplyCommand(cmd, 5*time.Second)
+	return ms.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_PUT, Key: key, Value: body}, 5*time.Second)
+}
+
+func newMailboxID() (string, error) {
+	raw := make([]byte, mailboxIDLen/2)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generating mailbox id: %w", err)
+	}
+	return hex.EncodeToString(raw), nil
 }
 
 // MaxMailboxes is how many mailboxes one account holds. Two creates at the same
@@ -1097,20 +1265,11 @@ func (ms *MailboxStore) EnsureMailboxID(userID, name string) (string, error) {
 		return meta.Id, nil
 	}
 
-	raw := make([]byte, mailboxIDLen/2)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generating mailbox id: %w", err)
-	}
-	payload, err := json.Marshal(mailboxAssignIDPayload{ID: hex.EncodeToString(raw)})
+	id, err := newMailboxID()
 	if err != nil {
-		return "", fmt.Errorf("marshaling mailbox assign id payload: %w", err)
+		return "", err
 	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxAssignIDKey(userID, name),
-		Value: payload,
-	}
-	if err := ms.applier.ApplyCommand(cmd, 5*time.Second); err != nil {
+	if err := ms.applyPayload(mailboxAssignIDKey(userID, name), mailboxAssignIDPayload{ID: id}); err != nil {
 		return "", fmt.Errorf("assigning id to mailbox %q: %w", name, err)
 	}
 
@@ -1128,7 +1287,7 @@ func (ms *MailboxStore) EnsureMailboxID(userID, name string) (string, error) {
 // reads and no scan. The id comes from untrusted input, so anything that is
 // not valid hex is ErrNotFound. The second read checks the mailbox still
 // carries the id, which turns a stale lookup key (left by a node on an older
-// binary, or a CreateMailbox race) into ErrNotFound.
+// binary) into ErrNotFound.
 func (ms *MailboxStore) MailboxNameByID(userID, id string) (string, error) {
 	if !ValidMailboxID(id) {
 		return "", ErrNotFound
@@ -1154,38 +1313,23 @@ func (ms *MailboxStore) EnsureDefaultMailboxes(userID string) error {
 		if _, err := ms.store.Get(mailboxMetaKey(userID, name)); err == nil {
 			continue // already exists
 		}
-		if err := ms.CreateMailbox(userID, name); err != nil {
-			// Ignore "already exists" race.
-			if !strings.Contains(err.Error(), "already exists") {
-				return fmt.Errorf("creating mailbox %q: %w", name, err)
-			}
+		if err := ms.CreateMailbox(userID, name); err != nil && !errors.Is(err, ErrMailboxExists) {
+			return fmt.Errorf("creating mailbox %q: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// ListMessages returns all messages in a mailbox, ordered by UID.
+// ListMessages returns all messages in a mailbox, ordered by UID. Like every
+// scan of message keys it skips those of a child mailbox named "msg", which lie
+// under the same prefix (see ListMessagesAfter).
 func (ms *MailboxStore) ListMessages(userID, mailbox string) ([]*bongov1.MailboxMessage, error) {
 	prefix := mailboxMsgPrefix(userID, mailbox)
 	iter, err := ms.store.PrefixScan(prefix)
 	if err != nil {
 		return nil, fmt.Errorf("listing messages: %w", err)
 	}
-	defer iter.Close()
-
-	var msgs []*bongov1.MailboxMessage
-	for iter.Next() {
-		val, err := iter.Value()
-		if err != nil {
-			return nil, fmt.Errorf("reading message: %w", err)
-		}
-		var msg bongov1.MailboxMessage
-		if err := proto.Unmarshal(val, &msg); err != nil {
-			continue
-		}
-		msgs = append(msgs, &msg)
-	}
-	return msgs, nil
+	return readMailboxMessages(iter, len(prefix), true)
 }
 
 // ListMessagesAfter returns the messages in a mailbox whose UID is greater
@@ -1211,24 +1355,7 @@ func (ms *MailboxStore) ListMessagesAfter(userID, mailbox string, afterUID uint3
 	if err != nil {
 		return nil, fmt.Errorf("listing messages after uid %d: %w", afterUID, err)
 	}
-	defer iter.Close()
-
-	var msgs []*bongov1.MailboxMessage
-	for iter.Next() {
-		if !isMailboxMsgKey(iter.Key(), len(prefix)) {
-			continue
-		}
-		val, err := iter.Value()
-		if err != nil {
-			return nil, fmt.Errorf("reading message: %w", err)
-		}
-		var msg bongov1.MailboxMessage
-		if err := proto.Unmarshal(val, &msg); err != nil {
-			return nil, fmt.Errorf("parsing mailbox message: %w", err)
-		}
-		msgs = append(msgs, &msg)
-	}
-	return msgs, nil
+	return readMailboxMessages(iter, len(prefix), false)
 }
 
 // isMailboxMsgKey reports whether key is a message key: the prefix (of length
@@ -1562,68 +1689,53 @@ func (ms *MailboxStore) GetMessage(userID, mailbox string, uid uint32) (*bongov1
 
 // SetFlags replaces the flags for a message via Raft.
 func (ms *MailboxStore) SetFlags(userID, mailbox string, uid, flags uint32) error {
-	msg, err := ms.GetMessage(userID, mailbox, uid)
+	return ms.UpdateFlags(userID, mailbox, uid, ^uint32(0), flags)
+}
+
+// UpdateFlags clears and then sets flags of a message via Raft and leaves every
+// other flag as it is when the command is applied. A message that is gone by
+// then stays gone: the answer is ErrNotFound.
+func (ms *MailboxStore) UpdateFlags(userID, mailbox string, uid, clear, set uint32) error {
+	return ms.updateMessage(userID, mailbox, mailboxUpdatePayload{UID: uid, Clear: clear, Set: set})
+}
+
+func (ms *MailboxStore) updateMessage(userID, mailbox string, p mailboxUpdatePayload) error {
+	msg, err := ms.GetMessage(userID, mailbox, p.UID)
 	if err != nil {
 		return err
 	}
-	msg.Flags = flags
-	return ms.writeMessage(userID, mailbox, uid, msg)
+	p.GUID = msg.MailGuid
+	return ms.applyPayload(mailboxUpdateKey(userID, mailbox), p)
 }
 
 // AddFlags adds (OR) flags to a message via Raft.
 func (ms *MailboxStore) AddFlags(userID, mailbox string, uid, flags uint32) error {
-	msg, err := ms.GetMessage(userID, mailbox, uid)
-	if err != nil {
-		return err
-	}
-	msg.Flags |= flags
-	return ms.writeMessage(userID, mailbox, uid, msg)
+	return ms.UpdateFlags(userID, mailbox, uid, 0, flags)
 }
 
 // RemoveFlags clears (AND NOT) flags from a message via Raft.
 func (ms *MailboxStore) RemoveFlags(userID, mailbox string, uid, flags uint32) error {
-	msg, err := ms.GetMessage(userID, mailbox, uid)
-	if err != nil {
-		return err
-	}
-	msg.Flags &^= flags
-	return ms.writeMessage(userID, mailbox, uid, msg)
+	return ms.UpdateFlags(userID, mailbox, uid, flags, 0)
 }
 
 // CopyMessage copies a message from one mailbox to another via Raft.
 func (ms *MailboxStore) CopyMessage(userID, srcMailbox string, uid uint32, dstMailbox string) error {
-	payload, err := json.Marshal(mailboxTransferPayload{
-		SrcMailbox: srcMailbox,
-		SrcUID:     uid,
-		DstMailbox: dstMailbox,
-	})
-	if err != nil {
-		return fmt.Errorf("marshaling mailbox copy payload: %w", err)
+	return ms.TransferMessage(userID, srcMailbox, uid, dstMailbox, false, 0, false)
+}
+
+// TransferMessage copies or moves a message between two mailboxes of one
+// account. The new entry leaves out dropFlags and, with dropTags, the keywords.
+func (ms *MailboxStore) TransferMessage(userID, srcMailbox string, uid uint32, dstMailbox string, move bool, dropFlags uint32, dropTags bool) error {
+	key := mailboxCopyKey(userID)
+	if move {
+		key = mailboxMoveKey(userID)
 	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxCopyKey(userID),
-		Value: payload,
-	}
-	return ms.applier.ApplyCommand(cmd, 5*time.Second)
+	return ms.applyPayload(key, mailboxTransferPayload{SrcMailbox: srcMailbox, SrcUID: uid, DstMailbox: dstMailbox, DropFlags: dropFlags, DropTags: dropTags})
 }
 
 // MoveMessage moves a message from one mailbox to another via Raft.
 func (ms *MailboxStore) MoveMessage(userID, srcMailbox string, uid uint32, dstMailbox string) error {
-	payload, err := json.Marshal(mailboxTransferPayload{
-		SrcMailbox: srcMailbox,
-		SrcUID:     uid,
-		DstMailbox: dstMailbox,
-	})
-	if err != nil {
-		return fmt.Errorf("marshaling mailbox move payload: %w", err)
-	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxMoveKey(userID),
-		Value: payload,
-	}
-	return ms.applier.ApplyCommand(cmd, 5*time.Second)
+	return ms.TransferMessage(userID, srcMailbox, uid, dstMailbox, true, 0, false)
 }
 
 // OrphanedMailGUIDs returns mail GUIDs whose MailMeta exists in Pebble but which
@@ -1685,20 +1797,9 @@ func (ms *MailboxStore) OrphanedMailGUIDs(userID string, minAge time.Duration) (
 // Expunge removes all messages with the Deleted flag from a mailbox.
 // Returns the UIDs that were expunged.
 func (ms *MailboxStore) Expunge(userID, mailbox string) ([]uint32, error) {
-	msgs, err := ms.ListMessages(userID, mailbox)
-	if err != nil {
-		return nil, fmt.Errorf("listing for expunge: %w", err)
-	}
-
-	var expunged []uint32
-	for _, msg := range msgs {
-		if msg.Flags&FlagDeleted != 0 {
-			expunged = append(expunged, msg.Uid)
-		}
-	}
-
-	if len(expunged) == 0 {
-		return nil, nil
+	expunged, err := ms.deletedUIDs(userID, mailbox, nil)
+	if err != nil || len(expunged) == 0 {
+		return nil, err
 	}
 
 	cmd := &bongov1.RaftCommand{
@@ -1709,6 +1810,41 @@ func (ms *MailboxStore) Expunge(userID, mailbox string) ([]uint32, error) {
 		return expunged, fmt.Errorf("expunging mailbox: %w", err)
 	}
 	return expunged, nil
+}
+
+// deletedUIDs lists the messages flagged \Deleted that want accepts; nil
+// accepts all.
+func (ms *MailboxStore) deletedUIDs(userID, mailbox string, want func(uint32) bool) ([]uint32, error) {
+	msgs, err := ms.ListMessages(userID, mailbox)
+	if err != nil {
+		return nil, fmt.Errorf("listing for expunge: %w", err)
+	}
+	var uids []uint32
+	for _, msg := range msgs {
+		if msg.Flags&FlagDeleted != 0 && (want == nil || want(msg.Uid)) {
+			uids = append(uids, msg.Uid)
+		}
+	}
+	return uids, nil
+}
+
+// ExpungeDeleted removes the messages want accepts that are flagged \Deleted,
+// and no other one that somebody flagged. It returns the UIDs that were
+// expunged. More than MaxExpungeUIDs are several commands, not atomic together:
+// after an error the returned ones are gone.
+func (ms *MailboxStore) ExpungeDeleted(userID, mailbox string, want func(uint32) bool) ([]uint32, error) {
+	uids, err := ms.deletedUIDs(userID, mailbox, want)
+	if err != nil {
+		return nil, err
+	}
+	done := 0
+	for chunk := range slices.Chunk(uids, MaxExpungeUIDs) {
+		if err := ms.applyPayload(mailboxExpungeUIDsKey(userID, mailbox), mailboxExpungePayload{UIDs: chunk, DeletedOnly: true}); err != nil {
+			return uids[:done], fmt.Errorf("expunging messages: %w", err)
+		}
+		done += len(chunk)
+	}
+	return uids, nil
 }
 
 // MaxExpungeUIDs bounds one ExpungeUIDs command.
@@ -1727,16 +1863,7 @@ func (ms *MailboxStore) ExpungeUIDs(userID, mailbox string, uids []uint32) error
 	if len(uids) > MaxExpungeUIDs {
 		return fmt.Errorf("expunging %d messages at once, over %d", len(uids), MaxExpungeUIDs)
 	}
-	body, err := json.Marshal(mailboxExpungePayload{UIDs: uids})
-	if err != nil {
-		return fmt.Errorf("marshaling expunge payload: %w", err)
-	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxExpungeUIDsKey(userID, mailbox),
-		Value: body,
-	}
-	if err := ms.applier.ApplyCommand(cmd, 5*time.Second); err != nil {
+	if err := ms.applyPayload(mailboxExpungeUIDsKey(userID, mailbox), mailboxExpungePayload{UIDs: uids}); err != nil {
 		return fmt.Errorf("expunging messages: %w", err)
 	}
 	return nil
@@ -1855,23 +1982,27 @@ func buildMailboxDeliveryCommand(userID, mailbox string, meta *bongov1.MailMeta,
 
 // WriteMessageTags updates the denormalised Tags field on a MailboxMessage via Raft.
 func (ms *MailboxStore) WriteMessageTags(userID, mailbox string, uid uint32, tags []string) error {
-	msg, err := ms.GetMessage(userID, mailbox, uid)
-	if err != nil {
-		return err
-	}
-	msg.Tags = tags
-	return ms.writeMessage(userID, mailbox, uid, msg)
+	return ms.updateMessage(userID, mailbox, mailboxUpdatePayload{UID: uid, SetTags: true, Tags: tags})
 }
 
-func (ms *MailboxStore) writeMessage(userID, mailbox string, uid uint32, msg *bongov1.MailboxMessage) error {
-	msgBytes, err := proto.Marshal(msg)
+// MailboxesHolding lists, for each of the given mail guids, the mailboxes of
+// the account that hold an entry for it. It reads every mailbox.
+func (ms *MailboxStore) MailboxesHolding(userID string, guids map[string]bool) (map[string][]*bongov1.MailboxMeta, error) {
+	boxes, err := ms.ListMailboxes(userID)
 	if err != nil {
-		return fmt.Errorf("marshaling message: %w", err)
+		return nil, err
 	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   mailboxMsgKey(userID, mailbox, uid),
-		Value: msgBytes,
+	out := map[string][]*bongov1.MailboxMeta{}
+	for _, box := range boxes {
+		msgs, err := listMailboxMessages(ms.store, userID, box.Name)
+		if err != nil {
+			return nil, err
+		}
+		for _, msg := range msgs {
+			if held := out[msg.MailGuid]; guids[msg.MailGuid] && (len(held) == 0 || held[len(held)-1] != box) {
+				out[msg.MailGuid] = append(held, box)
+			}
+		}
 	}
-	return ms.applier.ApplyCommand(cmd, 5*time.Second)
+	return out, nil
 }

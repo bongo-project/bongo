@@ -512,6 +512,10 @@ func TestSharedMessageButtonsFollowRights(t *testing.T) {
 func TestSharedDeleteExpungesAndIsPermanent(t *testing.T) {
 	e := newSharedMailEnv(t)
 	e.share(t, "bob", "lrswite")
+	// Somebody else marked the other message; deleting one does not purge it.
+	if err := e.mailboxes.AddFlags("alice", "Projects", 2, store.FlagDeleted); err != nil {
+		t.Fatal(err)
+	}
 	if rr := e.req(http.MethodPost, "bob", e.path("alice", e.folderID, "/1/delete"), nil, false); rr.Code != http.StatusSeeOther {
 		t.Fatalf("delete = %d", rr.Code)
 	}

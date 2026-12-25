@@ -183,6 +183,15 @@ New or extended in v0.16 (checked against v0.15.15):
 | `/__acl__/` with kind `mailbox` or `addressbook` (`internal/store/aclcommand.go`), extended | Refuses it at validation: v0.15.15 knows only `calendar` (`aclKinds`). Nothing is written. | Folder and address-book grants are missing on that node. Its owner revoke and orphan sweep ignore these kinds. It lists no shared address books and answers 404 on CardDAV `shared-` paths, so a client balanced across nodes sees the book appear and vanish. |
 | `/__acl__/` with a `g:` grantee, extended | v0.15.15 `ACLKey` always writes `/u:` plus the grantee, so a group grant lands under a bogus user grantee that authorises nobody. | The group's members get no access on that node. It also has no `/__group__/`, so deleting a group there leaves the grants behind. |
 
+New or extended in v0.23:
+
+| Command | What an older node does | What breaks |
+|---|---|---|
+| `/__mailbox_create__/` (`internal/store/mailbox.go`), new | Stores a literal key. | A folder created after the upgrade does not exist on that node, and mail filed into it there gets a different UIDVALIDITY. |
+| `/__mailbox_update__/` (`internal/store/mailbox.go`), new | Stores a literal key. | Changes to flags and tags are missing on that node. |
+| `/__mailbox_copy__/` and `/__mailbox_move__/` with `drop_flags` and `drop_tags`, extended | Ignores the new fields. | The copy keeps flags and keywords that the other nodes removed. |
+| `/__mailbox_expunge_uids__/` with `deleted_only`, extended | Ignores the new field. | It removes every listed message, also one whose `\Deleted` flag was cleared in the meantime. |
+
 Already required a full upgrade in v0.15:
 
 - `/__acl__/` itself, including the `accept` op and `keep_state` (calendar

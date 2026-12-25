@@ -244,7 +244,7 @@ func TestSharedKeywordTagWriteFailureFailsTheStore(t *testing.T) {
 			}
 			e.selectOn(s, mailbox)
 			e.applier.failPut = func(cmd *bongov1.RaftCommand) error {
-				if strings.Contains(string(cmd.Key), "/msg/") {
+				if strings.HasPrefix(string(cmd.Key), "/__mailbox_update__/") {
 					return errors.New("write refused")
 				}
 				return nil
