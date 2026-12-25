@@ -116,7 +116,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if servePlainHTTP {
 		cfg.Web.PlainHTTP = true
 	}
-	devPassword := os.Getenv(envDevPassword)
+	devPassword := os.Getenv(devAdminEnvVar)
 	if err := checkDevExposure(cfg, devPassword); err != nil {
 		return err
 	}
@@ -192,9 +192,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return a.Run(ctx)
 }
 
-// envDevPassword names the environment variable with the password of the dev
+// devAdminEnvVar names the environment variable with the password of the dev
 // mode administrator.
-const envDevPassword = "BONGO_DEV_ADMIN_PASSWORD"
+const devAdminEnvVar = "BONGO_DEV_ADMIN_PASSWORD"
 
 // checkDevExposure refuses a dev mode server that other computers can reach
 // while its administrator has the password from the documentation.
@@ -202,7 +202,7 @@ func checkDevExposure(cfg *config.Config, password string) error {
 	if cfg.Server.Role != "dev" || password != "" || config.IsLoopbackHost(cfg.Server.BindAddr) {
 		return nil
 	}
-	return fmt.Errorf("dev mode on %q can be reached from other computers, and its administrator has a published password: set %s to another password, or bind to 127.0.0.1", cfg.Server.BindAddr, envDevPassword)
+	return fmt.Errorf("dev mode on %q can be reached from other computers, and its administrator has a published password: set %s to another password, or bind to 127.0.0.1", cfg.Server.BindAddr, devAdminEnvVar)
 }
 
 // newServeAgent creates the agent and hands it what it needs before Run: the

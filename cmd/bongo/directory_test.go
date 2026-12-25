@@ -76,7 +76,7 @@ func runDirectoryCLI(t *testing.T, args ...string) (string, error) {
 
 func listArgs(t *testing.T, cmd []string, addr, secret, domain string, jsonOut bool) []string {
 	t.Helper()
-	t.Setenv(envSessionSecret, secret)
+	t.Setenv(sessionEnvVar, secret)
 	args := append(append([]string{}, cmd...), "--http-addr="+addr, "--domain="+domain)
 	if domain == "" && cmd[0] == "domain" {
 		args = args[:len(args)-1]

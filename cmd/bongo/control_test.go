@@ -63,7 +63,7 @@ func TestUserCreateReadsSecretsFromFiles(t *testing.T) {
 		}
 		return p
 	}
-	t.Setenv(envSessionSecret, "")
+	t.Setenv(sessionEnvVar, "")
 	run := func(pwFile, secretFile string) error {
 		userEmail, userPassword, userPasswordFile = "a@example.org", "", pwFile
 		userHTTPAddr, userSessionSecret, sessionSecretFile = srv.URL, "", secretFile
