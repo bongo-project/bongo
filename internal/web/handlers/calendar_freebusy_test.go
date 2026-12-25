@@ -24,7 +24,7 @@ func TestFreeBusyRejectsCrossUser(t *testing.T) {
 	h := NewCalendarHandler(events, calendars, nil)
 
 	do := func(caller, target string) int {
-		req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=9999999999", nil)
+		req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=31622400", nil)
 		req = req.WithContext(middleware.WithUserContext(req.Context(), caller, caller+"@x.com"))
 		rr := httptest.NewRecorder()
 		h.FreeBusy(rr, req)
@@ -64,7 +64,7 @@ func TestFreeBusySharedCalendarAuthorises(t *testing.T) {
 	}
 
 	do := func(caller, target string) (int, string) {
-		req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=9999999999", nil)
+		req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=31622400", nil)
 		req = req.WithContext(middleware.WithUserContext(req.Context(), caller, caller+"@x.com"))
 		rr := httptest.NewRecorder()
 		h.FreeBusy(rr, req)

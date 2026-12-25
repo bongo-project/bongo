@@ -481,6 +481,12 @@ func groupForms(card vcard.Card) (v4, apple bool) {
 // forms the card uses, and returns the new card. A reference already present in
 // a form is not added twice. value is a MEMBER value (see ContactMemberValue).
 func AddContactGroupMember(raw []byte, value string) ([]byte, error) {
+	return AddContactGroupMembers(raw, []string{value})
+}
+
+// AddContactGroupMembers is AddContactGroupMember for several members; the card
+// is read and written once.
+func AddContactGroupMembers(raw []byte, values []string) ([]byte, error) {
 	card, err := decodeCard(raw)
 	if err != nil {
 		return nil, err
@@ -489,17 +495,23 @@ func AddContactGroupMember(raw []byte, value string) ([]byte, error) {
 	if !v4 && !apple {
 		return nil, ErrNotContactGroup
 	}
-	ref := ContactMemberRef(value)
-	if ref == "" {
-		return nil, fmt.Errorf("empty member reference")
+	refs := make([]string, len(values))
+	for i, v := range values {
+		if refs[i] = ContactMemberRef(v); refs[i] == "" {
+			return nil, fmt.Errorf("empty member reference")
+		}
 	}
 	add := func(field string) {
+		have := map[string]bool{}
 		for _, v := range card.Values(field) {
-			if ContactMemberRef(v) == ref {
-				return
+			have[ContactMemberRef(v)] = true
+		}
+		for i, v := range values {
+			if !have[refs[i]] {
+				have[refs[i]] = true
+				card.Add(field, &vcard.Field{Value: v})
 			}
 		}
-		card.Add(field, &vcard.Field{Value: value})
 	}
 	if v4 {
 		add(vcard.FieldMember)

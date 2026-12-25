@@ -21,3 +21,41 @@ rule library's `Between`, `After` or `Iterator` directly. A series over a limit 
 occurrence only. A caller that must not miss an occurrence uses `ListByDateRangeChecked`, as resource booking
 does. A series that recurs every minute or second reaches the walk limit after months or days; everyday rules
 never do.
+
+## Limits on calendar and contact requests
+
+**CalDAV and CardDAV (`internal/davlimit`).** go-webdav collects a whole answer in memory
+before it writes any of it, so the limits are on what the backends hand to it.
+- A user runs at most 4 DAV requests at once; more wait up to 10 seconds, then get 503. The
+  work of one request ends after 60 seconds.
+- A PROPFIND or REPORT names at most 5,000 hrefs, 200 other elements and 10 component
+  filters (403 beyond that).
+- A PUT body is at most 4 MiB, and at most 16 MiB in units of `Cost`, which counts every
+  property (413). Collections advertise `max-resource-size`. Objects stored before the limit
+  are still served.
+- Every object in an answer is charged: 64 MiB per request (507; in a multiget only for the
+  hrefs that no longer fit), 128 MiB per user and 256 MiB per process (503).
+- A listing reads one record at a time. When the request asks for no data, the ETag and
+  length come from the stored bytes and nothing is decoded. That relies on `ical_raw` being
+  written by the iCalendar encoder, as every writer does.
+- Time ranges of a calendar-query are tested by `store.OccursIn`, which stops at the first
+  occurrence and answers true on doubt. Never pass a time range to go-webdav: it lists every
+  occurrence. A range on a VALARM is not tested.
+- One user holds at most 20 MiB of the 64 MiB for request bodies.
+
+**Occurrences.** One listing by date copies a bounded number of instances over all series of
+a user (`listCloneCap`); a series that does not fit is shown by its base occurrence and
+logged. The web free/busy lookup takes at most 366 days and counts against the availability
+limiter. The conflict check of an invitation looks at its first 31 days.
+
+**Published feeds.** A built feed is kept for one minute, so a change can take that long to
+show. At most two are built at once. Whether the calendar is published, the token and the
+password are checked on every request, before the cache. A calendar over the size limit
+answers 503.
+
+**Schedule inbox.** At most 500 items and 8 MiB per user, 64 KiB per item. A larger
+invitation loses its description, attachments and X- properties; if it is still too large it
+stays mail only. The id ends in a sender group (the verified sender's domain, or zeros when
+nobody vouched for the sender), and an inbox that is full drops the oldest item of the
+group that takes the most room. Items from an older binary form a group of their own; an
+older binary reads the new ids.

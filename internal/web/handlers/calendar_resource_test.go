@@ -387,7 +387,7 @@ func TestResourceAnswerIsAppliedByTheOrganiser(t *testing.T) {
 
 func freeBusyRequest(t *testing.T, h *CalendarHandler, caller, target string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=9999999999", nil)
+	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=1890000000&end=1920000000", nil)
 	req = req.WithContext(middleware.WithUserContext(req.Context(), caller, caller+"@x.com"))
 	rr := httptest.NewRecorder()
 	h.FreeBusy(rr, req)

@@ -652,6 +652,9 @@ func overridePartstat(e *bongov1.Event, rid string, me *bongov1.Attendee, mine m
 	return ""
 }
 
+// maxConflictSeconds is how much of an invitation the conflict check covers.
+const maxConflictSeconds = 31 * 24 * 3600
+
 // inviteConflicts lists the user's events that overlap the first instance of
 // the invitation (or the instance it is about). The event itself, cancelled
 // events and events the user declined do not count.
@@ -661,6 +664,8 @@ func (h *CalendarHandler) inviteConflicts(userID string, st *inviteState, loc *t
 	if end <= start {
 		end = start + 3600
 	}
+	// The sender chose the times: only the first days are looked at.
+	end = min(end, start+maxConflictSeconds)
 	events, err := h.events.ListByDateRange(userID, start, end, "")
 	if err != nil {
 		slog.Warn("calendar: conflict check failed", "user", userID, "error", err)

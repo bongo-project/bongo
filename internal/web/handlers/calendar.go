@@ -893,6 +893,15 @@ func (h *CalendarHandler) FreeBusy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid end", http.StatusBadRequest)
 		return
 	}
+	// The CalDAV outbox takes the same period (internal/caldav). The bounds on
+	// start keep the difference from overflowing.
+	if start < 0 || end <= start || end-start > maxFreeBusySeconds {
+		http.Error(w, "end must be after start, by at most 366 days", http.StatusBadRequest)
+		return
+	}
+	if !h.allowFreeBusy(w, callerID) {
+		return
+	}
 
 	events, err := h.events.ListByDateRange(targetUser, start, end, "")
 	if err != nil {
@@ -919,6 +928,9 @@ func (h *CalendarHandler) FreeBusy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 }
+
+// maxFreeBusySeconds is the longest period one lookup may ask about.
+const maxFreeBusySeconds = 366 * 24 * 3600
 
 // mayReadFreeBusy reports whether callerID may read targetUser's free/busy:
 // their own, that of a user who shared a calendar with them, or that of a

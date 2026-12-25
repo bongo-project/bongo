@@ -242,6 +242,18 @@ func (inv *Invite) Scheduled(onlyAttendee string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// StripText removes the free text, attachments and extension properties of every
+// VEVENT, for a copy that must stay small. Who, when and where remain.
+func (inv *Invite) StripText() {
+	for _, ve := range inv.Events {
+		for name := range ve.Props {
+			if name == ical.PropDescription || name == ical.PropComment || name == ical.PropAttach || strings.HasPrefix(name, "X-") {
+				delete(ve.Props, name)
+			}
+		}
+	}
+}
+
 // StripAlarms removes the VALARMs of a VEVENT: an alarm in a received invitation
 // is the sender's, not the recipient's.
 func StripAlarms(vevent *ical.Component) {

@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/icalevent"
 	"github.com/bongo-project/bongo/internal/store"
@@ -75,6 +78,7 @@ type CalendarPublishHandler struct {
 	// its own instance: sharing the CalDAV one would let feed failures lock a
 	// client out of CalDAV/CardDAV.
 	limiter *authlimit.Limiter
+	feeds   *feedCache
 }
 
 // NewCalendarPublishHandler creates the feed handler.
@@ -83,6 +87,7 @@ func NewCalendarPublishHandler(events *store.EventStore, calendars *store.Calend
 		events:    events,
 		calendars: calendars,
 		limiter:   authlimit.New(publishMaxFailures, publishFailWindow),
+		feeds:     newFeedCache(feedTTL),
 	}
 }
 
@@ -122,48 +127,69 @@ func (h *CalendarPublishHandler) ServeFeed(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	events, _, err := h.events.ListAll(owner, 0, 0)
-	if err != nil {
-		slog.Error("calendar feed: listing events failed", "owner", owner, "calendar", guid, "error", err)
-		http.Error(w, "failed to list events", http.StatusInternalServerError)
+	busy := cal.PublishDetail == publishDetailBusy
+	feed, err := h.feeds.get(r.Context(), feedKey{owner, guid, busy}, func(ctx context.Context) (*builtFeed, error) {
+		return h.buildFeed(ctx, owner, guid, busy)
+	})
+	switch {
+	case errors.Is(err, errFeedBusy), errors.Is(err, errFeedTooLarge):
+		slog.Warn("calendar feed: not served", "owner", owner, "calendar", guid, "error", err)
+		w.Header().Set("Retry-After", strconv.Itoa(publishMaxAge))
+		http.Error(w, "the calendar cannot be served now", http.StatusServiceUnavailable)
+		return
+	case err != nil:
+		slog.Error("calendar feed: building failed", "owner", owner, "calendar", guid, "error", err)
+		http.Error(w, "failed to build the calendar", http.StatusInternalServerError)
 		return
 	}
-	inCal := events[:0:0]
-	for _, e := range events {
-		if eventInCalendar(e, guid) {
-			inCal = append(inCal, e)
+
+	hdr := w.Header()
+	hdr.Set("ETag", feed.etag)
+	hdr.Set("Cache-Control", fmt.Sprintf("private, max-age=%d", publishMaxAge))
+	if etagMatches(r.Header.Get("If-None-Match"), feed.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Type", "text/calendar; charset=utf-8")
+	_, _ = w.Write(feed.body)
+}
+
+// buildFeed encodes the published calendar. It holds only the events of that
+// calendar, and gives up when they are more than one feed may hold.
+func (h *CalendarPublishHandler) buildFeed(ctx context.Context, owner, guid string, busy bool) (*builtFeed, error) {
+	var inCal []*bongov1.Event
+	var cost int64
+	err := h.events.Each(ctx, owner, func(e *bongov1.Event) error {
+		if !eventInCalendar(e, guid) {
+			return nil
 		}
+		// 1 KiB stands for the fields beside the stored object.
+		if cost += 1024 + davlimit.Cost(e.IcalRaw); cost > maxFeedCost {
+			return errFeedTooLarge
+		}
+		inCal = append(inCal, e)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing events: %w", err)
 	}
 
-	busy := cal.PublishDetail == publishDetailBusy
 	feed := buildCalendarICS(inCal, publishTransform(busy), func(e *bongov1.Event) time.Time {
 		return time.Unix(max(e.UpdatedAt, e.CreatedAt), 0)
 	})
-	var buf strings.Builder
+	var buf bytes.Buffer
 	if len(feed.Children) == 0 {
 		// The encoder refuses a calendar with no components, but an empty
 		// published calendar is a valid feed.
 		buf.WriteString("BEGIN:VCALENDAR\r\nPRODID:-//Bongo//Calendar//EN\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n")
 	} else if err := ical.NewEncoder(&buf).Encode(feed); err != nil {
-		slog.Error("calendar feed: encoding failed", "owner", owner, "calendar", guid, "error", err)
-		http.Error(w, "failed to encode calendar", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("encoding calendar: %w", err)
 	}
-	body := buf.String()
 
 	// The ETag is a hash of the body only; it must never be derived from the
 	// token.
-	sum := sha256.Sum256([]byte(body))
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
-	hdr := w.Header()
-	hdr.Set("ETag", etag)
-	hdr.Set("Cache-Control", fmt.Sprintf("private, max-age=%d", publishMaxAge))
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	hdr.Set("Content-Type", "text/calendar; charset=utf-8")
-	_, _ = w.Write([]byte(body))
+	sum := sha256.Sum256(buf.Bytes())
+	return &builtFeed{body: bytes.Clone(buf.Bytes()), etag: `"` + hex.EncodeToString(sum[:16]) + `"`}, nil
 }
 
 // authorise enforces the feed password on a request whose token is valid. It

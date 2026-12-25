@@ -1,11 +1,17 @@
 package deliver
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jhillyerd/enmime/v2"
+
+	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
@@ -125,5 +131,44 @@ func TestDeliverScheduleInboxIDIsStable(t *testing.T) {
 	}
 	if run("env-1") == run("env-2") {
 		t.Error("two deliveries share an id")
+	}
+}
+
+// A long invitation is placed without its text; one that is large without it
+// stays mail only. The id tells vouched-for senders from others.
+func TestScheduleInboxLargeItems(t *testing.T) {
+	long := "DESCRIPTION:" + strings.Repeat("d", 80<<10) + "\r\nX-LONG:" + strings.Repeat("e", 80<<10) + "\r\n"
+	tests := []struct {
+		name, extra, dmarc string
+		want               int
+	}{
+		{"long text", bobOnly + long, "pass", 1},
+		{"long title", bobOnly + "SUMMARY:" + strings.Repeat("s", 80<<10) + "\r\n", "pass", 0},
+		{"not vouched for", bobOnly, "fail", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			placer := &fakePlacer{}
+			p := &DeliverProcessor{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), schedInbox: placer}
+			raw := []byte(itipMessage("olive@example.org", "REQUEST", tc.extra))
+			parsed, err := enmime.ReadEnvelope(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.placeScheduleInbox(&bongov1.QueueEnvelope{Id: "env"}, parsed, raw, tc.dmarc, []string{"u1"})
+			if len(placer.items) != tc.want {
+				t.Fatalf("%d items, want %d", len(placer.items), tc.want)
+			}
+			if tc.want == 0 {
+				return
+			}
+			it := placer.items[0]
+			if len(it.ics) > store.MaxScheduleItemBytes || !strings.Contains(it.ics, "bob@example.org") {
+				t.Errorf("item of %d bytes", len(it.ics))
+			}
+			if unverified := strings.HasSuffix(it.id, "00000000"); unverified != (tc.dmarc == "fail") {
+				t.Errorf("id = %s for dmarc %s", it.id, tc.dmarc)
+			}
+		})
 	}
 }

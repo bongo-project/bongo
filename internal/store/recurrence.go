@@ -96,8 +96,12 @@ const (
 	// series with the largest stored attendee list fits for two years, the
 	// horizon of a resource booking.
 	instanceCloneCap = 200000
-	instanceCost     = 4
-	cloneUnitBytes   = 128
+	// listCloneCap bounds what one listing (ListByDateRange) copies over all
+	// the series of a user, in the same units. A series that does not fit is
+	// refused like one over instanceCloneCap.
+	listCloneCap   = 4 * instanceCloneCap
+	instanceCost   = 4
+	cloneUnitBytes = 128
 )
 
 // overLimit builds the error of a refused series.
@@ -768,8 +772,17 @@ func (s *recurrenceSet) overrideInstance(key int64, o *override) *bongov1.Event 
 // fails when the walk does (walk) and when the instances to copy pass
 // instanceCloneCap; nothing is returned then.
 func (s *recurrenceSet) instances(rangeStart, rangeEnd int64) ([]*bongov1.Event, error) {
-	var out []*bongov1.Event
 	room := instanceCloneCap
+	return s.instancesWithin(rangeStart, rangeEnd, &room)
+}
+
+// instancesWithin is instances with a limit of its own: *left is what the
+// caller may still copy, and is lowered by what was copied.
+func (s *recurrenceSet) instancesWithin(rangeStart, rangeEnd int64, left *int) ([]*bongov1.Event, error) {
+	var out []*bongov1.Event
+	limit := min(instanceCloneCap, *left)
+	room := limit
+	defer func() { *left -= limit - max(room, 0) }()
 	err := s.walk(time.Unix(rangeEnd, 0), func(occ time.Time) bool {
 		start := occ.Unix()
 		end := start + s.duration
@@ -870,6 +883,77 @@ func ExpandRecurrence(event *bongov1.Event, rangeStart, rangeEnd int64) ([]*bong
 		return nil, err
 	}
 	return s.instances(rangeStart, rangeEnd)
+}
+
+// expandWithin is ExpandRecurrence with the limit of one listing (listCloneCap).
+func expandWithin(event *bongov1.Event, rangeStart, rangeEnd int64, left *int) ([]*bongov1.Event, error) {
+	s, err := newRecurrenceSet(event)
+	if err != nil {
+		return nil, err
+	}
+	return s.instancesWithin(rangeStart, rangeEnd, left)
+}
+
+// OccursIn reports whether an occurrence of event overlaps [start, end); a zero
+// time means no limit on that side. It stops at the first one it finds and
+// copies nothing. It answers true on any doubt, so a caller that filters by it
+// never hides an event: a rule that does not parse or is over the expander's
+// limits, a stored object with RDATE, and one that holds only overrides.
+func OccursIn(event *bongov1.Event, start, end time.Time) bool {
+	overlaps := func(from, to int64) bool {
+		if to <= from && event.AllDay {
+			to = from + 86400
+		}
+		return (end.IsZero() || from < end.Unix()) &&
+			(start.IsZero() || to > start.Unix() || (to <= from && from >= start.Unix()))
+	}
+	if containsFold(event.IcalRaw, "RDATE") {
+		return true
+	}
+	if event.Rrule == "" {
+		return containsFold(event.IcalRaw, "RECURRENCE-ID") || overlaps(event.StartTime, event.EndTime)
+	}
+	s, err := newRecurrenceSet(event)
+	if err != nil {
+		return true
+	}
+	for _, o := range s.overrides {
+		if !o.cancelled && overlaps(o.start, s.overrideEnd(o)) {
+			return true
+		}
+	}
+	found := false
+	err = s.walk(end, func(occ time.Time) bool {
+		if _, moved := s.overrides[s.key(occ)]; !moved && !s.excluded(occ) {
+			found = overlaps(occ.Unix(), occ.Unix()+s.duration)
+		}
+		return !found
+	})
+	return found || err != nil
+}
+
+// OccurrenceFinder looks up occurrences of one series, like FindOccurrence. It
+// walks the rule once for all its lookups, whatever instants they name.
+type OccurrenceFinder struct{ s *recurrenceSet }
+
+// NewOccurrenceFinder prepares the lookups. For an event that does not recur or
+// whose rule the expander refuses, Find finds nothing.
+func NewOccurrenceFinder(event *bongov1.Event) *OccurrenceFinder {
+	f := &OccurrenceFinder{}
+	if event.Rrule != "" {
+		if s, err := newRecurrenceSet(event); err == nil {
+			f.s = s
+		}
+	}
+	return f
+}
+
+// Find returns the occurrence named by rid (see FindOccurrence).
+func (f *OccurrenceFinder) Find(rid string) (*bongov1.Event, bool) {
+	if f.s == nil {
+		return nil, false
+	}
+	return f.s.find(rid)
 }
 
 // FindOccurrence returns the occurrence of a recurring event identified by

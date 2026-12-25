@@ -2,6 +2,7 @@ package caldav
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/emersion/go-webdav/caldav"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/icalevent"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -184,6 +186,7 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 			Name:                  c.Name,
 			Description:           c.Description,
 			SupportedComponentSet: b.components(c),
+			MaxResourceSize:       davlimit.MaxObjectBytes,
 		})
 	}
 
@@ -207,6 +210,7 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 				Name:                  b.sharedName(g.Owner, cal.Name),
 				Description:           cal.Description,
 				SupportedComponentSet: b.components(cal),
+				MaxResourceSize:       davlimit.MaxObjectBytes,
 			})
 		}
 	}
@@ -234,6 +238,7 @@ func (b *Backend) GetCalendar(ctx context.Context, path string) (*caldav.Calenda
 		Name:                  name,
 		Description:           cal.Description,
 		SupportedComponentSet: b.components(cal),
+		MaxResourceSize:       davlimit.MaxObjectBytes,
 	}, nil
 }
 
@@ -246,7 +251,7 @@ func (b *Backend) GetCalendarObject(ctx context.Context, path string, req *calda
 
 	cal := b.calendarOf(t)
 	if b.allowsTodo(cal) {
-		if obj, found, err := b.getTask(t); err != nil || found {
+		if obj, found, err := b.getTask(ctx, t); err != nil || found {
 			return obj, err
 		}
 		if !store.CalendarAllows(cal, store.ComponentEvent) {
@@ -267,6 +272,9 @@ func (b *Backend) GetCalendarObject(ctx context.Context, path string, req *calda
 		return nil, httpErr(http.StatusNotFound, "not found")
 	}
 
+	if err := davlimit.Charge(ctx, davlimit.Cost(event.IcalRaw)); err != nil {
+		return nil, err
+	}
 	return eventToCalendarObject(t.user, t.calSeg, event)
 }
 
@@ -285,47 +293,91 @@ func (b *Backend) ListCalendarObjects(ctx context.Context, path string, req *cal
 		return nil, err
 	}
 
+	return b.collect(ctx, t, nil)
+}
+
+// collect returns the objects of the collection t names that match query, or
+// all of them for a nil query. It holds one stored record at a time, and an
+// object keeps its data only when the answer carries it. Every object returned
+// is charged to the request (internal/davlimit).
+func (b *Backend) collect(ctx context.Context, t target, query *caldav.CalendarQuery) ([]caldav.CalendarObject, error) {
+	wantData := davlimit.WantsData(ctx)
+	decode := wantData || query != nil
+	var match objectMatcher
+	if query != nil {
+		match = newObjectMatcher(query)
+	}
+
+	var objects []caldav.CalendarObject
+	add := func(obj *caldav.CalendarObject, raw []byte, name string, inRange func(start, end time.Time) bool) error {
+		if match != nil {
+			ok, err := match(obj, name, inRange)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		var cost int64
+		if wantData {
+			cost = davlimit.Cost(raw)
+		} else {
+			obj.Data = nil
+		}
+		if err := davlimit.Charge(ctx, cost); err != nil {
+			return err
+		}
+		objects = append(objects, *obj)
+		return nil
+	}
+
 	// Only the components the calendar holds are listed: an event filed in a
 	// VTODO calendar by the web UI is not a member of its collection.
 	cal := b.calendarOf(t)
-	var objects []caldav.CalendarObject
 	if b.allowsTodo(cal) {
-		tasks, err := b.listTasks(t)
+		err := b.tasks.Each(ctx, t.keyOwner, func(task *bongov1.Task) error {
+			if task.CalendarId != t.calendar {
+				return nil
+			}
+			obj, err := taskObject(t.user, t.calSeg, task, decode)
+			if err != nil {
+				return nil
+			}
+			return add(obj, task.IcalRaw, ical.CompToDo, func(start, end time.Time) bool {
+				return todoObjectInRange(obj.Data, start, end)
+			})
+		})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("listing tasks: %w", err)
 		}
-		objects = tasks
 	}
 	if !store.CalendarAllows(cal, store.ComponentEvent) {
 		return objects, nil
 	}
-
-	events, _, err := b.events.ListAll(t.keyOwner, 0, 0)
-	if err != nil {
-		return nil, fmt.Errorf("listing events: %w", err)
-	}
-
-	for _, e := range events {
+	err := b.events.Each(ctx, t.keyOwner, func(e *bongov1.Event) error {
 		// Filter by calendar, an empty calendar ID meaning the default one.
 		if eventCalendar(e) != t.calendar {
-			continue
+			return nil
 		}
-		obj, err := eventToCalendarObject(t.user, t.calSeg, e)
+		obj, err := eventObject(t.user, t.calSeg, e, decode)
 		if err != nil {
-			continue
+			return nil
 		}
-		objects = append(objects, *obj)
+		return add(obj, e.IcalRaw, ical.CompEvent, func(start, end time.Time) bool {
+			return store.OccursIn(e, start, end)
+		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing events: %w", err)
 	}
 	return objects, nil
 }
 
 // QueryCalendarObjects handles search/filter queries.
 func (b *Backend) QueryCalendarObjects(ctx context.Context, path string, query *caldav.CalendarQuery) ([]caldav.CalendarObject, error) {
-	objects, err := b.ListCalendarObjects(ctx, path, &query.CompRequest)
+	t, err := b.resolve(ctx, path, kindCollection)
 	if err != nil {
 		return nil, err
 	}
-	return filterTodoObjects(query, objects)
+	return b.collect(ctx, t, query)
 }
 
 // PutCalendarObject creates or updates an event from iCal data.
@@ -582,6 +634,20 @@ func icalToEvent(cal *ical.Calendar, guid, calendarID string) (event *bongov1.Ev
 
 // eventToCalendarObject converts an Event proto to a CalDAV CalendarObject.
 func eventToCalendarObject(userID, calID string, e *bongov1.Event) (*caldav.CalendarObject, error) {
+	return eventObject(userID, calID, e, true)
+}
+
+// eventObject is eventToCalendarObject. Without decode, an event with a stored
+// object is described from its stored bytes, which the iCalendar encoder wrote,
+// and Data is nil.
+func eventObject(userID, calID string, e *bongov1.Event, decode bool) (*caldav.CalendarObject, error) {
+	if !decode && len(e.IcalRaw) > 0 {
+		modTime := e.UpdatedAt
+		if modTime == 0 {
+			modTime = e.CreatedAt
+		}
+		return storedObject(objectPath(userID, cmp.Or(calID, e.CalendarId), e.Guid), modTime, e.IcalRaw, e.UpdatedAt), nil
+	}
 	var cal *ical.Calendar
 
 	// If we have raw iCal data, use it for round-trip fidelity.
@@ -633,6 +699,16 @@ func eventToCalendarObject(userID, calID string, e *bongov1.Event) (*caldav.Cale
 		ETag:          etag,
 		Data:          cal,
 	}, nil
+}
+
+// storedObject describes an object from its stored bytes, without its data.
+func storedObject(path string, modTime int64, raw []byte, updatedAt int64) *caldav.CalendarObject {
+	return &caldav.CalendarObject{
+		Path:          path,
+		ModTime:       time.Unix(modTime, 0),
+		ContentLength: int64(len(raw)),
+		ETag:          store.ContentETagValue(raw, updatedAt),
+	}
 }
 
 // ErrPreconditionFailed is the cause wrapped into every 412 this backend

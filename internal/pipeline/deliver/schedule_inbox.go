@@ -1,8 +1,6 @@
 package deliver
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2"
@@ -51,16 +49,15 @@ func (p *DeliverProcessor) placeScheduleInbox(env *bongov1.QueueEnvelope, parsed
 		return
 	}
 	var onlyAttendee string
+	sender := p.verifiedFrom(env, raw, dmarcResult)
 	switch inv.Method {
 	case imip.MethodRequest:
 	case imip.MethodReply:
-		sender := p.verifiedFrom(env, raw, dmarcResult)
 		if sender == "" || !hasAttendeeAddress(inv, sender) {
 			return
 		}
 		onlyAttendee = sender
 	case imip.MethodCancel:
-		sender := p.verifiedFrom(env, raw, dmarcResult)
 		if sender == "" || sender != store.NormaliseAddress(inv.Organizer) {
 			return
 		}
@@ -68,12 +65,21 @@ func (p *DeliverProcessor) placeScheduleInbox(env *bongov1.QueueEnvelope, parsed
 		return
 	}
 	ics, err := inv.Scheduled(onlyAttendee)
+	if err == nil && len(ics) > store.MaxScheduleItemBytes {
+		// The mail keeps the full text; the item is for the client's inbox.
+		inv.StripText()
+		ics, err = inv.Scheduled(onlyAttendee)
+	}
+	if err == nil && len(ics) > store.MaxScheduleItemBytes {
+		p.logger.Info("deliver: an invitation is too large for the schedule inbox, left as mail", "id", env.Id, "bytes", len(ics))
+		return
+	}
 	if err != nil {
 		p.logger.Warn("deliver: encoding a schedule inbox item failed", "id", env.Id, "error", err)
 		return
 	}
 	for _, userID := range userIDs {
-		itemID := scheduleItemID(env.Id, userID, inv)
+		itemID := scheduleItemID(env.Id, userID, inv, sender)
 		if err := p.schedInbox.Place(userID, itemID, ics); err != nil {
 			p.logger.Warn("deliver: placing a schedule inbox item failed", "id", env.Id, "user", userID, "error", err)
 		}
@@ -82,9 +88,9 @@ func (p *DeliverProcessor) placeScheduleInbox(env *bongov1.QueueEnvelope, parsed
 
 // scheduleItemID names one delivery of one message to one user, so a stage
 // that runs again after a crash places the item once.
-func scheduleItemID(envID, userID string, inv *imip.Invite) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{envID, userID, inv.Method, inv.UID, inv.RecurrenceID}, "\x00")))
-	return hex.EncodeToString(sum[:16])
+func scheduleItemID(envID, userID string, inv *imip.Invite, sender string) string {
+	_, domain, _ := strings.Cut(sender, "@")
+	return store.ScheduleItemID(strings.Join([]string{envID, userID, inv.Method, inv.UID, inv.RecurrenceID}, "\x00"), domain)
 }
 
 // hasAttendeeAddress reports whether any VEVENT of inv has an ATTENDEE with

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -256,7 +257,7 @@ func TestDAVBodyBudgetReleaseUnderflowPanics(t *testing.T) {
 			t.Error("double release did not panic")
 		}
 	}()
-	b.release(1)
+	b.release("uid1", 1)
 }
 
 // A chunked request holds the per-request max only while its body arrives; once
@@ -295,9 +296,7 @@ func TestDAVHandlersUseInjectedBudget(t *testing.T) {
 	for name, env := range map[string]func(*testing.T) *davBodyEnv{"caldav": newCalDAVBodyEnv, "carddav": newCardDAVBodyEnv} {
 		t.Run(name, func(t *testing.T) {
 			e := env(t)
-			if !e.budget.tryAcquire(e.budget.limit) {
-				t.Fatal("could not fill budget")
-			}
+			fillDAVBudget(t, e.budget)
 
 			trap := &readTrap{}
 			req := httptest.NewRequest(http.MethodPut, e.putPath, io.NopCloser(trap))
@@ -337,5 +336,35 @@ func TestDAVHandlersShareOneBudget(t *testing.T) {
 	}
 	if card.budget.limit != davBodyBudgetBytes {
 		t.Errorf("limit = %d, want %d", card.budget.limit, davBodyBudgetBytes)
+	}
+}
+
+// fillDAVBudget takes the whole budget in the shares of several users.
+func fillDAVBudget(t *testing.T, b *davBodyBudget) {
+	t.Helper()
+	for i := 0; b.usedNow() < b.limit; i++ {
+		if !b.tryAcquire(fmt.Sprint("other", i), min(davUserBodyBytes, b.limit-b.usedNow())) {
+			t.Fatal("could not fill budget")
+		}
+	}
+}
+
+// One user holds at most their share, whatever is free.
+func TestDAVBodyBudgetPerUser(t *testing.T) {
+	b := newDAVBodyBudget(davBodyBudgetBytes)
+	for range davUserBodyBytes / davMaxBodyBytes {
+		if !b.tryAcquire("a", davMaxBodyBytes) {
+			t.Fatal("a body within the user's share was refused")
+		}
+	}
+	if b.tryAcquire("a", 1) {
+		t.Error("a user went over their share")
+	}
+	if !b.tryAcquire("b", davMaxBodyBytes) {
+		t.Error("another user was refused")
+	}
+	b.release("a", davMaxBodyBytes)
+	if !b.tryAcquire("a", 1) {
+		t.Error("a released share was not returned")
 	}
 }

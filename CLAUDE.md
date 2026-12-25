@@ -283,7 +283,7 @@ note is and the rule that most often goes wrong.
 
 **Contacts import and export** (`docs/design/contacts.md`): the whole file is validated before the first write; the write phase is not atomic and compensates.
 
-**Calendar subscriptions** (`docs/design/calendar.md`): read-only for everyone; fetched through `internal/netx`.
+**Calendar subscriptions and DAV limits** (`docs/design/calendar.md`): subscriptions are read-only for everyone and fetched through `internal/netx`; every object a DAV backend returns is charged through `internal/davlimit`, and time ranges never go to go-webdav.
 
 **Web-editable settings** (`docs/design/settings.md`): precedence is file, then store, then default, per key; `settingsApplier` is the only writer of the live state; credentials are write-only.
 

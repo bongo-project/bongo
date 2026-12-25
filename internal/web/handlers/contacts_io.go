@@ -185,17 +185,21 @@ func buildImportGroup(g *contactio.Group, built map[int]*bongov1.Contact, book s
 	if err != nil {
 		return nil, false
 	}
+	var values []string
 	for _, idx := range g.Members {
 		m := built[idx]
 		if m == nil {
 			continue // an empty person that was skipped
 		}
 		value := store.ContactMemberValue(store.ContactIdentity(m))
-		if value == "" {
+		if store.ContactMemberRef(value) == "" {
 			continue
 		}
-		if next, err := store.AddContactGroupMember(card, value); err == nil {
-			card = next
+		values = append(values, value)
+	}
+	if len(values) > 0 {
+		if card, err = store.AddContactGroupMembers(card, values); err != nil {
+			return nil, false
 		}
 	}
 	return &bongov1.Contact{Guid: guid, DisplayName: name, VcardRaw: card, AddressbookId: book}, true

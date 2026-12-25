@@ -42,6 +42,7 @@ import (
 	bongocarddav "github.com/bongo-project/bongo/internal/carddav"
 	"github.com/bongo-project/bongo/internal/cluster"
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/diskspace"
 	"github.com/bongo-project/bongo/internal/diskusage"
 	"github.com/bongo-project/bongo/internal/export"
@@ -6058,7 +6059,14 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator
 type davBodyBudget struct {
 	mu          sync.Mutex
 	limit, used int64
+	// users is what each user holds of used. One user holds at most
+	// davUserBodyBytes, so slow uploads of one account leave room for others.
+	users map[string]int64
 }
+
+// davUserBodyBytes is one user's share of the body budget: two of the largest
+// bodies at once.
+const davUserBodyBytes = 2 * davMaxBodyBytes
 
 // newDAVBodyBudget panics if limit is below davMaxBodyBytes: such a budget
 // could never admit a chunked request, which reserves the per-request max.
@@ -6066,29 +6074,34 @@ func newDAVBodyBudget(limit int64) *davBodyBudget {
 	if limit < davMaxBodyBytes {
 		panic("agent: DAV body budget smaller than the per-request body cap")
 	}
-	return &davBodyBudget{limit: limit}
+	return &davBodyBudget{limit: limit, users: map[string]int64{}}
 }
 
-// tryAcquire reserves n bytes without blocking, reporting whether it fit.
-func (b *davBodyBudget) tryAcquire(n int64) bool {
+// tryAcquire reserves n bytes for the user without blocking, reporting whether
+// it fit.
+func (b *davBodyBudget) tryAcquire(userID string, n int64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.used+n > b.limit {
+	if b.used+n > b.limit || b.users[userID]+n > davUserBodyBytes {
 		return false
 	}
 	b.used += n
+	b.users[userID] += n
 	return true
 }
 
-// release returns n bytes. It panics on underflow so a double release is
+// release returns n bytes of the user. It panics on underflow so a double release is
 // caught instead of silently inflating the budget.
-func (b *davBodyBudget) release(n int64) {
+func (b *davBodyBudget) release(userID string, n int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n > b.used {
+	if n > b.users[userID] {
 		panic("agent: DAV body budget released more than held")
 	}
 	b.used -= n
+	if b.users[userID] -= n; b.users[userID] == 0 {
+		delete(b.users, userID)
+	}
 }
 
 // serveDAVBody buffers the request body under the process-wide budget and then
@@ -6109,14 +6122,14 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 	if r.ContentLength >= 0 {
 		reserve = r.ContentLength
 	}
-	if !budget.tryAcquire(reserve) {
+	if !budget.tryAcquire(userID, reserve) {
 		logger.Warn("dav: request body budget exhausted", "path", r.URL.Path, "user_id", userID)
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
 		return
 	}
 	held := reserve
-	defer func() { budget.release(held) }()
+	defer func() { budget.release(userID, held) }()
 
 	r.Body = http.MaxBytesReader(w, r.Body, davMaxBodyBytes)
 	var body []byte
@@ -6135,9 +6148,12 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 		}
 		// cap, not len: ReadAll over-allocates and cap is what is pinned.
 		if c := int64(cap(body)); c < held {
-			budget.release(held - c)
+			budget.release(userID, held-c)
 			held = c
 		}
+	}
+	if !davlimit.Inspect(w, r, body) {
+		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	next.ServeHTTP(w, r)
@@ -6178,12 +6194,12 @@ func davWellKnown(target string) http.HandlerFunc {
 	}
 }
 
-// newDAVHandlers builds both DAV handlers around one body budget, so the
-// davBodyBudgetBytes ceiling is per process rather than per protocol.
+// newDAVHandlers builds both DAV handlers around one body budget and one
+// Limiter, so their ceilings are per process rather than per protocol.
 func newDAVHandlers(a *auth.LocalAuth, cardBackend *bongocarddav.Backend, calBackend *bongocaldav.Backend, limiter *authlimit.Limiter, logger *slog.Logger) (*carddavHTTPHandler, *caldavHTTPHandler) {
-	budget := newDAVBodyBudget(davBodyBudgetBytes)
-	return &carddavHTTPHandler{auth: a, backend: cardBackend, limiter: limiter, budget: budget, logger: logger},
-		&caldavHTTPHandler{auth: a, backend: calBackend, limiter: limiter, budget: budget, logger: logger}
+	budget, limits := newDAVBodyBudget(davBodyBudgetBytes), davlimit.New()
+	return &carddavHTTPHandler{auth: a, backend: cardBackend, limiter: limiter, budget: budget, limits: limits, logger: logger},
+		&caldavHTTPHandler{auth: a, backend: calBackend, limiter: limiter, budget: budget, limits: limits, logger: logger}
 }
 
 // carddavHTTPHandler wraps a CardDAV backend with throttled HTTP basic auth.
@@ -6192,6 +6208,7 @@ type carddavHTTPHandler struct {
 	backend *bongocarddav.Backend
 	limiter *authlimit.Limiter
 	budget  *davBodyBudget
+	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }
 
@@ -6201,6 +6218,11 @@ func (h *carddavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done, ok := h.limits.Enter(w, r, userID)
+	if !ok {
+		return
+	}
+	defer done()
 	ctx := bongocarddav.WithUserID(r.Context(), userID)
 	r = r.WithContext(ctx)
 
@@ -6223,6 +6245,7 @@ type caldavHTTPHandler struct {
 	backend *bongocaldav.Backend
 	limiter *authlimit.Limiter
 	budget  *davBodyBudget
+	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }
 
@@ -6232,6 +6255,11 @@ func (h *caldavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done, ok := h.limits.Enter(w, r, userID)
+	if !ok {
+		return
+	}
+	defer done()
 	ctx := bongocaldav.WithUserID(r.Context(), userID)
 	r = r.WithContext(ctx)
 

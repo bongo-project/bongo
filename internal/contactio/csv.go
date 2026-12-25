@@ -307,12 +307,40 @@ func (p *person) finish() error {
 
 var errBirthday = errors.New("birthday")
 
-// csvDelimiter picks the delimiter whose header row names the most known
+// maxCSVColumns bounds the fields of one record. Outlook writes about 90.
+const maxCSVColumns = 1000
+
+// tooManyColumns reports whether a record of text has more than maxCSVColumns
+// fields. It allocates nothing, unlike encoding/csv, which takes memory for
+// every field of a record before anything can count them.
+func tooManyColumns(text string, comma rune) bool {
+	quoted, n := false, 1
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '\n':
+			n = 1
+		case rune(c) == comma:
+			if n++; n > maxCSVColumns {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// csvDelimiter never picks a delimiter that makes a record too wide
+// (tooManyColumns). It picks the delimiter whose header row names the most known
 // columns (German Outlook writes semicolons). The file is a contact list only
 // when at least two headers are known and one of them names a person.
 func csvDelimiter(text string) (rune, bool) {
 	best, bestScore := ',', 0
 	for _, d := range []rune{',', ';', '\t'} {
+		if tooManyColumns(text, d) {
+			continue
+		}
 		r := csv.NewReader(strings.NewReader(text))
 		r.Comma = d
 		r.FieldsPerRecord = -1

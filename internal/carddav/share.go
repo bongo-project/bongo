@@ -7,6 +7,7 @@ import (
 	"github.com/emersion/go-webdav/carddav"
 	"github.com/google/uuid"
 
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -61,6 +62,8 @@ func (b *Backend) sharedDAVAddressBook(userID, owner string, ab *bongov1.Address
 		Path:        bookPath(userID, sharedSegment(owner, ab.Id)),
 		Name:        name,
 		Description: ab.Description,
+
+		MaxResourceSize: davlimit.MaxObjectBytes,
 	}
 }
 
