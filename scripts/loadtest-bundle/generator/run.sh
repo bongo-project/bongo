@@ -10,6 +10,8 @@
 #   seed        create accounts and mail through SMTP (small sets only; the
 #               bulk loader on the server is much faster)
 #   ramp-mail   stage 7.1: raise the mail rate until the server falls behind
+#   target      the 1.0 target: 50 messages a second for 30 minutes to every
+#               mailbox in turn (TARGET_RATE, TARGET_DURATION)
 #   ramp-mixed  stage 7.3: the same with IMAP, POP3 and DAV clients connected
 #   connections stage 7.4: hold CONNECTIONS IMAP IDLE sessions
 #   soak        stage 7.7: SOAK_RATE messages a second for SOAK_DURATION
@@ -33,7 +35,7 @@ RESULTS=${RESULTS_DIR:-$HERE/../results}
 SINK="$SINK_IP:$SINK_PORT"
 METRICS_URL=https://127.0.0.1:9443/metrics
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 pct() { echo $(( USERS * $1 / 100 )); }
 
@@ -44,6 +46,10 @@ rcpts() {
   # Four recipients, as in the runbook; they rotate through the SMTP load.
   printf 'u000000@bongo.test,u000001@bongo.test,u000002@bongo.test,u000003@bongo.test'
 }
+
+# Every mailbox in turn except the probe's, so that nearly every batch opens
+# another search index.
+all_rcpts() { seq -s, -f 'u%06g@bongo.test' 0 "$(( USERS - 2 ))" | sed 's/,$//'; }
 
 need_state() {
   [[ -f $STATE_FILE ]] || { echo "STATE_FILE $STATE_FILE not found" >&2; exit 2; }
@@ -158,7 +164,7 @@ start_clients() {
 
 smtp_load() { # extra flags: --ramp X or --rate Y, then the duration
   run_fg "$LG" smtp --target-allow "$SERVER:25" "${TD[@]}" \
-    --target "$SERVER:25" --from loadgen@bongo.test --rcpt "$(rcpts)" \
+    --target "$SERVER:25" --from loadgen@bongo.test --rcpt "${RCPTS:-$(rcpts)}" \
     "$@" --smtp-workers 64 --smtp-size "$MESSAGE_SIZE" \
     --smtp-summary "$STAGE_DIR/smtp.json"
 }
@@ -221,6 +227,18 @@ case $cmd in
     new_stage ramp-mail
     start_probe "$STAGE_DURATION"
     smtp_load --ramp "$RAMP" --smtp-duration "$STAGE_DURATION"
+    finish_stage
+    ;;
+
+  target)
+    need_state; need_tunnel
+    duration=${TARGET_DURATION:-30m}
+    new_stage target
+    RCPTS=$(all_rcpts)
+    start_probe "$duration"
+    smtp_load --rate "${TARGET_RATE:-50}" --smtp-duration "$duration"
+    echo "sampling one more minute, in which the backlog has to reach zero"
+    sleep 60
     finish_stage
     ;;
 

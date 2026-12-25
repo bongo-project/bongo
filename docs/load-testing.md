@@ -548,29 +548,43 @@ Files: `ramp-mail-smtp.json`, `ramp-mail-probe.json`,
 
 #### Delivery with the index keeping up (US-P2)
 
-Status: not yet measured. The target is the operator's to set from the US-P1
-baseline; no number is recorded in this repository and none was measured on the
-development machine.
+The target for 1.0, set by the operator on 2026-12-26: on the reference server
+(2 shared vCPU, 4 GB, ext4) the server delivers **50 messages a second with the
+search index keeping up**, 95% of the mail can be found by search within 5
+seconds of being accepted, and no message is missing from search. v0.17.0
+delivered about 16 a second on the same kind of server.
 
-The measuring step is the baseline benchmark's delivery run (`loadgen bench`,
-docs/performance.md, "Baseline benchmark"). Run it on the US-P1 machine with the
-same flags as the baseline, then read `delivery.delivered_per_second` and
-`delivery.index_lag_at_end` in the report:
+Status: not yet shown on a release. A build of `main` before v0.22.0 held 50 a
+second for 5.5 minutes with search at 1.4 seconds (p95)
+(`docs/design/load-test-results-phase63.md`); the final load test repeats it on
+a tagged version and for longer.
 
-- `delivered_per_second` is accepted messages over the time until the spool, the
-  outbound queue, `bongo_search_index_backlog` and
-  `bongo_search_index_catchup_users` had all been empty on four looks in a row,
-  so it counts the catch-ups, not only the queue.
-- `index_lag_at_end` is `backlog`, `oldest_pending_seconds` and `catchup_users`
-  read from `/metrics` right after that wait. All three zero means the index
-  kept up; anything else, or a drain timeout (the run is then marked invalid),
-  means it did not.
-- After the run, the probe's search-lag figure and its lost count (above) show
-  whether every probe message became searchable. A message missing from search
-  after the backlog drained is a failure of the criterion.
+With the bundle it is `./generator/run.sh target`. That is 7.1 with these
+differences:
 
-The criterion passes when `delivered_per_second` reaches the operator's target
-with `index_lag_at_end` all zero and no message missing from search.
+- the data of the Phase 63 runs: 1,500 mailboxes of 50 messages, seed 1,
+  `--body-text words`, antispam on, antivirus off;
+- recipients: every mailbox in turn except the probe's, not four, because
+  opening many search indexes is the harder case;
+- a fixed `--rate 50` for 30 minutes (`--smtp-duration 30m`) in place of the
+  ramp, 8 KB messages, with the probe beside it.
+
+The target is met when all of these hold:
+
+- every offered message was accepted without an error, and the generator did not
+  saturate;
+- `bongo_search_index_backlog`, `bongo_search_index_catchup_users` and the
+  messages waiting for delivery do not grow from the fifth minute to the last,
+  and all three reach zero within a minute of the end;
+- the probe's time from accepted to found by search is at most 5 seconds at p95,
+  and its lost count is zero;
+- after the backlog is gone, the count of messages in the mailboxes and in the
+  search indexes both equal the count accepted.
+
+`loadgen bench` (docs/performance.md, "Baseline benchmark") reports the same kind
+of figures, `delivery.delivered_per_second` and `delivery.index_lag_at_end`, from
+a short burst on one machine. It is for comparing two builds and does not show
+that the target is met.
 
 ### 7.2 Ramp, scanning off
 

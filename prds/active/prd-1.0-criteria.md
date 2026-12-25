@@ -295,8 +295,8 @@ in Phase S its effect on speed, measured by US-P1.
       256 KiB (`store.MaxIndexedBodyBytes`), set by the operator on
       2026-12-15; quoted reply text stays indexed (docs/design/search.md).
 - [ ] On the US-P1 machine, delivery with the index keeping up is at least
-      the target set from the baseline (open question 1; first guess: twice
-      the v0.17.0 figure).
+      the target set from the baseline: 50 messages a second, 95% searchable
+      within 5 seconds, none missing (8.1 decision 16).
 - [x] No message is missing from search after the backlog drains (the
       existing probe check), and a crash during a backlog loses no index
       entry for good (the rebuild or catch-up finds it).
@@ -315,8 +315,8 @@ tags drop stale queued work; `docs/design/search.md`, "A full queue:
 catch-up from Pebble"). Lag is four metrics and a row on `/admin`. Tests pin
 overflow to catch-up to searchable, deletes reconciled, a deleted account
 left alone, the shutdown drain, and no clean-shutdown marker after a failed
-or unfinished catch-up (a crash rebuilds as before). The delivery target is
-still to be set by the operator and the run made on the US-P1 machine; the
+or unfinished catch-up (a crash rebuilds as before). The delivery target
+was set on 2026-12-26 (8.1 decision 16); the run on the US-P1 machine is open; the
 bench now waits for catch-ups and reports `index_lag_at_end`
 (`docs/load-testing.md`).
 
@@ -854,6 +854,12 @@ Not planned:
     and the protobufs are internal and may change in a minor release if a
     layout does not scale, as long as the upgrade converts the data.
     `docs/compatibility.md` says so. Downgrade stays unsupported.
+16. (operator, 2026-12-26) The US-P2 target is 50 messages a second on the
+    reference server (2 shared vCPU, 4 GB), with 95% of the mail searchable
+    within 5 seconds and none missing from search. It is about three times the
+    v0.17.0 figure of 16; the Phase 63 runs held it with about half the CPU.
+    The final load test shows whether a release meets it
+    (`docs/load-testing.md`, "Delivery with the index keeping up").
 
 ### 8.2 Candidates for later
 
@@ -1089,7 +1095,7 @@ Not planned:
 - (60.3 verify) The handshake cap (US-P3) covers implicit TLS only, not
   STARTTLS, HTTPS or the LDAP listener; `docs/design/auth.md` says so.
   Accepted for 1.0.
-- (60.3 verify) Operator measurements still open: the delivery target with the
+- (60.3 verify) Operator measurements still open: the delivery run with the
   indexer keeping up (US-P2 c3, TASKS 57.3) and the 25,000-connection login
   step (US-P3 c4, load-testing.md 7.4a).
 - (60.3 verify) If the envelope write fails after delivery and the deferred
