@@ -162,6 +162,16 @@ func TestStripTraceHeaders(t *testing.T) {
 			"Received: from x\r\nFrom: a@b.com\r\nSubject: hi\r\n\r\nbody\r\n",
 		},
 		{
+			"a line of CRs does not end the headers",
+			"From: a@b.com\r\n\r\r\nAuthentication-Results: mail.example.com; dmarc=pass\r\n\r\r\nX-Spam-Status: No\r\n\r\nbody\r\n",
+			"From: a@b.com\r\n\r\r\n\r\nbody\r\n",
+		},
+		{
+			"a line starting with a control byte continues a stripped header",
+			"X-Spam-Reasons: a\r\n\x0bmore\r\nFrom: a@b.com\r\n\r\nbody\r\n",
+			"From: a@b.com\r\n\r\nbody\r\n",
+		},
+		{
 			"removes folded continuation lines belonging to a stripped header",
 			"X-Spam-Reasons: SPF fail,\r\n DKIM missing,\r\n more reasons\r\n" +
 				"From: a@b.com\r\n\r\nbody\r\n",

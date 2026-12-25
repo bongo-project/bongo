@@ -224,6 +224,9 @@ func (h *MailHandler) SharedList(w http.ResponseWriter, r *http.Request) {
 // "s", and never backfills threading fields, which would write the owner's
 // MailMeta.
 func (h *MailHandler) SharedShow(w http.ResponseWriter, r *http.Request) {
+	if refuseSubresource(w, r) {
+		return
+	}
 	f, uid, ok := h.sharedMessageFor(w, r, "r")
 	if !ok {
 		return

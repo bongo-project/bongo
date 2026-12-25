@@ -316,3 +316,54 @@ func TestDeliverGeneratedGroupAllMembersOverQuota(t *testing.T) {
 		t.Errorf("envelopes for %v, want dave only", got)
 	}
 }
+
+// A group in Bcc must not appear on the copies of another group's members.
+func TestGroupCopiesNameOnlyTheirOwnGroups(t *testing.T) {
+	env, gs, team := newGroupComposeEnv(t)
+	board, err := gs.CreateGroup(&bongov1.Group{Address: "board@example.com", DisplayName: "Board", MemberIds: []string{"u-carol", "u-dave"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &recordingJournaler{}
+	env.handler.SetJournaler(j)
+	check := func(how string) {
+		t.Helper()
+		want := map[string][2]bool{"bob@example.com": {true, false}, "carol@example.com": {true, true}, "dave@example.com": {false, true}}
+		envs := env.spool.envelopes()
+		if len(envs) != len(want) {
+			t.Fatalf("%s: %d envelopes, want %d", how, len(envs), len(want))
+		}
+		for _, e := range envs {
+			text := blobText(t, env, e.BlobHash)
+			got := [2]bool{strings.Contains(text, team.Id), strings.Contains(text, board.Id)}
+			if got != want[e.Recipients[0]] {
+				t.Errorf("%s: %s names team, board = %v, want %v", how, e.Recipients[0], got, want[e.Recipients[0]])
+			}
+		}
+		members := j.calls[len(j.calls)-1].GroupMembers
+		if !slices.Equal(members["team@example.com"], []string{"bob@example.com", "carol@example.com"}) ||
+			!slices.Equal(members["board@example.com"], []string{"carol@example.com", "dave@example.com"}) {
+			t.Errorf("%s: journaled members = %v", how, members)
+		}
+	}
+	w := postSendForm(env, "u-alice", "alice@example.com", sendID(), url.Values{
+		"to": {"team@example.com"}, "bcc": {"board@example.com"}, "subject": {"group"}, "body": {"hello"},
+	})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	check("compose")
+
+	env2, gs2, team2 := newGroupComposeEnv(t)
+	board2, err := gs2.CreateGroup(&bongov1.Group{Address: "board@example.com", DisplayName: "Board", MemberIds: []string{"u-carol", "u-dave"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, team, board = env2, team2, board2
+	env.handler.SetJournaler(j)
+	if _, err := env.handler.DeliverGenerated("u-alice", "alice@example.com", "alice@example.com",
+		[]string{"team@example.com", "board@example.com"}, []byte(generatedRaw)); err != nil {
+		t.Fatal(err)
+	}
+	check("generated")
+}

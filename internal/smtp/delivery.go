@@ -39,6 +39,10 @@ type InboundMeta struct {
 	DSNRet   string
 	DSNEnvID string
 	DSNRcpts []RcptDSN
+
+	// LocalBlobs lines up with the recipients handed to EnqueueLocal and names
+	// the blob each of them gets. nil gives all of them the one blob.
+	LocalBlobs []string
 }
 
 // RaftApplier applies commands through Raft consensus.
@@ -176,6 +180,9 @@ func (d *DeliveryPipeline) EnqueueLocal(from string, recipients []string, blobHa
 			DsnEnvid:   meta.DSNEnvID,
 
 			FetchAccount: meta.FetchAccount,
+		}
+		if i < len(meta.LocalBlobs) {
+			env.BlobHash = meta.LocalBlobs[i]
 		}
 		if i < len(meta.DSNRcpts) {
 			d := meta.DSNRcpts[i]

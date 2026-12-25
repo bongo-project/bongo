@@ -169,6 +169,13 @@ func (h *CalendarHandler) AnswerBooking(userID, verifiedSender string, part []by
 	own := known != nil && store.NormaliseAddress(known.Organizer) == sender
 	st := &inviteState{inv: inv, known: known, mine: mine, instanceOnly: known != nil && isInstanceOnly(known)}
 
+	// The organiser's signature stays valid on a message somebody else sends
+	// again, so an older one, or a CANCEL meant for other attendees, is ignored.
+	if own && (supersededBy(known, inv) || (inv.Method == imip.MethodCancel && !cancelNames(inv, mine))) {
+		slog.Info("calendar: an outdated booking message, or one for other attendees, ignored", "resource", userID, "method", inv.Method)
+		return false
+	}
+
 	if inv.Method == imip.MethodCancel {
 		return own && h.releaseBooking(userID, st)
 	}
@@ -204,6 +211,60 @@ func (h *CalendarHandler) AnswerBooking(userID, verifiedSender string, part []by
 		return false
 	}
 	return true
+}
+
+// supersededBy reports whether the booking already holds something newer than
+// inv for the series or occurrence inv is about: a higher SEQUENCE, or the same
+// one with a later DTSTAMP (RFC 5546 section 2.1.5).
+func supersededBy(known *bongov1.Event, inv *imip.Invite) bool {
+	seq := int(known.Sequence)
+	var stamp time.Time
+	if s, err := decodeSeries(known); err == nil {
+		held := s.master
+		if inv.RecurrenceID != "" {
+			if _, slot, err := resolveSlot(known, inv.RecurrenceID); err == nil {
+				if i, o := s.overrideAt(slot); i >= 0 {
+					held = o
+				}
+			}
+		}
+		seq = sequenceOf(held)
+		stamp = dtstampOf(held)
+	}
+	if inv.Sequence != seq {
+		return inv.Sequence < seq
+	}
+	sent := time.Time{}
+	for _, ve := range inv.Events {
+		if t := dtstampOf(ve); t.After(sent) {
+			sent = t
+		}
+	}
+	return !sent.IsZero() && sent.Before(stamp)
+}
+
+// dtstampOf returns the DTSTAMP of a VEVENT, zero without a readable one.
+func dtstampOf(ve *ical.Component) time.Time {
+	t, err := ve.Props.DateTime(ical.PropDateTimeStamp, time.UTC)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// cancelNames reports whether a CANCEL is for the resource: it is one of the
+// attendees, or the message names none.
+func cancelNames(inv *imip.Invite, mine map[string]bool) bool {
+	named := false
+	for _, ve := range inv.Events {
+		for _, p := range ve.Props.Values(ical.PropAttendee) {
+			named = true
+			if a, ok := icalevent.AddressFromCalAddress(p.Value); ok && mine[store.NormaliseAddress(a)] {
+				return true
+			}
+		}
+	}
+	return !named
 }
 
 // releaseBooking applies a CANCEL from the booking's organiser: the whole

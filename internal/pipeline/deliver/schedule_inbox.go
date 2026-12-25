@@ -90,7 +90,8 @@ func (p *DeliverProcessor) placeScheduleInbox(env *bongov1.QueueEnvelope, parsed
 // that runs again after a crash places the item once.
 func scheduleItemID(envID, userID string, inv *imip.Invite, sender string) string {
 	_, domain, _ := strings.Cut(sender, "@")
-	return store.ScheduleItemID(strings.Join([]string{envID, userID, inv.Method, inv.UID, inv.RecurrenceID}, "\x00"), domain)
+	return store.ScheduleItemID(strings.Join([]string{envID, userID, inv.Method, inv.UID, inv.RecurrenceID}, "\x00"), domain,
+		sender != "" && sender == store.NormaliseAddress(inv.Organizer))
 }
 
 // hasAttendeeAddress reports whether any VEVENT of inv has an ATTENDEE with

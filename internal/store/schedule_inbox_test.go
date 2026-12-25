@@ -158,7 +158,7 @@ func TestScheduleInboxFloodDropsItsOwn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newSchedInbox(t)
 			for i := range 5 {
-				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("real", i), "work.example"), []byte("real")); err != nil {
+				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("real", i), "work.example", false), []byte("real")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -167,7 +167,7 @@ func TestScheduleInboxFloodDropsItsOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i := range MaxScheduleInboxItems + 20 {
-				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("x", i), flood), []byte("flood")); err != nil {
+				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("x", i), flood, flood != "" && i%2 == 0), []byte("flood")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -185,12 +185,12 @@ func TestScheduleInboxFloodDropsItsOwn(t *testing.T) {
 
 func TestScheduleInboxBytes(t *testing.T) {
 	s, _ := newSchedInbox(t)
-	if err := s.Place("u1", ScheduleItemID("big", ""), make([]byte, MaxScheduleItemBytes+1)); !errors.Is(err, ErrScheduleItemTooLarge) {
+	if err := s.Place("u1", ScheduleItemID("big", "", false), make([]byte, MaxScheduleItemBytes+1)); !errors.Is(err, ErrScheduleItemTooLarge) {
 		t.Errorf("err = %v, want ErrScheduleItemTooLarge", err)
 	}
 	full := MaxScheduleInboxBytes / MaxScheduleItemBytes
 	for i := range full + 10 {
-		if err := s.Place("u1", ScheduleItemID(fmt.Sprint(i), "a.example"), make([]byte, MaxScheduleItemBytes)); err != nil {
+		if err := s.Place("u1", ScheduleItemID(fmt.Sprint(i), "a.example", false), make([]byte, MaxScheduleItemBytes)); err != nil {
 			t.Fatal(err)
 		}
 	}

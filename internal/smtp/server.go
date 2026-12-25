@@ -1236,43 +1236,42 @@ func (s *Session) Data(r io.Reader) error {
 
 	// Server-role split delivery: store once, route local vs. external.
 	if sd, ok := s.backend.deliverer.(splitDeliverer); ok {
-		// The loop header goes only into the copy local recipients receive. The
+		// The loop header goes only into the copies group members receive. The
 		// blob for the relay queue must not carry group ids out to outside
 		// recipients, so a message with both stores the original once and then
-		// a stamped blob; the members still share exactly one blob.
-		groupHdr := s.groupHeaderBlock()
+		// a stamped blob; members reached through the same groups share one.
+		groupHdrs := s.groupHeaders()
 		if plan != nil {
-			return s.dataDisclaimer(sd, plan, r, prefix.String(), groupHdr, sourceIP)
+			return s.dataDisclaimer(sd, plan, r, prefix.String(), groupHdrs, sourceIP)
 		}
 		// With a journaler the original is stored without the loop header even
 		// when nobody is relayed, so the journal copy never carries an
 		// internal header.
-		stampApart := groupHdr != "" && (len(s.externalRcpts) > 0 || s.backend.journaler != nil)
-		if groupHdr != "" && !stampApart {
-			reader = io.MultiReader(strings.NewReader(groupHdr), reader)
+		if hdr := sameHeaders(groupHdrs); hdr != "" && len(s.externalRcpts) == 0 && s.backend.journaler == nil {
+			reader = io.MultiReader(strings.NewReader(hdr), reader)
+			groupHdrs = nil
 		}
 		blobHash, err := sd.StoreBlob(reader)
 		if err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("store blob", err)
 		}
-		localHash := blobHash
-		if stampApart {
+		localHashes, err := stampLocal(groupHdrs, blobHash, func(hdr string) (string, error) {
 			st, ok := s.backend.deliverer.(blobStamper)
 			if !ok {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("stamp blob", errors.New("deliverer cannot stamp a group header"))
+				return "", errors.New("deliverer cannot stamp a group header")
 			}
-			if localHash, err = st.StampBlob(blobHash, groupHdr); err != nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("stamp blob", err)
-			}
+			return st.StampBlob(blobHash, hdr)
+		})
+		if err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return s.dataFailure("stamp blob", err)
 		}
 		if err := s.journalMessage(blobHash); err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return err
 		}
-		if err := s.finishSplit(sd, blobHash, localHash, sourceIP); err != nil {
+		if err := s.finishSplit(sd, blobHash, blobHash, localHashes, sourceIP); err != nil {
 			return err
 		}
 		observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
@@ -1300,10 +1299,13 @@ func (s *Session) Data(r io.Reader) error {
 }
 
 // finishSplit hands a stored message to its recipients: one envelope per local
-// recipient for localHash and one outbound relay entry for relayHash.
-func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP string) error {
+// recipient, for its blob in localHashes or for localHash when that is nil, and
+// one outbound relay entry for relayHash.
+func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash string, localHashes []string, sourceIP string) error {
 	if len(s.localRcpts) > 0 {
-		ids, err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP))
+		meta := s.inboundMeta(sourceIP)
+		meta.LocalBlobs = localHashes
+		ids, err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, meta)
 		if err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("local delivery", err)
@@ -1490,6 +1492,7 @@ func (s *Session) journalMessage(blobHash string) error {
 		Local:          s.localRcpts,
 		External:       s.externalRcpts,
 		Groups:         groups,
+		GroupMembers:   s.groupMembers(),
 		BlobHash:       blobHash,
 	})
 	if err != nil {

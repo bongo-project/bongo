@@ -386,3 +386,16 @@ func TestRuleThatForwardsAndDeletesKeepsRefusedMail(t *testing.T) {
 		})
 	}
 }
+
+// A delivery report to the original sender names the address they wrote to, so
+// the queued forward carries it.
+func TestForwardRecordsTheAddressedRecipient(t *testing.T) {
+	f := newFwdFixture(t, allowAllTargets{}, accountFwd(true))
+	f.deliver(t, &bongov1.QueueEnvelope{Id: "env-orcpt", Recipients: []string{"alias@example.com"}}, rawFor("alias@example.com"))
+	if len(f.queuer.messages) != 1 || len(f.queuer.messages[0].RecipientDsn) != 1 {
+		t.Fatalf("queued = %v", f.queuer.messages)
+	}
+	if d := f.queuer.messages[0].RecipientDsn[0]; d.Address != extTarget || d.Orcpt != "alias@example.com" || d.Notify != 0 {
+		t.Errorf("recipient = %v", d)
+	}
+}

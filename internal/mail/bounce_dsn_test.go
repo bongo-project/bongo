@@ -394,3 +394,56 @@ func TestAttachableOriginalLimitAfterCRLF(t *testing.T) {
 		t.Error("a small original was refused")
 	}
 }
+
+// The sender of a forwarded message is not told where it was forwarded to.
+func TestReportForAForwardHidesTheTarget(t *testing.T) {
+	const target = "private@elsewhere.example"
+	bs, err := store.NewBlobStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bs.Put([]byte("From: out@remote.example\r\nTo: alice@example.test\r\nSubject: hi\r\nMessage-ID: <1@remote.example>\r\nX-Loop: " + target + "\r\n\r\nbody text\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "550 5.7.1 <" + target + ">: rejected"
+	for _, recorded := range []bool{true, false} {
+		msg := &bongov1.OutboundMessage{
+			Id: "f", SenderEmail: "srs0=x@example.test", Recipients: []string{target}, BlobHash: hash, DsnRet: "FULL",
+			Origin: bongov1.OutboundOrigin_OUTBOUND_ORIGIN_FORWARD, SenderAuthenticated: true,
+		}
+		want := "undisclosed-recipient@example.test"
+		if recorded {
+			want = "alice@example.test"
+			msg.RecipientDsn = []*bongov1.RecipientDSN{{Address: target, OrcptType: "rfc822", Orcpt: want}}
+		}
+		d := &recordingDeliverer{}
+		gen := NewBounceGenerator(d, bs, quietLogger(), "example.test", nil)
+		for name, send := range map[string]func() error{
+			"failed":  func() error { return gen.GenerateAndDeliver(msg, []string{target}, reason) },
+			"delayed": func() error { return gen.GenerateDelayReport(msg, []string{target}, reason, time.Now()) },
+			"relayed": func() error { return gen.GenerateRelayedReport(msg, []string{target}) },
+		} {
+			d.calls = nil
+			if err := send(); err != nil {
+				t.Fatal(err)
+			}
+			got := string(d.calls[0].data)
+			if strings.Contains(got, "elsewhere") || strings.Contains(got, "body text") || !strings.Contains(got, "Final-Recipient: rfc822; "+want) {
+				t.Errorf("%s, recorded %v:\n%s", name, recorded, got)
+			}
+			if name == "failed" && !strings.Contains(got, "Status: 5.7.1") {
+				t.Errorf("the status is lost:\n%s", got)
+			}
+		}
+	}
+	// Any other sender chose the recipient and gets the server's words.
+	d := &recordingDeliverer{}
+	msg := &bongov1.OutboundMessage{Id: "l", SenderEmail: "alice@example.test", Recipients: []string{target}, BlobHash: hash}
+	if err := NewBounceGenerator(d, bs, quietLogger(), "example.test", nil).GenerateAndDeliver(msg, []string{target}, reason); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(d.calls[0].data), "Final-Recipient: rfc822; "+target) {
+		t.Error("a local sender's report does not name the recipient")
+	}
+}

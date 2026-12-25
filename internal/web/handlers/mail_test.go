@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -398,6 +399,30 @@ func TestBlockRemoteImages(t *testing.T) {
 			input:       `<img src='https://example.com/image.png'>`,
 			wantBlocked: true,
 			wantContain: `class="blocked-image"`,
+		},
+		{
+			name:        "relative source dropped",
+			input:       `<p>a<img src="/mail/INBOX/1">b<IMG SRC=/mail/INBOX/2 >c</p>`,
+			wantContain: `<p>abc</p>`,
+			wantAbsent:  `INBOX`,
+		},
+		{
+			name:        "no scheme, no source or another scheme dropped",
+			input:       `<img src="//host/x.png"><img alt="x"><img src="javascript:x"><img src=" mail/INBOX/1">end`,
+			wantContain: `end`,
+			wantAbsent:  `<img`,
+		},
+		{
+			name:        "unquoted remote image blocked and escaped",
+			input:       `<img src=https://example.com/a?b=1&amp;c="x>`,
+			wantBlocked: true,
+			wantContain: `data-src="https://example.com/a?b=1&amp;c=&#34;x"`,
+			wantAbsent:  `<img`,
+		},
+		{
+			name:        "other markup untouched",
+			input:       `<a href="/x">1 &lt; 2</a><br/><!-- c -->&nbsp;é`,
+			wantContain: `<a href="/x">1 &lt; 2</a><br/><!-- c -->&nbsp;é`,
 		},
 		{
 			name:        "original url stored in data-src",
@@ -1353,6 +1378,43 @@ func TestLiveMessageRowUsesCanonicalRowRendering(t *testing.T) {
 	for _, want := range []string{fmt.Sprintf(`id="msg-%d"`, uid), "sender@example.test", "Live update", `data-real-mailbox="Projects/Alpha"`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("live row missing %q: %s", want, rec.Body.String())
+		}
+	}
+}
+
+// An image, script or frame request for a message page is not somebody opening
+// the message, so it is refused before anything is marked read.
+func TestShowMessageRefusesSubresourceRequests(t *testing.T) {
+	env := newMailTagsTestEnv(t)
+	uid := env.seedMessage(t, "u1", "INBOX", "m1", nil)
+	seen := func() bool {
+		msgs, err := env.mailboxes.ListMessages("u1", "INBOX")
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("list: %v %v", msgs, err)
+		}
+		return msgs[0].Flags&store.FlagSeen != 0
+	}
+	show := func(dest string) int {
+		r := httptest.NewRequest(http.MethodGet, "/mail/INBOX/1", nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("mailbox", "INBOX")
+		rctx.URLParams.Add("uid", fmt.Sprint(uid))
+		r = r.WithContext(middleware.WithUserContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx), "u1", "u1@example.com"))
+		if dest != "" {
+			r.Header.Set("Sec-Fetch-Dest", dest)
+		}
+		w := httptest.NewRecorder()
+		env.handler.ShowMessage(w, r)
+		return w.Code
+	}
+	for _, dest := range []string{"image", "script", "style"} {
+		if c := show(dest); c != http.StatusNotFound || seen() {
+			t.Errorf("%s: status %d, seen %v", dest, c, seen())
+		}
+	}
+	for _, dest := range []string{"document", "empty", ""} {
+		if c := show(dest); c != http.StatusOK || !seen() {
+			t.Errorf("%q: status %d, seen %v", dest, c, seen())
 		}
 	}
 }

@@ -1,11 +1,12 @@
 package handlers
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -251,57 +252,91 @@ func (s *calendarSummary) fromInbox(userID, email string, now time.Time, limit i
 		return nil, fmt.Errorf("listing the schedule inbox: %w", err)
 	}
 
-	// One entry per UID and instance: the highest SEQUENCE, the later item on
-	// a tie. A CANCEL that wins removes the invitation from the list below.
-	best := map[string]inviteCandidate{}
+	// One entry per UID, instance and organiser: anybody can mail an item that
+	// names a known UID, and one from somebody else must not replace this one.
+	byKey := map[string][]inviteCandidate{}
 	for _, it := range items {
 		inv, err := imip.Parse(it.Data, "")
 		if err != nil {
 			continue
 		}
-		key := inv.UID + "\x00" + inv.RecurrenceID
-		cur, ok := best[key]
-		if !ok || inv.Sequence > cur.inv.Sequence || (inv.Sequence == cur.inv.Sequence && it.Name > cur.item.Name) {
-			best[key] = inviteCandidate{item: it, inv: inv}
+		if inv.Method != imip.MethodRequest && inv.Method != imip.MethodCancel {
+			continue
 		}
+		key := strings.Join([]string{inv.UID, inv.RecurrenceID, store.NormaliseAddress(inv.Organizer)}, "\x00")
+		byKey[key] = append(byKey[key], inviteCandidate{item: it, inv: inv})
 	}
-	cands := make([]inviteCandidate, 0, len(best))
-	for _, c := range best {
-		if c.inv.Method == imip.MethodRequest {
-			cands = append(cands, c)
-		}
+	groups := make([][]inviteCandidate, 0, len(byKey))
+	for _, g := range byKey {
+		slices.SortFunc(g, compareCandidates)
+		groups = append(groups, g)
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].item.Name > cands[j].item.Name })
+	slices.SortFunc(groups, func(a, b []inviteCandidate) int { return cmp.Compare(b[0].item.Name, a[0].item.Name) })
 
 	var out []inviteCandidate
-	for _, c := range cands {
+	for _, g := range groups {
 		if len(out) >= limit {
 			break
 		}
-		if ended(c.inv.Event, now) {
-			continue
-		}
-		st, err := s.cal.assess(inviteMessage{UserID: userID, Email: email, Part: c.item.Data})
-		if err != nil {
-			if errors.Is(err, errNotInvitation) {
-				continue
+		for _, c := range g {
+			// A CANCEL that wins removes the invitation from the list.
+			if c.inv.Method == imip.MethodCancel {
+				break
 			}
-			return nil, fmt.Errorf("assessing an invitation: %w", err)
-		}
-		if st.inv.Method != imip.MethodRequest || st.me == nil || st.self || !st.canAnswer {
-			continue
-		}
-		// A known event the user already answered. A reinstated one (higher
-		// SEQUENCE after a cancellation) is a fresh question: decide allows
-		// it, and it is listed.
-		if st.known != nil {
-			if p := myPartstat(st.known, st.mine); p != "" && p != "NEEDS-ACTION" {
-				continue
+			open, err := s.awaitsAnswer(userID, email, c, now)
+			if err != nil {
+				return nil, err
+			}
+			if open {
+				out = append(out, c)
+			}
+			// What the organiser sent is the state of the invitation. Anything
+			// else that is not listed itself does not hide the item below it.
+			if open || c.item.FromOrganiser {
+				break
 			}
 		}
-		out = append(out, c)
 	}
 	return out, nil
+}
+
+// compareCandidates orders the items of one invitation, the one that counts
+// first: those the organiser sent before others (a CANCEL is only placed when
+// the organiser sent it), then the highest SEQUENCE, then the latest.
+func compareCandidates(a, b inviteCandidate) int {
+	rank := func(c inviteCandidate) int {
+		if c.item.FromOrganiser || c.inv.Method == imip.MethodCancel {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(rank(b), rank(a)), cmp.Compare(b.inv.Sequence, a.inv.Sequence), cmp.Compare(b.item.Name, a.item.Name))
+}
+
+// awaitsAnswer reports whether a REQUEST is one the user can still answer and
+// has not.
+func (s *calendarSummary) awaitsAnswer(userID, email string, c inviteCandidate, now time.Time) (bool, error) {
+	if ended(c.inv.Event, now) {
+		return false, nil
+	}
+	st, err := s.cal.assess(inviteMessage{UserID: userID, Email: email, Part: c.item.Data})
+	if errors.Is(err, errNotInvitation) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("assessing an invitation: %w", err)
+	}
+	if st.inv.Method != imip.MethodRequest || st.me == nil || st.self || !st.canAnswer {
+		return false, nil
+	}
+	// A known event the user already answered is not listed. A reinstated one
+	// (higher SEQUENCE after a cancellation) is a fresh question: decide allows
+	// it.
+	p := ""
+	if st.known != nil {
+		p = myPartstat(st.known, st.mine)
+	}
+	return p == "" || p == "NEEDS-ACTION", nil
 }
 
 // ended reports whether an event is over. A repeating event is never over.

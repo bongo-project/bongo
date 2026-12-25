@@ -1368,6 +1368,15 @@ func (p *DeliverProcessor) enqueueGroups(env *bongov1.QueueEnvelope, approved []
 			Origin:              origin,
 			SenderAuthenticated: authenticated,
 		}
+		// The address the sender wrote to, which is what a delivery report to
+		// them may name instead of the target.
+		if len(env.Recipients) == 1 {
+			for _, t := range targets {
+				fwdMsg.RecipientDsn = append(fwdMsg.RecipientDsn, &bongov1.RecipientDSN{
+					Address: t, OrcptType: "rfc822", Orcpt: env.Recipients[0],
+				})
+			}
+		}
 		if err := p.queuer.Enqueue(fwdMsg); err != nil {
 			p.logger.Warn("deliver: failed to enqueue forwarded message",
 				"id", env.Id,

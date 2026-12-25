@@ -22,7 +22,7 @@ for this note; read the note before changing the code it describes.
 /user/{user_id}/tag/{name}           → TagMeta protobuf (colour, sort_order)
 /user/{user_id}/addrverify/{address} → send-as verification challenge
 /user/{user_id}/sendlog/{send_id}/{step} → web compose send step done (40-byte record, not a protobuf)
-/user/{user_id}/schedinbox/{20-digit unix nanos}-{id} → CalDAV schedule inbox item (sanitised iTIP REQUEST/REPLY/CANCEL as iCalendar text, not a protobuf; oldest first, at most 500 and 8 MiB per user, id derived from the delivery so a retry places it once)
+/user/{user_id}/schedinbox/{20-digit unix nanos}-{id} → CalDAV schedule inbox item (sanitised iTIP REQUEST/REPLY/CANCEL as iCalendar text, not a protobuf; oldest first, at most 500 and 8 MiB per user, id derived from the delivery so a retry places it once; a trailing `1` in the id says that the verified sender is the organiser, and an older binary reads such an item like any other)
 /user/{user_id}/bayes/{category}/{token} → Bayes token counts (uvarint)
 /user/{user_id}/bayes/trained        → Bayes trained-message count (uvarint)
 /user/{user_id}/bayes/msg/{guid}     → category a message was last trained as (spam|ham)

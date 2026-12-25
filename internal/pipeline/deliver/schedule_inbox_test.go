@@ -11,6 +11,7 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 
+	"github.com/bongo-project/bongo/internal/imip"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -131,6 +132,21 @@ func TestDeliverScheduleInboxIDIsStable(t *testing.T) {
 	}
 	if run("env-1") == run("env-2") {
 		t.Error("two deliveries share an id")
+	}
+}
+
+// The item id says whether the verified sender is the organiser.
+func TestScheduleItemIDNamesTheOrganiser(t *testing.T) {
+	inv := &imip.Invite{Method: "REQUEST", UID: "u", Organizer: "Olive@example.org"}
+	ids := map[string]string{}
+	for _, sender := range []string{"", "olive@example.org", "mallory@example.org"} {
+		ids[sender] = scheduleItemID("env", "bob", inv, sender)
+	}
+	if len(ids["olive@example.org"]) != len(ids["mallory@example.org"])+1 || len(ids[""]) != len(ids["mallory@example.org"]) {
+		t.Errorf("ids = %v, want only the organiser's marked", ids)
+	}
+	if got := scheduleItemID("env", "bob", &imip.Invite{Method: "REQUEST", UID: "u"}, ""); len(got) != len(ids[""]) {
+		t.Errorf("no sender and no organiser is marked as the organiser: %s", got)
 	}
 }
 

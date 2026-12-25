@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -811,4 +812,71 @@ func TestAnswerBookingDeclinesBesideASeriesOverTheLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func noAttendees(ics []byte) []byte {
+	return regexp.MustCompile(`(?m)^ATTENDEE.*\n`).ReplaceAll(ics, nil)
+}
+
+// The organiser's own older message, sent again by somebody else, still carries
+// a valid signature. It must not move or release the booking.
+func TestResourceIgnoresReplayedMessages(t *testing.T) {
+	msg := func(o bookOpts, seq, stamp string) []byte {
+		s := o.ics()
+		return []byte(strings.NewReplacer("DTSTAMP:20300101T000000Z", "DTSTAMP:"+stamp, "SEQUENCE:0", "SEQUENCE:"+seq).Replace(s))
+	}
+	const early, mid, late = "20300101T000000Z", "20300102T000000Z", "20300103T000000Z"
+	moved := bookOpts{start: "20300507T090000Z", end: "20300507T100000Z"}
+	cancel := bookOpts{method: "CANCEL"}
+	forBob := bookOpts{method: "CANCEL", attendee: "bob@outside.example"}
+	for _, tt := range []struct {
+		name       string
+		raw        []byte
+		method     string
+		wantCount  int
+		wantStayed bool
+	}{
+		{"older request", msg(bookOpts{}, "0", late), "REQUEST", 1, true},
+		{"same sequence, sent before", msg(bookOpts{}, "1", early), "REQUEST", 1, true},
+		{"older cancel", msg(cancel, "0", late), "CANCEL", 1, true},
+		{"cancel for somebody else", msg(forBob, "2", late), "CANCEL", 1, true},
+		{"the same message again", msg(moved, "1", mid), "REQUEST", 1, true},
+		{"newer request", msg(bookOpts{}, "1", late), "REQUEST", 1, false},
+		{"newer cancel", msg(cancel, "2", late), "CANCEL", 0, false},
+		{"newer cancel that names nobody", noAttendees(msg(cancel, "2", late)), "CANCEL", 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResourceEnv(t)
+			if !e.h.AnswerBooking(resID, aliceAdr, msg(moved, "1", mid), "REQUEST") {
+				t.Fatal("the booking was not answered")
+			}
+			e.h.AnswerBooking(resID, aliceAdr, tt.raw, tt.method)
+			evs, _, err := e.events.ListAll(resID, 0, 0)
+			if err != nil || len(evs) != tt.wantCount {
+				t.Fatalf("%d bookings (%v), want %d", len(evs), err, tt.wantCount)
+			}
+			if tt.wantCount == 1 {
+				if stayed := time.Unix(evs[0].StartTime, 0).UTC().Day() == 7; stayed != tt.wantStayed {
+					t.Errorf("stayed at the moved time = %v, want %v", stayed, tt.wantStayed)
+				}
+			}
+		})
+	}
+	t.Run("one occurrence", func(t *testing.T) {
+		e := newResourceEnv(t)
+		e.bookWeekly(t)
+		occ := func(day, seq, stamp string) []byte {
+			s := icsOpts{uid: "weekly@example.org", organiser: aliceAdr, attendee: resMail, rid: "20301104T090000Z", start: "2030" + day + "T090000Z", end: "2030" + day + "T100000Z"}.build("REQUEST")
+			return []byte(strings.NewReplacer("DTSTAMP:20300101T000000Z", "DTSTAMP:"+stamp, "SEQUENCE:0", "SEQUENCE:"+seq).Replace(s))
+		}
+		e.h.AnswerBooking(resID, aliceAdr, occ("1106", "1", mid), "REQUEST")
+		want := e.busyStarts(t)
+		if !strings.Contains(want, "20301106T090000Z") {
+			t.Fatalf("the occurrence did not move: %s", want)
+		}
+		e.h.AnswerBooking(resID, aliceAdr, occ("1105", "1", early), "REQUEST")
+		if got := e.busyStarts(t); got != want {
+			t.Errorf("a replayed move changed the booking: %s, want %s", got, want)
+		}
+	})
 }

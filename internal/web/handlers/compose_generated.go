@@ -140,7 +140,7 @@ func (h *ComposeHandler) deliverGenerated(userID, sessionEmail, from string, rcp
 	// take the message (none live, or every one over quota) goes in
 	// notReached; it is never sent external.
 	var members []composeMember
-	var groupIDs []string
+	var reaching []expandedGroup
 	// Only direct recipients that will be delivered cover a member: one over
 	// quota is not reached, so the group does not count it either.
 	reached := h.localUserSet(spoolable)
@@ -173,7 +173,7 @@ func (h *ComposeHandler) deliverGenerated(userID, sessionEmail, from string, rcp
 			reached[m.userID] = true
 		}
 		members = append(members, kept...)
-		groupIDs = append(groupIDs, groupIDsOf(expanded)...)
+		reaching = append(reaching, expanded...)
 	}
 	var queueable []string
 	var limits composeLimits
@@ -211,6 +211,7 @@ func (h *ComposeHandler) deliverGenerated(userID, sessionEmail, from string, rcp
 		if jerr := h.journalMessage(context.Background(), journalSend{
 			userID: userID, from: from, raw: raw, rawHash: hash,
 			local: append(slices.Clone(spoolable), memberAddrs(members)...), external: queueable, groups: groupAddrs(groups),
+			groupMembers: journalMembers(reaching, members),
 		}); jerr != nil {
 			h.logger.Error("web: journaling failed, generated message not sent", "user", userID, "error", jerr)
 			fail(fmt.Errorf("temporary failure: %w", jerr), append(append(slices.Clone(spoolable), memberAddrs(members)...), queueable...)...)
@@ -225,12 +226,12 @@ func (h *ComposeHandler) deliverGenerated(userID, sessionEmail, from string, rcp
 		}
 	}
 	if len(members) > 0 {
-		memberHash, herr := h.putStamped(raw, groupIDs)
+		memberHashes, herr := h.stampMembers(raw, reaching, members)
 		if herr != nil {
 			fail(herr, memberAddrs(members)...)
 		} else {
 			for _, m := range members {
-				env := localEnvelope(uuid.NewString(), userID, from, m.addr, memberHash)
+				env := localEnvelope(uuid.NewString(), userID, from, m.addr, memberHashes[m.userID])
 				if serr := h.spool.Enqueue(env); serr != nil {
 					h.logger.Warn("groups: failed to spool generated member copy", "user", m.userID, "error", serr)
 					fail(fmt.Errorf("spooling for a group member: %w", serr), m.addr)

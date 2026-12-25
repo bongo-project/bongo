@@ -522,6 +522,9 @@ func paginateMessageSummaries(all []templates.MessageSummary, offset, limit int)
 
 // ShowMessage renders a single message detail view.
 func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
+	if refuseSubresource(w, r) {
+		return
+	}
 	userID, email := middleware.UserFromContext(r.Context())
 	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
@@ -2482,29 +2485,55 @@ func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// remoteImgRe matches <img ...> tags whose src attribute begins with http:// or https://.
-// It deliberately does not match src="cid:..." or src="data:..." values.
-var remoteImgRe = regexp.MustCompile(`(?i)<img([^>]*?)src\s*=\s*["'](https?://[^"'>\s]*)["']([^>]*)>`)
-
-// blockRemoteImages replaces remote <img> tags with placeholder divs and
-// returns the modified HTML together with a bool indicating whether any
-// remote images were found. Images whose src begins with "cid:" or "data:"
-// are left untouched.
-func blockRemoteImages(html string) (string, bool) {
+// blockRemoteImages replaces http and https <img> tags with placeholder divs
+// and returns the modified HTML together with a bool indicating whether there
+// were any. Images whose src begins with "cid:" or "data:" are left untouched.
+// Any other source is dropped with its tag: in a page of this server a relative
+// one is a request to this server with the reader's session.
+func blockRemoteImages(body string) (string, bool) {
+	var out strings.Builder
 	blocked := false
-	result := remoteImgRe.ReplaceAllStringFunc(html, func(match string) string {
-		sub := remoteImgRe.FindStringSubmatch(match)
-		if len(sub) < 3 {
-			return match
+	z := html.NewTokenizer(strings.NewReader(body))
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return out.String(), blocked
 		}
-		originalURL := sub[2]
-		blocked = true
-		return fmt.Sprintf(
-			`<div class="blocked-image" data-src="%s">[Remote image blocked]</div>`,
-			strings.ReplaceAll(originalURL, `"`, `&quot;`),
-		)
-	})
-	return result, blocked
+		raw := string(z.Raw())
+		if tt == html.StartTagToken || tt == html.SelfClosingTagToken {
+			if t := z.Token(); t.Data == "img" {
+				src := ""
+				for _, a := range t.Attr {
+					if a.Key == "src" {
+						src = strings.TrimSpace(a.Val)
+						break
+					}
+				}
+				scheme, _, _ := strings.Cut(strings.ToLower(src), ":")
+				switch scheme {
+				case "cid", "data":
+				case "http", "https":
+					blocked = true
+					raw = `<div class="blocked-image" data-src="` + html.EscapeString(src) + `">[Remote image blocked]</div>`
+				default:
+					raw = ""
+				}
+			}
+		}
+		out.WriteString(raw)
+	}
+}
+
+// refuseSubresource answers 404 to a request the browser makes for a part of a
+// page, such as an image, and reports whether it did. Opening a message marks
+// it read, so a link to it inside another message must not count as opening.
+func refuseSubresource(w http.ResponseWriter, r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "", "document", "empty", "iframe":
+		return false
+	}
+	http.Error(w, "Message not found", http.StatusNotFound)
+	return true
 }
 
 // styleBlockRe matches <style>...</style> blocks in HTML.

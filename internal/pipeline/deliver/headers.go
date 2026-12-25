@@ -259,7 +259,9 @@ func stripTraceHeaders(raw []byte) []byte {
 			kept = append(kept, line)
 			continue
 		}
-		trimmed := bytes.TrimRight(line, "\r")
+		// One CR belongs to the line ending. A line of further CRs is not blank:
+		// parsers read on past it, so the fields after it are stripped too.
+		trimmed := bytes.TrimSuffix(line, []byte("\r"))
 		if len(trimmed) == 0 {
 			// Blank line: end of header block.
 			inHeaders = false
@@ -267,8 +269,9 @@ func stripTraceHeaders(raw []byte) []byte {
 			kept = append(kept, line)
 			continue
 		}
-		if line[0] == ' ' || line[0] == '\t' {
-			// Folded continuation of the previous header.
+		if line[0] <= ' ' {
+			// Folded continuation of the previous header. Parsers fold a line
+			// that starts with another control byte as well.
 			if skipping {
 				continue
 			}

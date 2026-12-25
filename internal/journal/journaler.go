@@ -88,6 +88,9 @@ type Message struct {
 	External []string
 	// Groups are the group addresses the sender addressed, for the report.
 	Groups []string
+	// GroupMembers lists, per address in Groups, the Local recipients that are
+	// there only as members of that group.
+	GroupMembers map[string][]string
 	// BlobHash is the message as finally sent: the whole raw message, after
 	// any footer was added, without internal headers such as X-Bongo-Group.
 	BlobHash string
@@ -134,6 +137,17 @@ func (j *Journaler) Journal(ctx context.Context, m Message) error {
 		}
 	}
 	rcpts := make([]Rcpt, 0, len(m.Local)+len(m.External))
+	viaGroups := map[string][]string{} // local recipient -> domains of its groups
+	for g, members := range m.GroupMembers {
+		dom, err := cache.canonicalDomain(g[strings.LastIndexByte(g, '@')+1:])
+		if err != nil {
+			return err
+		}
+		for _, addr := range members {
+			key := strings.ToLower(addr)
+			viaGroups[key] = append(viaGroups[key], dom)
+		}
+	}
 	for _, addr := range m.Local {
 		r := Rcpt{Address: addr}
 		id, err := cache.resolve(addr)
@@ -147,6 +161,7 @@ func (j *Journaler) Journal(ctx context.Context, m Message) error {
 			}
 			r.UserID, r.Domain = id, dom
 		}
+		r.GroupDomains = viaGroups[strings.ToLower(addr)]
 		rcpts = append(rcpts, r)
 	}
 	for _, addr := range m.External {
@@ -252,7 +267,7 @@ func (j *Journaler) write(m Message, rep Report, groups []string, boundary strin
 	if id == "" {
 		id = uuid.NewString()
 	} else {
-		id = reportID(id, m, rep)
+		id = reportID(id, m, rep, groups)
 	}
 	external := rep.Setting.UserId == ""
 	in := ReportInput{
@@ -283,10 +298,12 @@ func (j *Journaler) write(m Message, rep Report, groups []string, boundary strin
 // reported. A report found under its id counts as written, and the key is the
 // sender's choice: without the message in the id, a key used before would leave
 // a different message, or the same one to other recipients, without a report.
-func reportID(key string, m Message, rep Report) string {
+func reportID(key string, m Message, rep Report, groups []string) string {
 	rcpts := slices.Clone(rep.Recipients)
 	slices.Sort(rcpts)
-	parts, _ := json.Marshal([]any{key, m.BlobHash, m.EnvelopeSender, rcpts})
+	named := slices.Clone(groups)
+	slices.Sort(named)
+	parts, _ := json.Marshal([]any{key, m.BlobHash, m.EnvelopeSender, rcpts, named})
 	return uuid.NewSHA1(uuid.NameSpaceOID, parts).String()
 }
 

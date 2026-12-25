@@ -8,6 +8,7 @@ import (
 	"mime/quotedprintable"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,7 +197,15 @@ func (bg *BounceGenerator) generate(original *bongov1.OutboundMessage, recipient
 		opts.originalFull = nil
 		quoted = identifyingHeaders(originalHeaders)
 	}
-	bounceMsg := buildBounce(original, recipients, reason, domain, quoted, opts)
+	named, shownReason := recipients, reason
+	if original.GetOrigin() == bongov1.OutboundOrigin_OUTBOUND_ORIGIN_FORWARD {
+		// The sender did not choose the target of a forward and may not learn it.
+		// An SRS sender is on this server but stands for one outside it.
+		opts.originalFull = nil
+		quoted = identifyingHeaders(originalHeaders)
+		named, shownReason = forwardedFor(original, recipients, domain), forwardFailure(kind, reason)
+	}
+	bounceMsg := buildBounce(original, named, shownReason, domain, quoted, opts)
 
 	// Recipient addresses are logged as before; the ENVID, ORCPT and report
 	// body are never logged.
@@ -245,6 +254,35 @@ func (bg *BounceGenerator) generate(original *bongov1.OutboundMessage, recipient
 	// applies to the sender's report only).
 	bg.postmasterCopy(original, recipients, reason, kind, domain, originalHeaders)
 	return senderErr
+}
+
+// forwardedFor returns the addresses the sender wrote to, in place of the
+// forwarding targets. A message queued before they were recorded has none.
+func forwardedFor(original *bongov1.OutboundMessage, targets []string, domain string) []string {
+	var out []string
+	for _, t := range targets {
+		addr := recipientDSN(original, t).GetOrcpt()
+		if addr == "" {
+			addr = "undisclosed-recipient@" + domain
+		}
+		if !slices.Contains(out, addr) {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
+// forwardFailure is the reason given to the sender of a forwarded message. The
+// text of the target's server often repeats the target address, so only the
+// status code is kept.
+func forwardFailure(kind reportKind, reason string) string {
+	switch kind {
+	case reportFailed:
+		return "550 " + parseEnhancedStatus(reason) + " The recipient's mail server could not forward the message"
+	case reportDelayed:
+		return "450 " + parseEnhancedStatusClass(reason, "4") + " The recipient's mail server could not forward the message yet"
+	}
+	return ""
 }
 
 // postmasterCopy delivers the best-effort postmaster copy of a failure report.

@@ -4,7 +4,7 @@ import (
 	"errors"
 	netmail "net/mail"
 	"net/textproto"
-	"strings"
+	"slices"
 
 	gosmtp "github.com/emersion/go-smtp"
 
@@ -320,10 +320,12 @@ func (s *Session) dropLoopedGroups(h netmail.Header) int {
 	}
 	rcpts := make([]string, 0, len(s.localRcpts))
 	dsns := make([]RcptDSN, 0, len(s.localDSN))
+	moved := map[int]int{}
 	for i := range s.localRcpts {
 		if drop[i] {
 			continue
 		}
+		moved[i] = len(rcpts)
 		rcpts = append(rcpts, s.localRcpts[i])
 		dsns = append(dsns, s.localDSN[i])
 	}
@@ -332,7 +334,9 @@ func (s *Session) dropLoopedGroups(h netmail.Header) int {
 		if drop[idx] {
 			delete(gs.users, u)
 			delete(gs.fanout, u)
+			continue
 		}
+		gs.users[u] = moved[idx]
 	}
 	return len(drop)
 }
@@ -341,12 +345,68 @@ func (s *Session) dropLoopedGroups(h netmail.Header) int {
 // group expansion added.
 func (s *Session) fanoutCount() int { return len(s.groupState.fanout) }
 
-// groupHeaderBlock is the X-Bongo-Group header lines for the groups that are
-// expanded for this message, or "". The ids are lower-case hex.
-func (s *Session) groupHeaderBlock() string {
-	var b strings.Builder
-	for _, ge := range s.groupState.groups {
-		b.WriteString(store.GroupLoopHeader + ": " + sanitizeHeaderValue(ge.groupID) + "\r\n")
+// groupHeaders lines up with localRcpts and holds the X-Bongo-Group header lines
+// of each copy: the groups the recipient is reached through, nothing for one
+// addressed directly. A copy never names another group, which may have been
+// addressed in Bcc. It is nil when no copy has any. The ids are lower-case hex.
+func (s *Session) groupHeaders() []string {
+	gs := &s.groupState
+	if len(gs.fanout) == 0 {
+		return nil
 	}
-	return b.String()
+	out := make([]string, len(s.localRcpts))
+	for _, ge := range gs.groups {
+		line := store.GroupLoopHeader + ": " + sanitizeHeaderValue(ge.groupID) + "\r\n"
+		for _, u := range ge.users {
+			if gs.fanout[u] {
+				out[gs.users[u]] += line
+			}
+		}
+	}
+	return out
+}
+
+// groupMembers lists, per group address, the recipients that are there only as
+// its members.
+func (s *Session) groupMembers() map[string][]string {
+	gs := &s.groupState
+	out := map[string][]string{}
+	for _, ge := range gs.groups {
+		for _, u := range ge.users {
+			if gs.fanout[u] {
+				out[ge.rcpt] = append(out[ge.rcpt], s.localRcpts[gs.users[u]])
+			}
+		}
+	}
+	return out
+}
+
+// stampLocal returns the blob of each local recipient: plain for one without
+// header lines, otherwise a copy made by stamp, one per distinct set of lines.
+func stampLocal(hdrs []string, plain string, stamp func(hdr string) (string, error)) ([]string, error) {
+	if hdrs == nil {
+		return nil, nil
+	}
+	made := map[string]string{"": plain}
+	out := make([]string, len(hdrs))
+	for i, hdr := range hdrs {
+		hash, ok := made[hdr]
+		if !ok {
+			var err error
+			if hash, err = stamp(hdr); err != nil {
+				return nil, err
+			}
+			made[hdr] = hash
+		}
+		out[i] = hash
+	}
+	return out, nil
+}
+
+// sameHeaders returns the header lines every copy has, "" when they differ.
+func sameHeaders(hdrs []string) string {
+	if len(hdrs) == 0 || slices.ContainsFunc(hdrs, func(h string) bool { return h != hdrs[0] }) {
+		return ""
+	}
+	return hdrs[0]
 }

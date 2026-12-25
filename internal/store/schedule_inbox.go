@@ -47,27 +47,42 @@ var ErrScheduleItemTooLarge = errors.New("schedule inbox item is too large")
 // by ScheduleItemID.
 const scheduleGroupLen = 8
 
+// scheduleVouched ends an id whose item came from its organiser.
+const scheduleVouched = "1"
+
 // ScheduleItemID makes the id of an item from the delivery that produced it and
 // the domain of its verified sender, "" when nothing vouched for the sender.
-// The same delivery gives the same id, so a retry places the item once.
-func ScheduleItemID(delivery, senderDomain string) string {
+// organiser says that the verified sender is the ORGANIZER the item names; ids
+// made before it was recorded do not say so. The same delivery gives the same
+// id, so a retry places the item once.
+func ScheduleItemID(delivery, senderDomain string, organiser bool) string {
 	d := sha256.Sum256([]byte(delivery))
 	group := strings.Repeat("0", scheduleGroupLen)
 	if senderDomain != "" {
 		g := sha256.Sum256([]byte(strings.ToLower(senderDomain)))
 		group = hex.EncodeToString(g[:])[:scheduleGroupLen]
 	}
-	return hex.EncodeToString(d[:16]) + group
+	id := hex.EncodeToString(d[:16]) + group
+	if organiser {
+		id += scheduleVouched
+	}
+	return id
 }
 
 // scheduleGroup is the sender group in an item name. Items placed before ids
 // had one form a group of their own.
 func scheduleGroup(name string) string {
 	id := name[21:]
-	if len(id) != 32+scheduleGroupLen {
+	if len(id) != 32+scheduleGroupLen && !scheduleFromOrganiser(name) {
 		return ""
 	}
-	return id[32:]
+	return id[32 : 32+scheduleGroupLen]
+}
+
+// scheduleFromOrganiser reports whether an item name says that the verified
+// sender was the organiser.
+func scheduleFromOrganiser(name string) bool {
+	return len(name) == 21+32+scheduleGroupLen+1 && strings.HasSuffix(name, scheduleVouched)
 }
 
 // ErrScheduleItemNotFound means no inbox item has the requested name.
@@ -91,6 +106,8 @@ type ScheduleItem struct {
 	Name string
 	// Received is the time the item was placed.
 	Received time.Time
+	// FromOrganiser is set when the item's verified sender is its ORGANIZER.
+	FromOrganiser bool
 	// Data is the iCalendar object.
 	Data []byte
 	size int
@@ -210,7 +227,7 @@ func (s *ScheduleInboxStore) list(userID string, withData bool) ([]ScheduleItem,
 		if err != nil {
 			return nil, fmt.Errorf("reading schedule inbox item: %w", err)
 		}
-		it := ScheduleItem{Name: name, Received: scheduleItemTime(name), size: len(v)}
+		it := ScheduleItem{Name: name, Received: scheduleItemTime(name), FromOrganiser: scheduleFromOrganiser(name), size: len(v)}
 		if withData {
 			it.Data = append([]byte(nil), v...)
 		}
@@ -231,7 +248,7 @@ func (s *ScheduleInboxStore) Get(userID, name string) (*ScheduleItem, error) {
 		}
 		return nil, fmt.Errorf("reading schedule inbox item: %w", err)
 	}
-	return &ScheduleItem{Name: name, Received: scheduleItemTime(name), Data: v}, nil
+	return &ScheduleItem{Name: name, Received: scheduleItemTime(name), FromOrganiser: scheduleFromOrganiser(name), Data: v}, nil
 }
 
 // Delete removes one item. Removing a missing item is not an error.

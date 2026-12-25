@@ -96,7 +96,8 @@ parts:
 
    `Direction` is `inbound`, `outbound` or `internal`. `Groups` lists the group
    addresses a sender wrote, when there were any; the members are in
-   `Recipients`.
+   `Recipients`, except those of another domain's group, for which only the
+   group address is given.
 
 2. The original message as `message/rfc822`, unchanged. A message that has a
    line over 998 bytes, a NUL or a bare CR is attached with the `binary`

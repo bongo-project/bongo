@@ -648,3 +648,63 @@ func TestJournalAccountOnAliasDomain(t *testing.T) {
 		}
 	}
 }
+
+// The members of another domain's group are not listed in the sender's journal;
+// the group is. A member of the sender's own domain, one addressed directly and
+// the members of an own group are.
+func TestJournalHidesMembersOfForeignGroups(t *testing.T) {
+	e := newEnv(t)
+	e.settings["a.example"] = &bongov1.JournalSetting{Enabled: true, Address: "journal@a.example", UserId: "jA"}
+	e.settings["b.example"] = &bongov1.JournalSetting{Enabled: true, Address: "archive@vendor.example"}
+	send := func(m Message) string {
+		t.Helper()
+		before := map[string]bool{}
+		for _, r := range e.journalMessages(t, "jA") {
+			before[r.Guid] = true
+		}
+		m.AuthUserID, m.EnvelopeSender, m.BlobHash = "alice", "alice@a.example", e.put(t, sample)
+		if err := e.j.Journal(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range e.journalMessages(t, "jA") {
+			if !before[r.Guid] {
+				full, _ := store.RawMessageBytes(e.blobs, r)
+				return string(full)
+			}
+		}
+		t.Fatal("no report in the sender's domain")
+		return ""
+	}
+	foreign := Message{Local: []string{"carol@b.example"}, Groups: []string{"all@b.example"}, GroupMembers: map[string][]string{"all@b.example": {"carol@b.example"}}}
+	if got := send(foreign); strings.Contains(got, "carol@b.example") || !strings.Contains(got, "all@b.example") {
+		t.Errorf("foreign group: %s", got)
+	}
+	if len(e.queue.msgs) != 1 {
+		t.Errorf("%d reports for the group's own domain, want 1", len(e.queue.msgs))
+	}
+	direct := foreign
+	direct.GroupMembers = nil
+	if got := send(direct); !strings.Contains(got, "carol@b.example") {
+		t.Errorf("a directly addressed recipient is missing: %s", got)
+	}
+	both := foreign
+	both.Local = []string{"carol@b.example", "bob@a.example"}
+	both.Groups = []string{"all@b.example", "own@a.example"}
+	both.GroupMembers = map[string][]string{"all@b.example": {"carol@b.example", "bob@a.example"}, "own@a.example": {"Carol@b.example"}}
+	if got := send(both); !strings.Contains(got, "carol@b.example") || !strings.Contains(got, "bob@a.example") {
+		t.Errorf("own group or own user is missing: %s", got)
+	}
+
+	// With the members hidden, the groups tell two reports apart.
+	key := func(string) string { return "00000000-0000-0000-0000-00000000000c" }
+	n := len(e.journalMessages(t, "jA"))
+	for _, g := range []string{"all@b.example", "other@b.example", "other@b.example"} {
+		m := Message{AuthUserID: "alice", Local: []string{"carol@b.example"}, Groups: []string{g}, GroupMembers: map[string][]string{g: {"carol@b.example"}}, BlobHash: e.put(t, sample), ID: key}
+		if err := e.j.Journal(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(e.journalMessages(t, "jA")) - n; got != 2 {
+		t.Errorf("%d reports for two groups under one key, want 2", got)
+	}
+}
