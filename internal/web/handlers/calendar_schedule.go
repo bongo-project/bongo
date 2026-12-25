@@ -87,7 +87,7 @@ func (s *CalDAVScheduler) Addresses(userID string) []string {
 		slog.Warn("caldav: listing the user's addresses failed", "user", userID, "error", err)
 	}
 	for _, a := range list {
-		if rec, ok, err := s.h.addresses.Get(a); err == nil && ok && rec.UserId == userID && rec.CanSend && rec.Verified {
+		if ok, err := store.CanSendAsOwn(s.h.addresses, userID, "", a); err == nil && ok {
 			add(a)
 		}
 	}

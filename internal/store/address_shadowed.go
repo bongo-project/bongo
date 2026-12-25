@@ -20,11 +20,11 @@ type ShadowedIdentity struct {
 	Conflict string
 	// ConflictOwner is the account ID or catch-all owner, when known.
 	ConflictOwner string
-	// Revoke is set when the conflict is one the resolver resolves ahead of a
-	// verified identity (account, alias-table or alias), the owner is a
-	// different user, and Pebble backs it (a profile, or a /system/alias/ key).
-	// Catch-all and hosted-domain conflicts never set it: a verified identity
-	// is resolved before both, so the identity is not shadowed by them.
+	// Revoke is set when the address belongs to a different user (account,
+	// alias-table or alias) and Pebble backs that (a profile, or a
+	// /system/alias/ key), and when its domain is hosted here and the owner's
+	// account is on another domain: the claim dates from before the domain was
+	// hosted, and that domain's administrators cannot see its holder.
 	Revoke bool
 }
 
@@ -35,9 +35,8 @@ type ShadowedIdentity struct {
 //     any that used to deliver (admin-added extra addresses never granted
 //     send) have stopped receiving mail. Fix: GrantSend, or re-add them.
 //   - Identities, verified or not, whose address is also an account, an alias,
-//     a catch-all domain or a hosted domain. A verified identity on a local
-//     address may itself be the result of the old exploit, because the
-//     verification code used to resolve back to the claimant.
+//     or on a catch-all or hosted domain. Such an identity neither receives nor
+//     sends; GrantSend turns one that is wanted into an alias.
 //
 // Read-only: nothing is modified. system may be nil, in which case the
 // users and aliases tables are not consulted.
@@ -113,11 +112,25 @@ func identityConflict(ps *PebbleStore, system *SystemIndex, address, ownerID str
 	if at := strings.LastIndex(address, "@"); at >= 0 {
 		domain := address[at+1:]
 		if v, err := ps.Get(CatchAllKey(domain)); err == nil && len(v) > 0 {
-			return "catch-all", strings.TrimSpace(string(v)), false
+			return "catch-all", strings.TrimSpace(string(v)), ownerOutside(ps, ownerID, domain)
 		}
 		if _, err := ps.Get([]byte("/system/domain/" + domain)); err == nil {
-			return "hosted-domain", "", false
+			return "hosted-domain", "", ownerOutside(ps, ownerID, domain)
 		}
 	}
 	return "", "", false
+}
+
+// ownerOutside reports whether userID has an account on a domain other than
+// domain. A profile that is missing or cannot be read says nothing: false.
+func ownerOutside(ps *PebbleStore, userID, domain string) bool {
+	data, err := ps.Get([]byte("/user/" + userID + "/profile"))
+	if err != nil {
+		return false
+	}
+	var p bongov1.UserProfile
+	if proto.Unmarshal(data, &p) != nil || p.Email == "" {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(p.Email[strings.LastIndexByte(p.Email, '@')+1:]), domain)
 }

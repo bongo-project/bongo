@@ -60,8 +60,7 @@ type ForwardTargetChecker interface {
 
 // HostedDomainChecker reports whether this server hosts a mail domain. It
 // decides which forward targets are exempt from verification, and must be a
-// property of the domain: an external address can resolve to a local user
-// through a verified send-as identity without being hosted here.
+// property of the domain, not of what one address resolves to.
 type HostedDomainChecker func(domain string) bool
 
 // ForwardLimiter rate limits forwards per key (the owning user ID).
@@ -583,7 +582,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 	stepStart = time.Now()
 	stamped := stripTraceHeaders(raw)
 	var traceHdrs []string
-	if authHdr := buildAuthenticationResults(p.authservID, env.GetSpfResult(), dkimResult, dkimDomain, dmarcResult); authHdr != "" {
+	if authHdr := buildAuthenticationResults(p.authservID, env.GetSpfResult(), dkimResult, dkimDomain, dmarcResult, dmarcResult != "pass" && p.verifiedFrom(env, raw, dmarcResult) != ""); authHdr != "" {
 		traceHdrs = append(traceHdrs, authHdr)
 	}
 	traceHdrs = append(traceHdrs, buildSpamHeaders(spamStage, spamTag)...)
@@ -1162,9 +1161,8 @@ func (g *forwardGate) hopLimitExceeded() bool {
 }
 
 // isHostedAddress reports whether address is delivered locally: its domain is
-// hosted here and it resolves to a local user. Resolving alone is not enough,
-// because a verified send-as identity on an external domain resolves to its
-// owner. Hosted targets need no verification; every other target does.
+// hosted here and it resolves to a local user. Resolving alone is not enough:
+// an address record can outlive its domain. Hosted targets need no verification; every other target does.
 func (p *DeliverProcessor) isHostedAddress(address string) bool {
 	if p.resolver == nil || p.hostedDomain == nil {
 		return false

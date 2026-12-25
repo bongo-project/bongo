@@ -69,9 +69,8 @@ const (
 
 // SetExternalRelay enables relaying of reports to senders outside the hosted
 // domains. isLocal reports whether an address belongs to this server: a hosted
-// domain, or an address that resolves to a local user (a send-as identity on
-// an external domain is local, and its reports must reach the local inbox, not
-// be mailed to that domain). Anything isLocal says is local keeps going
+// domain, or an address that resolves to a local user. A send-as identity on
+// an external domain is not local: its mailbox is there. Anything isLocal says is local keeps going
 // through the local inbound pipeline, with its SRS reversal, no-relay and
 // unknown-user handling unchanged.
 //
@@ -189,7 +188,15 @@ func (bg *BounceGenerator) generate(original *bongov1.OutboundMessage, recipient
 		retryUntil:   retryUntil,
 		originalFull: bg.originalFullMessage(original),
 	}
-	bounceMsg := buildBounce(original, recipients, reason, domain, originalHeaders, opts)
+	external := bg.relaysExternally(original.SenderEmail)
+	quoted := originalHeaders
+	if external {
+		// This server signs the report, and anyone on the Internet can cause
+		// one, so it repeats no more than identifies the message.
+		opts.originalFull = nil
+		quoted = identifyingHeaders(originalHeaders)
+	}
+	bounceMsg := buildBounce(original, recipients, reason, domain, quoted, opts)
 
 	// Recipient addresses are logged as before; the ENVID, ORCPT and report
 	// body are never logged.
@@ -204,7 +211,7 @@ func (bg *BounceGenerator) generate(original *bongov1.OutboundMessage, recipient
 	// The queue worker DKIM-signs it (server-generated mail has origin LOCAL),
 	// so it is stored unsigned here or it would be signed twice.
 	var senderErr error
-	if bg.relaysExternally(original.SenderEmail) {
+	if external {
 		senderErr = bg.relayExternal(original.SenderEmail, bounceMsg)
 		bg.postmasterCopy(original, recipients, reason, kind, domain, originalHeaders)
 		return senderErr
@@ -572,6 +579,30 @@ func attachableOriginal(raw []byte, boundary string) (string, bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// maxQuotedHeader bounds each header line quoted in a report that leaves the
+// server.
+const maxQuotedHeader = 200
+
+// identifyingHeaders reduces a header block to the first Date, Message-ID and
+// Subject, each cut to its first line and maxQuotedHeader bytes.
+func identifyingHeaders(block string) string {
+	var out strings.Builder
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(block, "\r\n") {
+		name, _, ok := strings.Cut(line, ":")
+		name = strings.ToLower(name)
+		if !ok || seen[name] || (name != "date" && name != "message-id" && name != "subject") {
+			continue
+		}
+		seen[name] = true
+		if len(line) > maxQuotedHeader {
+			line = strings.ToValidUTF8(line[:maxQuotedHeader], "")
+		}
+		out.WriteString(line + "\r\n")
+	}
+	return out.String()
 }
 
 // originalHeaderBlock returns the header block (normalized to CRLF, with a

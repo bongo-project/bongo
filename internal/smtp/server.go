@@ -1157,7 +1157,7 @@ func (s *Session) Data(r io.Reader) error {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("submission header check", malformedFrom("unparseable message header"))
 			}
-			if err := s.checkSubmissionHeaderFrom(parsed); err != nil {
+			if err := s.checkSubmissionHeaderFrom(hdr, parsed); err != nil {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("submission header check", err)
 			}
@@ -1565,10 +1565,12 @@ func parseHeaderBlock(hdr []byte) (netmail.Header, error) {
 }
 
 // checkSubmissionHeaderFrom requires exactly one parseable From field whose
-// every address the user may send as.
-func (s *Session) checkSubmissionHeaderFrom(h netmail.Header) error {
+// every address the user may send as. hdr is the block h was parsed from: the
+// parser files a field written "From :" under another name, while the DKIM
+// signature and many mail clients take it for the From field.
+func (s *Session) checkSubmissionHeaderFrom(hdr []byte, h netmail.Header) error {
 	froms := h["From"]
-	if len(froms) != 1 {
+	if len(froms) != 1 || len(mail.FromFields(hdr)) != 1 {
 		return malformedFrom("exactly one From header is required")
 	}
 	addrs, err := netmail.ParseAddressList(froms[0])

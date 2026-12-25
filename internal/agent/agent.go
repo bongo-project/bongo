@@ -4403,8 +4403,8 @@ func (a *Agent) configureBounceExternalRelay(g *mail.BounceGenerator) {
 
 // bounceSenderIsLocal reports whether a report to addr belongs in the local
 // inbound pipeline: the domain is hosted (even if disabled, since it is ours),
-// the address is a known identity, or it resolves to a local user (a send-as
-// identity on an external domain). A store error counts as local, so
+// the address is a known address other than a send-as identity (whose mailbox is
+// elsewhere), or it resolves to a local user. A store error counts as local, so
 // uncertainty never turns into mail leaving the server.
 func (a *Agent) bounceSenderIsLocal(resolver *store.RecipientResolver, addr string) bool {
 	addr = strings.ToLower(strings.TrimSpace(addr))
@@ -4416,7 +4416,7 @@ func (a *Agent) bounceSenderIsLocal(resolver *store.RecipientResolver, addr stri
 		return true
 	}
 	if a.AddressStore != nil {
-		if _, found, err := a.AddressStore.Get(addr); err != nil || found {
+		if rec, found, err := a.AddressStore.Get(addr); err != nil || (found && rec.Kind != store.AddressKindIdentity) {
 			return true
 		}
 	}
@@ -4558,10 +4558,10 @@ func (a *Agent) reportMixedCaseAddresses() {
 // limitation as migrateAddressIndex. Deleting is idempotent: a second run
 // finds nothing to revoke.
 //
-// Every node reports the records that remain. The resolver only routes
-// verified identities, after accounts and aliases, so admin-added addresses
-// that were never granted send stopped receiving mail with the H1 fix; the
-// operator repairs one with GrantSend or by re-adding it.
+// Every node reports the records that remain. The resolver never routes an
+// identity, so an address an administrator added before v0.7.1, which was
+// stored as one, receives no mail; the operator repairs it with GrantSend or by
+// re-adding it, which both store an alias.
 func (a *Agent) reconcileShadowedIdentities() {
 	if a.Store == nil {
 		return
@@ -4593,7 +4593,7 @@ func (a *Agent) reconcileShadowedIdentities() {
 				continue
 			}
 			revoked++
-			a.logger.Warn("startup: revoked identity address record held on another owner's address",
+			a.logger.Warn("startup: revoked identity address record on an address its holder does not control",
 				"address", f.Address,
 				"user_id", f.UserID,
 				"conflict", f.Conflict,

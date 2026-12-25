@@ -135,3 +135,38 @@ func TestShouldSign(t *testing.T) {
 		}
 	}
 }
+
+// A report quotes text an outsider chose, so its signature expires; mail of a
+// user keeps one that does not.
+func TestReportSignatureExpires(t *testing.T) {
+	for sender, want := range map[string]bool{"": true, "ceo@hosted.example": false} {
+		ps, err := store.NewPebbleStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ps.Close() })
+		blobs, err := store.NewBlobStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		relay := &capturingRelay{}
+		qs := NewQueueStore(ps, &directApplier{store: ps})
+		w := NewWorker(qs, relay, hostedRegistry(t), &mockLeader{leader: true}, nil, blobs, slog.Default())
+		hash, err := blobs.Put([]byte("From: ceo@hosted.example\r\nTo: a@x.test\r\nSubject: hi\r\n\r\nbody"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := qs.Enqueue(&bongov1.OutboundMessage{Id: "m", SenderEmail: sender, Recipients: []string{"a@x.test"}, BlobHash: hash,
+			Origin: bongov1.OutboundOrigin_OUTBOUND_ORIGIN_LOCAL}); err != nil {
+			t.Fatal(err)
+		}
+		w.poll(context.Background())
+		if len(relay.data) != 1 {
+			t.Fatalf("relayed %d messages", len(relay.data))
+		}
+		head, _, _ := strings.Cut(string(relay.data[0]), "From: ")
+		if !strings.Contains(head, "DKIM-Signature:") || strings.Contains(head, " x=") != want {
+			t.Errorf("sender %q: expiry %v wanted, got %s", sender, want, head)
+		}
+	}
+}

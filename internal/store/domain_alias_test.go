@@ -173,14 +173,14 @@ func TestRecipientResolver_DomainAlias(t *testing.T) {
 		{name: "stored target with slash is refused",
 			setup: func(t *testing.T, e *pmEnv) { putAliasOf(t, e.ps, "a.test", "t.test/owner") },
 			addr:  "alice@a.test", wantErr: true},
-		{name: "verified identity on alias outranks the rewrite",
+		{name: "verified identity on alias does not route",
 			setup: func(t *testing.T, e *pmEnv) {
 				e.account(t, "bob-id", "bob@t.test")
 				if err := e.as.Put("alice@a.test", identityRec("bob-id", "a.test")); err != nil {
 					t.Fatal(err)
 				}
 			},
-			addr: "alice@a.test", want: "bob-id"},
+			addr: "alice@a.test", want: "alice-id"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

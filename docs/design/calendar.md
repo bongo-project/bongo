@@ -59,3 +59,21 @@ stays mail only. The id ends in a sender group (the verified sender's domain, or
 nobody vouched for the sender), and an inbox that is full drops the oldest item of the
 group that takes the most room. Items from an older binary form a group of their own; an
 older binary reads the new ids.
+
+## Who organises an event
+
+- Invitations are sent only as one of the user's own addresses (`mayOrganiseAs`), checked
+  again for every message in `sendInvitation`: the stored version of an event, or one
+  occurrence, can name another organiser than the version being saved. A shared inbox is
+  never an organiser, although its members may send as it.
+- Nobody else may make the owner of a calendar the organiser of an event, because the owner's
+  next edit writes to its attendees. A CalDAV PUT into a shared calendar that does so gets 403
+  `valid-organizer`; so does one with attendees and no organiser. An import into a shared
+  calendar drops organiser and attendees unless the importing user is the organiser.
+- An invitation in a message may change a known event (update, cancel, a newer or
+  per-occurrence answer) only when the message is verified to come from the organiser:
+  `imip.SenderVerified` reads the Authentication-Results header the delivery stage stamped. It
+  accepts `dmarc=pass`, `auth=pass` (a local author who may send as the From), or, without a
+  DMARC policy, a DKIM signature of the From domain itself. Messages from local organisers
+  stored before v0.23.0 have no `auth=pass`, and with `smtp.hostname` unset no message is
+  verified; the card then explains why it offers no change.

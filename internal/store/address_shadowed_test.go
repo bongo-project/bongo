@@ -91,8 +91,10 @@ func TestFindShadowedIdentities_Revoke(t *testing.T) {
 	// Legacy alias key whose target has no users row at all: unresolvable.
 	seedAlias(t, ps, "unknown@example.com", "nobody@example.com")
 	seedCatchAll(t, ps, "catch.example", "catcher")
-	if err := ps.Set([]byte("/system/domain/hosted.example"), []byte("x")); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"hosted.example", "example.com"} {
+		if err := ps.Set([]byte("/system/domain/"+d), []byte("x")); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	tests := []struct {
@@ -109,9 +111,10 @@ func TestFindShadowedIdentities_Revoke(t *testing.T) {
 		{"stale@example.com", true, "alias-table", false},
 		{"ghostalias@example.com", true, "alias", false},
 		{"unknown@example.com", true, "alias", false},
-		{"mine@example.com", true, "", false},
-		{"any@catch.example", true, "catch-all", false},
-		{"any@hosted.example", true, "hosted-domain", false},
+		{"mine@example.com", true, "hosted-domain", false},
+		{"any@catch.example", true, "catch-all", true},
+		{"any@hosted.example", true, "hosted-domain", true},
+		{"any@example.com", true, "hosted-domain", false}, // the owner's own domain
 		{"free@external.example", false, "", false},
 	}
 	for _, tt := range tests {

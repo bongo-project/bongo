@@ -16,7 +16,7 @@ func putIdentity(t *testing.T, as *AddressStore, addr, userID string, verified b
 	}
 }
 
-func TestResolve_UnverifiedIdentityDoesNotRoute(t *testing.T) {
+func TestResolve_IdentityDoesNotRoute(t *testing.T) {
 	tests := []struct {
 		name    string
 		setup   func(t *testing.T, ps *PebbleStore, as *AddressStore, sys *SystemIndex)
@@ -40,11 +40,11 @@ func TestResolve_UnverifiedIdentityDoesNotRoute(t *testing.T) {
 			addr: "x@example.org", wantErr: true,
 		},
 		{
-			name: "verified identity on external address routes to owner",
+			name: "verified identity on external address does not route",
 			setup: func(t *testing.T, _ *PebbleStore, as *AddressStore, _ *SystemIndex) {
 				putIdentity(t, as, "x@example.org", "userA", true)
 			},
-			addr: "x@example.org", want: "userA",
+			addr: "x@example.org", wantErr: true,
 		},
 		{
 			name: "verified identity colliding with an account loses to the account",
@@ -55,12 +55,12 @@ func TestResolve_UnverifiedIdentityDoesNotRoute(t *testing.T) {
 			addr: "b@example.com", want: "userB",
 		},
 		{
-			name: "verified identity beats catch-all",
+			name: "verified identity loses to catch-all",
 			setup: func(t *testing.T, ps *PebbleStore, as *AddressStore, _ *SystemIndex) {
 				seedCatchAll(t, ps, "example.net", "catcher")
 				putIdentity(t, as, "who@example.net", "userA", true)
 			},
-			addr: "who@example.net", want: "userA",
+			addr: "who@example.net", want: "catcher",
 		},
 		{
 			name: "unverified identity loses to catch-all",

@@ -82,11 +82,13 @@ func validAuthDomain(d string) bool {
 // buildAuthenticationResults constructs the Authentication-Results header
 // line (including the "Authentication-Results:" field name, excluding the
 // line terminator) recording the SPF result, the DKIM result and signing
-// domain, and the DMARC result. It returns "" when hostname is empty: the
+// domain, the DMARC result, and auth=pass when authenticated: the message was
+// submitted by a local user who may send as its From address (RFC 8601 section
+// 2.7.4; the user is not named). It returns "" when hostname is empty: the
 // authserv-id is the configured SMTP hostname, and a message must not be
 // stamped with a blank authserv-id when it is unset (graceful degradation
 // instead of a malformed header).
-func buildAuthenticationResults(hostname, spfResult, dkimResult, dkimDomain, dmarcResult string) string {
+func buildAuthenticationResults(hostname, spfResult, dkimResult, dkimDomain, dmarcResult string, authenticated bool) string {
 	hostname = strings.TrimSpace(mail.SanitizeHeaderValue(hostname))
 	if hostname == "" {
 		return ""
@@ -113,6 +115,10 @@ func buildAuthenticationResults(hostname, spfResult, dkimResult, dkimDomain, dma
 	if dmarc := normalizeAuthResult(dmarcResult); dmarc != "" {
 		b.WriteString("; dmarc=")
 		b.WriteString(dmarc)
+	}
+
+	if authenticated {
+		b.WriteString("; auth=pass")
 	}
 
 	return b.String()

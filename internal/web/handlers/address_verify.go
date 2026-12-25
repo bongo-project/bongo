@@ -612,7 +612,7 @@ func (h *AddressVerifyHandler) SubmitCode(w http.ResponseWriter, r *http.Request
 		rec = &bongov1.AddressRecord{
 			UserId: userID,
 			Domain: address[strings.LastIndex(address, "@")+1:],
-			Kind:   "identity",
+			Kind:   store.AddressKindIdentity,
 		}
 	}
 	rec.CanSend = true

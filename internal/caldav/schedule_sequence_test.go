@@ -124,7 +124,7 @@ func TestSharedPutDoesNotBumpSequence(t *testing.T) {
 	e := newShEnv(t)
 	f := newFakeSched()
 	e.backend.SetScheduler(f)
-	ics := strings.Replace(shICS("sh-seq", "Shared"), "SUMMARY:Shared", "SUMMARY:Shared\r\nORGANIZER:mailto:alice@d.test\r\nATTENDEE:mailto:bob@d.test", 1)
+	ics := strings.Replace(shICS("sh-seq", "Shared"), "SUMMARY:Shared", "SUMMARY:Shared\r\nORGANIZER:mailto:olive@example.org\r\nATTENDEE:mailto:bob@d.test", 1)
 	if code, body := e.do(shWrite, "PUT", sharedPath(shWrite, shCalA)+"sh-seq.ics", ics, nil); code != http.StatusCreated {
 		t.Fatalf("PUT = %d: %s", code, body)
 	}

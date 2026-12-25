@@ -88,7 +88,7 @@ func DomainDependentCounts(ps *PebbleStore, domain string) (DomainDependents, er
 			continue
 		}
 		out.Addresses++
-		if r.kind == "identity" {
+		if r.kind == AddressKindIdentity {
 			out.Identities++
 		}
 		if r.kind == AddressKindGroup {
@@ -228,6 +228,32 @@ func PurgeDomainConfig(ps *PebbleStore, applier RaftApplier, domain string) erro
 		return fmt.Errorf("purge domain config %q: %w", d, errors.Join(errs...))
 	}
 	return nil
+}
+
+// DeleteDomainIdentities deletes every send-as identity on the domain and
+// returns how many went. It deletes one record per command; the first error is
+// returned after every record has been tried.
+func DeleteDomainIdentities(ps *PebbleStore, as *AddressStore, domain string) (int, error) {
+	if as == nil {
+		return 0, nil
+	}
+	recs, err := domainAddressRecords(ps, "@"+strings.ToLower(strings.TrimSpace(domain)))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, r := range recs {
+		if r.kind != AddressKindIdentity {
+			continue
+		}
+		if err := as.Delete(strings.TrimPrefix(string(r.key), "/system/address/")); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
 }
 
 // domainSubKeys returns every /system/domain/{name}/... key whose name equals

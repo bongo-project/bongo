@@ -53,8 +53,7 @@ func TestMigrateForwardTargetsRunsOnce(t *testing.T) {
 	}
 }
 
-// A verified send-as identity on an external domain resolves to its owner but
-// is not a hosted address: forwarding to it needs the forwarder's own
+// A verified send-as identity on an external domain is not a hosted address: forwarding to it needs the forwarder's own
 // verification, and the migration must not exempt it either.
 func TestHostedForwardTargetIgnoresExternalIdentities(t *testing.T) {
 	a := blobGCLeaderTestAgent(t)
@@ -75,9 +74,6 @@ func TestHostedForwardTargetIgnoresExternalIdentities(t *testing.T) {
 		UserId: "user-alice", Domain: "gmail.example", Kind: "identity", Verified: true,
 	}); err != nil {
 		t.Fatalf("put identity: %v", err)
-	}
-	if _, err := resolver.ResolveRecipient("alice@gmail.example"); err != nil {
-		t.Fatalf("precondition: identity must resolve: %v", err)
 	}
 	if err := a.Store.Set([]byte("/system/domain/hosted.example"), []byte("x")); err != nil {
 		t.Fatalf("put domain: %v", err)

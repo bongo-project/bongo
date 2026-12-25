@@ -505,6 +505,9 @@ func (b *Backend) PutCalendarObject(ctx context.Context, path string, calendar *
 	// Decide the scheduling before anything is written: a PUT that would
 	// schedule in a name the user may not send as is refused whole. Events of
 	// a shared calendar are the owner's meetings and are only stored.
+	if t.shared() && b.namesOwnerAsOrganiser(t, calendar, existing) {
+		return nil, preconditionRefusal(preconditionValidOrganizer)
+	}
 	var plan schedulePlan
 	if b.scheduler != nil && !t.shared() {
 		if plan, err = b.planSchedule(userID, calendar, event, existing); err != nil {

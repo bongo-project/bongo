@@ -330,3 +330,26 @@ func TestShowUser_AddressesEnrichedWithStatus(t *testing.T) {
 		t.Errorf("ShowUser body does not contain unverified address %q", unverifiedAddr)
 	}
 }
+
+// An identity on a hosted domain neither receives nor sends; the grant of the
+// domain's administrator makes it an ordinary alias. One on a domain hosted
+// elsewhere stays an identity, so it never routes local mail.
+func TestAdminGrantSend_IdentityBecomesAliasOnHostedDomain(t *testing.T) {
+	h, as, mgr, ps := newAddressAdminHandler(t)
+	applier := &directApplierTags{ps: ps}
+	seedUserAndAddress(t, ps, mgr, applier, as, "user1", "alice@example.com", "alias@example.com")
+	if err := ps.Set([]byte("/system/domain/hosted.example"), []byte("enabled")); err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string]string{"sales@hosted.example": "alias", "me@elsewhere.example": "identity"} {
+		if err := as.Put(addr, &bongov1.AddressRecord{UserId: "user1", Kind: "identity"}); err != nil {
+			t.Fatal(err)
+		}
+		if w := postGrantSend(t, h, "user1", addr); w.Code != http.StatusSeeOther {
+			t.Fatalf("GrantSend %s = %d: %s", addr, w.Code, w.Body)
+		}
+		if rec, _, err := as.Get(addr); err != nil || rec.Kind != want || !rec.CanSend {
+			t.Errorf("%s = %+v, %v; want kind %s", addr, rec, err, want)
+		}
+	}
+}

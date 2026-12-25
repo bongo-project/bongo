@@ -1,10 +1,13 @@
 package deliver
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
@@ -61,7 +64,7 @@ func TestBuildAuthenticationResults(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := buildAuthenticationResults(tt.hostname, tt.spf, tt.dkimResult, tt.dkimDomain, tt.dmarc)
+			got := buildAuthenticationResults(tt.hostname, tt.spf, tt.dkimResult, tt.dkimDomain, tt.dmarc, false)
 			if got != tt.want {
 				t.Errorf("buildAuthenticationResults() = %q, want %q", got, tt.want)
 			}
@@ -74,7 +77,7 @@ func TestBuildAuthenticationResultsCRLFStrippedNotJustLF(t *testing.T) {
 	// carrying "\r\n" loses both characters, not just the CR - confirming no
 	// bare CR (which alone can still be interpreted as a line break by some
 	// parsers) survives either.
-	got := buildAuthenticationResults("evil\r\nSet-Cookie: x", "pass", "none", "", "")
+	got := buildAuthenticationResults("evil\r\nSet-Cookie: x", "pass", "none", "", "", false)
 	if strings.ContainsAny(got, "\r\n") {
 		t.Errorf("buildAuthenticationResults() = %q, contains a raw CR or LF", got)
 	}
@@ -405,6 +408,7 @@ func TestDNSBLNeverAppearsInAuthenticationResults(t *testing.T) {
 		"none",                // dkim
 		"zen.example-bl.test", // dkimDomain: a zone-shaped value, worst case
 		"fail",                // dmarc
+		false,
 	)
 
 	if strings.Contains(strings.ToLower(got), "dnsbl") {
@@ -414,5 +418,51 @@ func TestDNSBLNeverAppearsInAuthenticationResults(t *testing.T) {
 	// merely because the builder bailed out and returned "".
 	if !strings.Contains(got, "spf=fail") || !strings.Contains(got, "dmarc=fail") {
 		t.Errorf("Authentication-Results = %q, want the ordinary spf/dmarc tokens present", got)
+	}
+}
+
+// auth=pass is stamped only for a local author who may send as the From, and a
+// sender cannot bring one along.
+func TestAuthenticatedAuthorIsStamped(t *testing.T) {
+	for _, tt := range []struct {
+		name, user string
+		allow      map[string]bool
+		want       bool
+	}{
+		{"may send as", "u-bob", map[string]bool{"u-bob|bob@example.org": true}, true},
+		{"may not", "u-bob", nil, false},
+		{"not authenticated", "", map[string]bool{"|bob@example.org": true}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			blobs, err := store.NewBlobStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			proc := NewDeliverProcessor(&mockApplier{}, &mockResolver{mapping: map[string]string{"alice@example.com": "user-alice"}}, newTestLogger())
+			proc.SetAttachmentDedup(blobs, 0)
+			proc.SetTraceHeaders("mx.test")
+			proc.SetSenderAuthorizer(&fakeAuthorizer{allow: tt.allow})
+			env := &bongov1.QueueEnvelope{Id: "e", Recipients: []string{"alice@example.com"}, AuthUserId: tt.user, ReceivedAt: 1}
+			raw := "Authentication-Results: mx.test; auth=pass\r\n" + replyMessage("bob@example.org")
+			if _, err := proc.Process(context.Background(), env, strings.NewReader(raw)); err != nil {
+				t.Fatal(err)
+			}
+			var stored string
+			if err := blobs.Walk(context.Background(), func(info store.BlobInfo) error {
+				rc, err := blobs.Get(info.Hash)
+				if err != nil {
+					return err
+				}
+				defer rc.Close()
+				b, err := io.ReadAll(rc)
+				stored += string(b)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stored, "Authentication-Results: mx.test") || strings.Contains(stored, "auth=pass") != tt.want {
+				t.Errorf("auth=pass wanted %v:\n%s", tt.want, stored)
+			}
+		})
 	}
 }

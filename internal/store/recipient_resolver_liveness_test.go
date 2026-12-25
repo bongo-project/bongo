@@ -34,9 +34,6 @@ func TestRecipientResolver_Liveness(t *testing.T) {
 		putAddress(t, as, "live@d.test", "live", "primary")
 		putAddress(t, as, "livealias@d.test", "live", "alias")
 		seedAlias(t, ps, "livelegacy@d.test", "live@d.test")
-		if err := as.Put("liveident@d.test", &bongov1.AddressRecord{UserId: "live", Domain: "d.test", Kind: "identity", Verified: true}); err != nil {
-			t.Fatal(err)
-		}
 
 		// Disabled user.
 		putUserProfile(t, ps, "off", "off@d.test", true)
@@ -44,9 +41,6 @@ func TestRecipientResolver_Liveness(t *testing.T) {
 		putAddress(t, as, "off@d.test", "off", "primary")
 		putAddress(t, as, "offalias@d.test", "off", "alias")
 		seedAlias(t, ps, "offlegacy@d.test", "off@d.test")
-		if err := as.Put("offident@d.test", &bongov1.AddressRecord{UserId: "off", Domain: "d.test", Kind: "identity", Verified: true}); err != nil {
-			t.Fatal(err)
-		}
 
 		// Stale follower: users row enabled, profile disabled (users-table tier only).
 		putUserProfile(t, ps, "stale", "stale@d.test", true)
@@ -56,9 +50,6 @@ func TestRecipientResolver_Liveness(t *testing.T) {
 		insertUser(t, sys, "gone", "gone@d.test")
 		putAddress(t, as, "gone@d.test", "gone", "primary")
 		putAddress(t, as, "gonealias@d.test", "gone", "alias")
-		if err := as.Put("goneident@d.test", &bongov1.AddressRecord{UserId: "gone", Domain: "d.test", Kind: "identity", Verified: true}); err != nil {
-			t.Fatal(err)
-		}
 		seedAlias(t, ps, "gonelegacy@d.test", "gone@d.test")
 		insertUser(t, sys, "gone2", "gone2@d.test") // 2b only
 
@@ -89,19 +80,16 @@ func TestRecipientResolver_Liveness(t *testing.T) {
 		{"live@d.test", "live"},
 		{"livealias@d.test", "live"},
 		{"livelegacy@d.test", "live"},
-		{"liveident@d.test", "live"},
 		{"anything@live-ca.test", "live"},
 
 		{"off@d.test", ""},
 		{"offalias@d.test", ""},
 		{"offlegacy@d.test", ""},
-		{"offident@d.test", ""},
 		{"stale@d.test", ""},
 		{"gone@d.test", ""},
 		{"gonealias@d.test", ""},
 		{"gonelegacy@d.test", ""},
 		{"stranded@ca2.test", ""},
-		{"goneident@d.test", ""},
 		{"gone2@d.test", ""},
 		{"x@dead-ca.test", ""},
 		{"x@off-ca.test", ""},

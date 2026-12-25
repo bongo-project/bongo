@@ -8,8 +8,7 @@ import (
 
 // DomainHosted reports whether this server hosts domain, i.e. a
 // /system/domain/{domain} key exists. It is a property of the domain, not of
-// any address: an external address can resolve to a local user through a
-// verified send-as identity without its domain being hosted here.
+// any address.
 func DomainHosted(ps domainGetter, domain string) (bool, error) {
 	_, hosted, err := domainState(ps, domain)
 	return hosted, err

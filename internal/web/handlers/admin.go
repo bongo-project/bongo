@@ -1634,9 +1634,12 @@ func validDomainName(name string) bool {
 // makes the new domain an alias of an existing, hosted, non-alias domain: mail
 // to local@alias that nothing resolves goes to local@target (see
 // store.RecipientResolver). Aliasing grants receipt only; sending as an
-// address on the alias still needs a send-as identity. A verified identity on
-// the alias domain keeps routing ahead of the rewrite, as it does for any newly
-// hosted domain.
+// address on the alias needs an address record an administrator granted.
+//
+// Send-as identities on the domain, claimed while it was hosted elsewhere, end
+// with its creation: they stop working once the domain key exists, and their
+// records are deleted so that they do not block new accounts. A delete that
+// fails is logged and repeated by the startup pass (reconcileShadowedIdentities).
 //
 // Creating an alias is two Raft writes, in this order after the stale-config
 // purge: alias_of, then the domain key. The purge deletes every
@@ -1769,6 +1772,12 @@ func (h *AdminHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
 		); err != nil {
 			h.logger.Warn("admin: failed to insert domain into sqlite", "domain", domain, "error", err)
 		}
+	}
+
+	if n, err := store.DeleteDomainIdentities(h.store, h.addresses, domain); err != nil {
+		h.logger.Error("admin: failed to remove send-as identities on a new domain", "domain", domain, "error", err)
+	} else if n > 0 {
+		h.logger.Info("admin: removed send-as identities on a new domain", "domain", domain, "count", n)
 	}
 
 	h.logger.Info("admin: domain created", "domain", domain, "has_mx", hasMX, "alias_of", aliasOf)
@@ -3087,7 +3096,20 @@ func (h *AdminHandler) GrantSend(w http.ResponseWriter, r *http.Request) {
 	// Update the record: set CanSend=true and Verified=true.
 	existing.CanSend = true
 	existing.Verified = true
-	if err := h.addresses.Put(address, existing); err != nil {
+	// An identity on a hosted domain neither receives nor sends (see
+	// AddressStore.sendable). The administrator of the domain vouches for this
+	// one, so it becomes what AddAddress would have stored.
+	hosted := false
+	if existing.Kind == store.AddressKindIdentity {
+		hosted, err = store.DomainHosted(h.store, domainFromEmail(address))
+	}
+	if hosted {
+		existing.Kind = "alias"
+	}
+	if err == nil {
+		err = h.addresses.Put(address, existing)
+	}
+	if err != nil {
 		h.logger.Error("admin: grant-send: failed to update address", "user_id", userID, "address", address, "error", err)
 		http.Error(w, "failed to grant send capability", http.StatusInternalServerError)
 		return

@@ -53,7 +53,7 @@ func TestNewBounceGenerator_ExternalRelayWiring(t *testing.T) {
 		wantQueue int
 	}{
 		{"hosted domain stays local", true, "alice@hosted.test", 1, 0},
-		{"send-as identity on an external domain stays local", true, "me@gmail.test", 1, 0},
+		{"send-as identity on an external domain is relayed", true, "me@gmail.test", 0, 1},
 		{"unknown external sender is relayed", true, "stranger@gmail.test", 0, 1},
 		{"no queue (edge node) keeps the old behaviour", false, "stranger@gmail.test", 1, 0},
 	}

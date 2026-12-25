@@ -76,6 +76,23 @@ Accepted limitation: any other label whose bytes all decode is trusted even when
   exactly one From field, in any spelling, with exactly one address.
 - The envelope sender is never stored as `MailMeta.from`. The web shows "(no sender)".
 
+## Whose name mail is sent in
+
+- **Send-as identities** (`AddressRecord.kind` `identity`) are addresses on a domain hosted
+  elsewhere. A user proves once that they can read mail there. That allows sending and
+  nothing more: `RecipientResolver` never routes to an identity, so local mail to the address
+  goes out to its own server, and so do delivery reports about mail sent as it.
+- An identity ends when its domain is hosted here (`AddressStore.sendable`). `CreateDomain`
+  deletes the records; the leader's startup pass deletes those whose holder has an account on
+  another domain and reports the rest. `GrantSend` by an administrator turns an identity on a
+  hosted domain into an alias, which receives and sends.
+- **Submission** refuses a message unless it has one From field in every spelling
+  (`mail.FromFields`): net/mail files "From :" under another name, while the DKIM signature
+  covers it as From.
+- **Reports to outside senders** are signed by this server and anyone can cause one. They
+  quote only Date, Message-ID and the first line of Subject, never the body, and their DKIM
+  signature expires after three days (`DKIMRegistry.SignUntil`).
+
 ## Limits on stored headers (`internal/store/mailmeta_limits.go`)
 
 - `MailMeta` is written through the Raft log once for every recipient and copy, so

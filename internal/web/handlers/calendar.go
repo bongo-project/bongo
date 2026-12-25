@@ -1348,8 +1348,12 @@ func exportZoneSpans(events []*bongov1.Event) map[string]zoneSpan {
 }
 
 // ImportCalendar imports events from an .ics file.
+//
+// An event for someone else's calendar loses its organiser and attendees unless
+// the importing user is the organiser. The owner's next edit would otherwise
+// send invitations in the owner's name to addresses the file chose.
 func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserFromContext(r.Context())
+	userID, email := middleware.UserFromContext(r.Context())
 
 	if !parseUploadForm(w, r, calendarImportMaxBytes, "/calendar") {
 		return
@@ -1403,6 +1407,14 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 			if err != nil {
 				failed++
 				continue
+			}
+			if owner != userID && icalevent.StripScheduling(rawCal, func(addr string) bool {
+				return h.mayOrganiseAs(userID, email, addr)
+			}) {
+				if raw, err = encodeCalendar(rawCal); err != nil {
+					failed++
+					continue
+				}
 			}
 			event, fallback := icalevent.ToEvent(rawCal)
 			if fallback {

@@ -403,7 +403,12 @@ func (w *Worker) processMessage(ctx context.Context, msg *bongov1.OutboundMessag
 	signed := rawMsg
 	if shouldSign(msg) {
 		var err error
-		signed, err = w.registry.Sign(rawMsg, w.logger)
+		var expires time.Time
+		if msg.SenderEmail == "" {
+			// A delivery report: it quotes the message it is about.
+			expires = time.Now().Add(reportSignatureLifetime)
+		}
+		signed, err = w.registry.SignUntil(rawMsg, expires, w.logger)
 		if err != nil {
 			// Sign only returns a non-nil error on unexpected internal failures;
 			// "no key for domain" is a silent skip handled inside Sign.
@@ -697,6 +702,10 @@ func pruneRecipients(all, remove []string) []string {
 	}
 	return out
 }
+
+// reportSignatureLifetime is how long the DKIM signature of a delivery report
+// is valid. Every attempt signs again, so it only has to outlast one delivery.
+const reportSignatureLifetime = 3 * 24 * time.Hour
 
 // shouldSign reports whether the worker may DKIM-sign msg with a hosted-domain
 // key. Forwarded inbound mail is relayed byte-for-byte: signing it by header

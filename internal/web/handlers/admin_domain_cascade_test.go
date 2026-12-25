@@ -244,8 +244,10 @@ func TestCreateDomain_ClearsStaleLeftovers(t *testing.T) {
 	cascadePut(t, env, "/system/domain/"+d+"/owner", []byte(env.d1UserID))
 	cascadePut(t, env, "/system/catchall/"+d, []byte(env.d1UserID))
 	cascadePut(t, env, "/system/address/old@"+d, cascadeAddrRecord(t, "gone-user", d, "primary"))
-	// A live identity record must survive the purge.
-	cascadePut(t, env, "/system/address/live@"+d, cascadeAddrRecord(t, env.d1UserID, d, "identity"))
+	// A live alias must survive the purge; a send-as identity, claimed while the
+	// domain was hosted elsewhere, must not.
+	cascadePut(t, env, "/system/address/live@"+d, cascadeAddrRecord(t, env.d1UserID, d, "alias"))
+	cascadePut(t, env, "/system/address/claimed@"+d, cascadeAddrRecord(t, env.d1UserID, d, "identity"))
 
 	if w := cascadeCreateDomain(t, env, d); w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d", w.Code)
@@ -255,6 +257,7 @@ func TestCreateDomain_ClearsStaleLeftovers(t *testing.T) {
 		"/system/domain/" + d + "/owner",
 		"/system/catchall/" + d,
 		"/system/address/old@" + d,
+		"/system/address/claimed@" + d,
 	} {
 		if cascadeHas(env, k) {
 			t.Errorf("stale key %s survived create", k)
