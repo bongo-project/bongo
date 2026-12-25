@@ -2,10 +2,12 @@ package smtp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -441,5 +443,34 @@ func TestRelayFallsBackToAddressLiteralWhenHELONameEmpty(t *testing.T) {
 	}
 	if got := backend.helo(); !strings.HasPrefix(got, "[") || !strings.HasSuffix(got, "]") {
 		t.Errorf("captured EHLO = %q, want an address literal in brackets", got)
+	}
+}
+
+// Go answers a query for a domain without MX records with an error. Such a
+// domain is its own mail server; a failed lookup says nothing.
+func TestMXHosts(t *testing.T) {
+	notFound := &net.DNSError{Err: "no such host", Name: "example.org", IsNotFound: true}
+	timeout := &net.DNSError{Err: "i/o timeout", Name: "example.org", IsTimeout: true, IsTemporary: true}
+	for _, tt := range []struct {
+		name string
+		mx   []*net.MX
+		err  error
+		want []string
+		fail bool
+	}{
+		{name: "no records", err: notFound, want: []string{"example.org"}},
+		{name: "no records, wrapped", err: fmt.Errorf("lookup: %w", notFound), want: []string{"example.org"}},
+		{name: "empty answer", want: []string{"example.org"}},
+		{name: "server failure", err: timeout, fail: true},
+		{name: "other error", err: errors.New("broken"), fail: true},
+		{name: "by preference", mx: []*net.MX{{Host: "b.example.org.", Pref: 20}, {Host: "a.example.org.", Pref: 10}}, want: []string{"a.example.org", "b.example.org"}},
+		{name: "null MX", mx: []*net.MX{{Host: ".", Pref: 0}}, want: []string{""}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := mxHosts("example.org", tt.mx, tt.err)
+			if (err != nil) != tt.fail || !slices.Equal(got, tt.want) {
+				t.Errorf("mxHosts = %q, %v; want %q, an error: %v", got, err, tt.want, tt.fail)
+			}
+		})
 	}
 }

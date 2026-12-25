@@ -291,18 +291,29 @@ func (r *Relay) lookupMXHosts(ctx context.Context, domain string) ([]string, boo
 		// machine is asked as it is without DANE.
 	}
 	mxRecords, err := net.DefaultResolver.LookupMX(ctx, domain)
-	if err != nil {
-		return nil, false, err
+	hosts, err := mxHosts(domain, mxRecords, err)
+	return hosts, false, err
+}
+
+// mxHosts turns the answer to an MX query into the hosts to try, in preference
+// order. A domain without MX records is its own mail server (RFC 5321 section
+// 5.1). Go reports "no such record" as an error, the same one as for a name
+// that does not exist, which then fails when its address is looked up. Any
+// other error means that the records are not known, so nothing may be assumed.
+func mxHosts(domain string, mxRecords []*net.MX, err error) ([]string, error) {
+	var dnsErr *net.DNSError
+	if err != nil && (!errors.As(err, &dnsErr) || !dnsErr.IsNotFound) {
+		return nil, err
 	}
 	if len(mxRecords) == 0 {
-		return []string{domain}, false, nil
+		return []string{domain}, nil
 	}
 	sort.Slice(mxRecords, func(i, j int) bool { return mxRecords[i].Pref < mxRecords[j].Pref })
 	hosts := make([]string, 0, len(mxRecords))
 	for _, mx := range mxRecords {
 		hosts = append(hosts, strings.TrimSuffix(mx.Host, "."))
 	}
-	return hosts, false, nil
+	return hosts, nil
 }
 
 // tlsPolicyForMX derives the outbound TLS policy for an MX host, giving DANE
