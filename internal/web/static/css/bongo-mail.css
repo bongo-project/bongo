@@ -439,6 +439,7 @@
 /* Messages sit flat in the pane, divided by rules; the card is not a box. */
 .thread-messages { padding: 0 0 1.75rem; }
 .thread-messages .message { display: block; margin: 0; }
+.thread-more { margin: 0; padding: 1rem 1.75rem; color: var(--text-muted); }
 .thread-messages .message + .message { border-top: 1px solid var(--border-subtle); }
 .thread-messages .msg-card {
   background: transparent; border: 0; border-radius: 0;

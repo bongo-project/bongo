@@ -59,6 +59,7 @@ type MessageDetail struct {
 	Tags             []TagInfo
 	AllTags          []TagInfo
 	Thread           []MessageDetail
+	ThreadMore       int // messages of the thread left out of Thread
 	// Invitation is the card for a message that carries an iTIP REQUEST or
 	// CANCEL; nil for every other message and for thread siblings.
 	Invitation *InvitationCard
@@ -147,6 +148,7 @@ templ MessagePage(msg MessageDetail, mailboxes []MailboxInfo) {
 		for _, threadMsg := range msg.Thread {
 			@ThreadMessageArticle(threadMsg, mailboxes, false)
 		}
+		@threadMore(msg.ThreadMore)
 		@quickReply(msg)
 	</div>
 }
@@ -158,8 +160,16 @@ templ MessagePaneContent(msg MessageDetail, mailboxes []MailboxInfo) {
 		for _, threadMsg := range msg.Thread {
 			@ThreadMessageArticle(threadMsg, mailboxes, true)
 		}
+		@threadMore(msg.ThreadMore)
 		@quickReply(msg)
 	</div>
+}
+
+// threadMore says how many messages of a long conversation are not shown.
+templ threadMore(n int) {
+	if n > 0 {
+		<p class="thread-more" role="note">{ fmt.Sprintf(t(ctx, "mail.threadMore"), n) }</p>
+	}
 }
 
 templ ThreadMessageArticle(msg MessageDetail, mailboxes []MailboxInfo, borderless bool) {

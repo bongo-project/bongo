@@ -2,6 +2,8 @@ package pop3
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -62,6 +65,7 @@ type session struct {
 	mailboxes   *store.MailboxStore
 	pebble      *store.PebbleStore
 	blobs       *store.BlobStore
+	memory      *membudget.Budget // nil = no bound
 	tlsCfg      *tls.Config
 	isTLS       bool
 	isDev       bool
@@ -540,12 +544,11 @@ func (s *session) handleRetr(args string) {
 	}
 
 	msg := &s.messages[num-1]
-	data, err := store.RawMessageBytes(s.blobs, msg.meta)
-	if err != nil {
-		s.logger.Error("pop3: failed to fetch blob", "hash", msg.blobHash, "error", err)
-		s.respond("-ERR failed to retrieve message")
+	data, release := s.loadMessage(msg)
+	if release == nil {
 		return
 	}
+	defer release()
 
 	s.respond("+OK %d octets", len(data))
 	s.writeByteStuffed(data, -1)
@@ -579,12 +582,11 @@ func (s *session) handleTop(args string) {
 	}
 
 	msg := &s.messages[num-1]
-	data, err := store.RawMessageBytes(s.blobs, msg.meta)
-	if err != nil {
-		s.logger.Error("pop3: failed to fetch blob", "hash", msg.blobHash, "error", err)
-		s.respond("-ERR failed to retrieve message")
+	data, release := s.loadMessage(msg)
+	if release == nil {
 		return
 	}
+	defer release()
 
 	s.respond("+OK")
 	s.writeByteStuffed(data, n)
@@ -682,15 +684,18 @@ func (s *session) loadInboxSnapshot() error {
 // If bodyLines >= 0, only the headers and the first bodyLines lines of body are written (TOP command).
 // If bodyLines < 0, the entire message is written (RETR command).
 func (s *session) writeByteStuffed(data []byte, bodyLines int) {
-	content := strings.TrimRight(string(data), "\r\n")
-	lines := strings.Split(content, "\n")
+	rest := bytes.TrimRight(data, "\r\n")
 	inBody := false
 	bodyCount := 0
+	written := 0
+	s.extendWriteDeadline()
 
-	for _, line := range lines {
-		line = strings.TrimRight(line, "\r")
+	for more := true; more; {
+		var line []byte
+		line, rest, more = bytes.Cut(rest, []byte("\n"))
+		line = bytes.TrimRight(line, "\r")
 
-		if !inBody && line == "" {
+		if !inBody && len(line) == 0 {
 			inBody = true
 			s.writeString("\r\n")
 			continue
@@ -704,14 +709,59 @@ func (s *session) writeByteStuffed(data []byte, bodyLines int) {
 		}
 
 		// Byte-stuffing: lines starting with "." get an extra ".".
-		if strings.HasPrefix(line, ".") {
+		if bytes.HasPrefix(line, []byte(".")) {
 			s.writeString(".")
 		}
-		s.writeString(line + "\r\n")
+		// The writer keeps its first error, so the last write tells for all.
+		_, _ = s.writer.Write(line)
+		if _, err := s.writer.WriteString("\r\n"); err != nil {
+			s.logger.Debug("pop3: client stopped reading", "user", s.userID, "error", err)
+			return
+		}
+		if written += len(line) + 2; written >= writeChunk {
+			written = 0
+			s.extendWriteDeadline()
+		}
 	}
 
 	s.writeString(".\r\n")
 	s.flushWriter()
+}
+
+// writeChunk is how much of a message the client must take within writeTimeout.
+// The message stays in memory until it has been sent, so a client that stops
+// reading is dropped long before the idle timeout.
+const (
+	writeChunk   = 64 << 10
+	writeTimeout = time.Minute
+)
+
+func (s *session) extendWriteDeadline() {
+	if s.conn != nil && s.idleTimeout > 0 {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(min(writeTimeout, s.idleTimeout)))
+	}
+}
+
+// loadMessage reads a message once this user may hold it in memory. release is
+// nil when a refusal has been sent.
+func (s *session) loadMessage(msg *popMsg) (data []byte, release func()) {
+	release = func() {}
+	if s.memory != nil {
+		var err error
+		if release, err = s.memory.Acquire(context.Background(), s.userID, msg.meta.GetRawMessage().GetSize()); err != nil {
+			s.logger.Warn("pop3: refused, too much message data in memory", "user", s.userID)
+			s.respond("-ERR [SYS/TEMP] too much message data in transfer, try again later")
+			return nil, nil
+		}
+	}
+	data, err := store.RawMessageBytes(s.blobs, msg.meta)
+	if err != nil {
+		release()
+		s.logger.Error("pop3: failed to fetch blob", "hash", msg.blobHash, "error", err)
+		s.respond("-ERR failed to retrieve message")
+		return nil, nil
+	}
+	return data, release
 }
 
 // applyDeletions moves deleted messages to Trash.

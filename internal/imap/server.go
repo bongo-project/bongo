@@ -13,6 +13,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/store"
@@ -24,6 +25,12 @@ const (
 	imapMaxAuthFailures = 5
 	// imapAuthFailWindow is the lockout/forget window for auth-failure counting.
 	imapAuthFailWindow = 15 * time.Minute
+
+	// messageMemory bounds the message data all sessions hold at once, and
+	// userMessageMemory one user's share of it, whatever the number of
+	// connections. Connections are capped only per address and in total.
+	messageMemory     = 512 << 20
+	userMessageMemory = 128 << 20
 )
 
 // Server wraps the go-imap v2 IMAP server.
@@ -103,6 +110,8 @@ func NewServer(
 	// Starts at the default so a lost SetConnectionLimits call fails safe.
 	connLimit := netx.NewPerIPLimiter(netx.DefaultMaxConnectionsPerIP)
 
+	memory := membudget.New(messageMemory, userMessageMemory)
+
 	var s *Server
 	newSession := func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 		var remoteIP net.IP
@@ -139,6 +148,7 @@ func NewServer(
 			namespaces:  ns,
 			acl:         s.acl.Load(),
 			quota:       qc,
+			memory:      memory,
 			storage:     sg,
 			auth:        authenticator,
 			pebble:      pebble,

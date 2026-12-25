@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"fmt"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,18 +21,12 @@ func TestDAVBodyBudgetConstant(t *testing.T) {
 	}
 }
 
-func (b *davBodyBudget) usedNow() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.used
-}
-
-func waitUsed(t *testing.T, b *davBodyBudget, want int64) {
+func waitUsed(t *testing.T, b *membudget.Budget, want int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for b.usedNow() != want {
+	for b.Used() != want {
 		if time.Now().After(deadline) {
-			t.Fatalf("budget used = %d, want %d", b.usedNow(), want)
+			t.Fatalf("budget used = %d, want %d", b.Used(), want)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -39,7 +34,7 @@ func waitUsed(t *testing.T, b *davBodyBudget, want int64) {
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-func serveBudgeted(b *davBodyBudget, next http.Handler) http.Handler {
+func serveBudgeted(b *membudget.Budget, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveDAVBody(w, r, b, discardLogger(), "uid1", next)
 	})
@@ -132,7 +127,7 @@ func TestDAVBodyBudgetRefusesWhenFull(t *testing.T) {
 	if got := entered.Load(); got != 4 {
 		t.Errorf("refused request reached the handler (entered = %d)", got)
 	}
-	if got := budget.usedNow(); got != davMaxBodyBytes+3*1024 {
+	if got := budget.Used(); got != davMaxBodyBytes+3*1024 {
 		t.Errorf("refused request changed the budget: used = %d", got)
 	}
 
@@ -202,7 +197,7 @@ func TestDAVBodyBudgetReleasedOnPanicAndError(t *testing.T) {
 			defer func() { _ = recover() }()
 			serveBudgeted(budget, boom).ServeHTTP(httptest.NewRecorder(), req)
 		}()
-		if got := budget.usedNow(); got != 0 {
+		if got := budget.Used(); got != 0 {
 			t.Errorf("used = %d after panic, want 0", got)
 		}
 	})
@@ -216,7 +211,7 @@ func TestDAVBodyBudgetReleasedOnPanicAndError(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("status = %d, want 400", rec.Code)
 		}
-		if got := budget.usedNow(); got != 0 {
+		if got := budget.Used(); got != 0 {
 			t.Errorf("used = %d, want 0", got)
 		}
 	})
@@ -230,7 +225,7 @@ func TestDAVBodyBudgetReleasedOnPanicAndError(t *testing.T) {
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("status = %d, want 413", rec.Code)
 		}
-		if got := budget.usedNow(); got != 0 {
+		if got := budget.Used(); got != 0 {
 			t.Errorf("used = %d, want 0", got)
 		}
 	})
@@ -244,7 +239,7 @@ func TestDAVBodyBudgetReleasedOnPanicAndError(t *testing.T) {
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("status = %d, want 413", rec.Code)
 		}
-		if got := budget.usedNow(); got != 0 {
+		if got := budget.Used(); got != 0 {
 			t.Errorf("used = %d, want 0", got)
 		}
 	})
@@ -257,7 +252,7 @@ func TestDAVBodyBudgetReleaseUnderflowPanics(t *testing.T) {
 			t.Error("double release did not panic")
 		}
 	}()
-	b.release("uid1", 1)
+	b.Release("uid1", 1)
 }
 
 // A chunked request holds the per-request max only while its body arrives; once
@@ -277,14 +272,14 @@ func TestDAVBodyBudgetChunkedShrinksToCapacity(t *testing.T) {
 
 	budget := newDAVBodyBudget(davBodyBudgetBytes)
 	var during int64
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { during = budget.usedNow() })
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { during = budget.Used() })
 	req := httptest.NewRequest(http.MethodPut, "/x", io.NopCloser(strings.NewReader(payload)))
 	req.ContentLength = -1
 	serveBudgeted(budget, next).ServeHTTP(httptest.NewRecorder(), req)
 	if during != wantCap {
 		t.Errorf("held %d bytes while the handler ran, want buffer capacity %d (len %d)", during, wantCap, len(payload))
 	}
-	if got := budget.usedNow(); got != 0 {
+	if got := budget.Used(); got != 0 {
 		t.Errorf("used = %d afterwards, want 0", got)
 	}
 }
@@ -334,16 +329,16 @@ func TestDAVHandlersShareOneBudget(t *testing.T) {
 	if card.budget == nil || card.budget != cal.budget {
 		t.Fatal("CardDAV and CalDAV handlers do not share one budget")
 	}
-	if card.budget.limit != davBodyBudgetBytes {
-		t.Errorf("limit = %d, want %d", card.budget.limit, davBodyBudgetBytes)
+	if card.budget.Limit() != davBodyBudgetBytes {
+		t.Errorf("limit = %d, want %d", card.budget.Limit(), davBodyBudgetBytes)
 	}
 }
 
 // fillDAVBudget takes the whole budget in the shares of several users.
-func fillDAVBudget(t *testing.T, b *davBodyBudget) {
+func fillDAVBudget(t *testing.T, b *membudget.Budget) {
 	t.Helper()
-	for i := 0; b.usedNow() < b.limit; i++ {
-		if !b.tryAcquire(fmt.Sprint("other", i), min(davUserBodyBytes, b.limit-b.usedNow())) {
+	for i := 0; b.Used() < b.Limit(); i++ {
+		if !b.TryAcquire(fmt.Sprint("other", i), min(davUserBodyBytes, b.Limit()-b.Used())) {
 			t.Fatal("could not fill budget")
 		}
 	}
@@ -353,18 +348,18 @@ func fillDAVBudget(t *testing.T, b *davBodyBudget) {
 func TestDAVBodyBudgetPerUser(t *testing.T) {
 	b := newDAVBodyBudget(davBodyBudgetBytes)
 	for range davUserBodyBytes / davMaxBodyBytes {
-		if !b.tryAcquire("a", davMaxBodyBytes) {
+		if !b.TryAcquire("a", davMaxBodyBytes) {
 			t.Fatal("a body within the user's share was refused")
 		}
 	}
-	if b.tryAcquire("a", 1) {
+	if b.TryAcquire("a", 1) {
 		t.Error("a user went over their share")
 	}
-	if !b.tryAcquire("b", davMaxBodyBytes) {
+	if !b.TryAcquire("b", davMaxBodyBytes) {
 		t.Error("another user was refused")
 	}
-	b.release("a", davMaxBodyBytes)
-	if !b.tryAcquire("a", 1) {
+	b.Release("a", davMaxBodyBytes)
+	if !b.TryAcquire("a", 1) {
 		t.Error("a released share was not returned")
 	}
 }

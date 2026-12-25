@@ -142,3 +142,38 @@ with every unknown key.
 - All rules of a user share a fixed amount of work per message. It counts steps, not time, so
   the answer does not depend on how busy the server is. When it is used up no condition is
   true, that rule and those after it do not run, and a warning names the rule.
+
+## Limits per account: messages, folders, conversations
+
+**Memory (`internal/membudget`).** IMAP and POP3 hold whole messages. A session reserves the
+size of a message before it reads it, three times the size when it is parsed or searched
+too, and gives it back when the command is done with it. One account holds at most 128 MiB
+over IMAP (512 MiB for all accounts) and 64 MiB over POP3 (256 MiB), whatever the number of
+connections. A command waits up to 30 seconds for room and is then refused with a temporary
+error (`NO [UNAVAILABLE]`, `-ERR [SYS/TEMP]`); an IMAP SEARCH in message text skips the
+message. Never hold two reservations at once: two sessions could wait for each other. A POP3
+client must take 64 KiB a minute. `RFC822.SIZE` alone comes from `MailMeta` and reads no
+message, so `RawMessage.Size` must be the size of the full message, also for a split record.
+
+**Folders.** 5,000 per account (`store.MaxMailboxes`, `NO [LIMIT]`), counted in
+`CreateMailbox`, so folders others create in a shared tree count too. LIST patterns go
+through `listMatcher`, never `imapserver.MatchList`, whose time grows exponentially with the
+wildcards.
+
+**Copies.** An IMAP COPY within an account stores no message and no quota counts it, so it is
+refused once the account holds 1,000,000 folder entries (`store.MaxCopiedEntries`). Delivery,
+APPEND and MOVE are never refused for this.
+
+**Arrivals.** The number of messages an arrival announces is counted in the Raft apply, so
+only for a mailbox somebody watches (`Watching`), and once per command.
+
+**Conversations.** A list view reads the user's mail once (`ThreadStore.Index`). A message
+view shows the 100 newest messages of the conversation, up to 50 MiB together, and says how
+many are left out.
+
+**Mbox import.** One at a time per user and 100,000 messages per file. Free space and quota
+are checked again every 100 messages; an import that stops keeps what it has imported and
+says why.
+
+**SMTP SIZE.** Without a declared SIZE a recipient's quota is checked for the largest message
+the server takes (`Session.quotaWeight`). A second MAIL after a RCPT gets 503.

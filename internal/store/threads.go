@@ -149,95 +149,89 @@ func buildNode(meta *bongov1.MailMeta, childIndex map[string][]*bongov1.MailMeta
 	return node
 }
 
-// GetThreadRoot returns the root GUID for grouping purposes.
-// If the message is a root (no In-Reply-To), returns its own GUID.
-func (s *ThreadStore) GetThreadRoot(userID, guid string) (string, error) {
-	meta := s.loadMeta(userID, guid)
-	if meta == nil {
-		return guid, nil
-	}
-	if meta.InReplyTo == "" {
-		return guid, nil
-	}
+// ThreadIndex answers which thread each message of one user belongs to, from a
+// single scan of the user's mail. It holds ids only, never the messages.
+type ThreadIndex struct {
+	msgs    map[string]threadLink // by GUID
+	byMsgID map[string]string     // Message-ID to GUID, the first in key order
+	named   map[string]int        // Message-ID to the number of messages naming it as an ancestor
+	roots   map[string]string     // GUID to root GUID, filled by Root
+}
 
-	// Walk up the In-Reply-To chain.
-	visited := make(map[string]bool)
-	current := meta
-	for current.InReplyTo != "" && !visited[current.InReplyTo] {
-		visited[current.InReplyTo] = true
-		parent := s.findByMessageID(userID, current.InReplyTo)
-		if parent == nil {
+type threadLink struct{ messageID, inReplyTo string }
+
+// Index scans the user's mail once.
+func (s *ThreadStore) Index(userID string) (*ThreadIndex, error) {
+	iter, err := s.pebble.PrefixScan([]byte(fmt.Sprintf("/user/%s/mail/", userID)))
+	if err != nil {
+		return nil, fmt.Errorf("scanning user mail: %w", err)
+	}
+	defer iter.Close()
+
+	x := &ThreadIndex{
+		msgs:    map[string]threadLink{},
+		byMsgID: map[string]string{},
+		named:   map[string]int{},
+		roots:   map[string]string{},
+	}
+	for iter.Next() {
+		val, err := iter.Value()
+		if err != nil {
+			continue
+		}
+		var meta bongov1.MailMeta
+		if err := proto.Unmarshal(val, &meta); err != nil {
+			continue
+		}
+		x.msgs[meta.Guid] = threadLink{meta.MessageId, meta.InReplyTo}
+		if _, dup := x.byMsgID[meta.MessageId]; !dup && meta.MessageId != "" {
+			x.byMsgID[meta.MessageId] = meta.Guid
+		}
+		ancestors := map[string]bool{meta.InReplyTo: true}
+		for _, id := range strings.Fields(strings.ReplaceAll(meta.References, "><", "> <")) {
+			ancestors[id] = true
+		}
+		delete(ancestors, "")
+		for id := range ancestors {
+			x.named[id]++
+		}
+	}
+	return x, nil
+}
+
+// Root returns the GUID of the message that starts guid's thread, following
+// In-Reply-To. The headers are the senders' own and can form a loop, which has
+// no first message; the walk stops where it closes. Every message on the way
+// gets the same answer, so all lookups together walk each message once.
+func (x *ThreadIndex) Root(guid string) string {
+	var path []string
+	onPath := map[string]bool{}
+	root := guid
+	for {
+		if known, ok := x.roots[root]; ok {
+			root = known
 			break
 		}
-		current = parent
+		path = append(path, root)
+		onPath[root] = true
+		parent, ok := x.byMsgID[x.msgs[root].inReplyTo]
+		if !ok || onPath[parent] {
+			break
+		}
+		root = parent
 	}
-	return current.Guid, nil
+	for _, g := range path {
+		x.roots[g] = root
+	}
+	return root
 }
 
-// GetThreadCount returns the number of messages in the thread rooted at the given message.
-func (s *ThreadStore) GetThreadCount(userID, rootMessageID string) int {
-	if rootMessageID == "" {
+// Count returns the number of messages in the thread that starts at rootGUID:
+// the message itself and every one that names it as an ancestor.
+func (x *ThreadIndex) Count(rootGUID string) int {
+	id := x.msgs[rootGUID].messageID
+	if id == "" {
 		return 1
 	}
-
-	count := 1 // the root itself
-	prefix := fmt.Sprintf("/user/%s/mail/", userID)
-	iter, err := s.pebble.PrefixScan([]byte(prefix))
-	if err != nil {
-		return 1
-	}
-	defer iter.Close()
-
-	for iter.Next() {
-		val, err := iter.Value()
-		if err != nil {
-			continue
-		}
-		var meta bongov1.MailMeta
-		if err := proto.Unmarshal(val, &meta); err != nil {
-			continue
-		}
-		// Check if this message references the root message ID anywhere in its chain.
-		if meta.InReplyTo == rootMessageID || strings.Contains(meta.References, rootMessageID) {
-			count++
-		}
-	}
-	return count
-}
-
-func (s *ThreadStore) loadMeta(userID, guid string) *bongov1.MailMeta {
-	key := fmt.Sprintf("/user/%s/mail/%s", userID, guid)
-	data, err := s.pebble.Get([]byte(key))
-	if err != nil {
-		return nil
-	}
-	var meta bongov1.MailMeta
-	if err := proto.Unmarshal(data, &meta); err != nil {
-		return nil
-	}
-	return &meta
-}
-
-func (s *ThreadStore) findByMessageID(userID, messageID string) *bongov1.MailMeta {
-	prefix := fmt.Sprintf("/user/%s/mail/", userID)
-	iter, err := s.pebble.PrefixScan([]byte(prefix))
-	if err != nil {
-		return nil
-	}
-	defer iter.Close()
-
-	for iter.Next() {
-		val, err := iter.Value()
-		if err != nil {
-			continue
-		}
-		var meta bongov1.MailMeta
-		if err := proto.Unmarshal(val, &meta); err != nil {
-			continue
-		}
-		if meta.MessageId == messageID {
-			return &meta
-		}
-	}
-	return nil
+	return 1 + x.named[id]
 }

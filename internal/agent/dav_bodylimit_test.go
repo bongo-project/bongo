@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"github.com/bongo-project/bongo/internal/membudget"
 	"io"
 	"log/slog"
 	"net/http"
@@ -67,7 +68,7 @@ func vcardObject(size int) string {
 type davBodyEnv struct {
 	srv *httptest.Server
 	// budget is the handler's injected body budget.
-	budget *davBodyBudget
+	budget *membudget.Budget
 	quota  *countingQuota
 	ps     *store.PebbleStore
 	// putPath is the object URL; contentType the PUT media type.

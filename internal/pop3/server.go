@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/store"
@@ -21,6 +22,11 @@ import (
 const (
 	pop3MaxAuthFailures = 5
 	pop3AuthFailWindow  = 15 * time.Minute
+
+	// messageMemory bounds the messages being sent by all sessions at once, and
+	// userMessageMemory one user's share, whatever the number of connections.
+	messageMemory     = 256 << 20
+	userMessageMemory = 64 << 20
 )
 
 // Server is a POP3 server that handles plaintext and TLS connections.
@@ -29,6 +35,7 @@ type Server struct {
 	mailboxes   *store.MailboxStore
 	pebble      *store.PebbleStore
 	blobs       *store.BlobStore
+	memory      *membudget.Budget
 	tlsCfg      *tls.Config
 	isDev       bool
 	authLimiter *authlimit.Limiter
@@ -65,6 +72,7 @@ func NewServer(
 		mailboxes:   mailboxes,
 		pebble:      pebble,
 		blobs:       blobs,
+		memory:      membudget.New(messageMemory, userMessageMemory),
 		tlsCfg:      tlsCfg,
 		isDev:       isDev,
 		authLimiter: authlimit.New(pop3MaxAuthFailures, pop3AuthFailWindow),
@@ -152,6 +160,7 @@ func (s *Server) acceptLoop(ln net.Listener, isTLS bool) error {
 		go func() {
 			defer s.wg.Done()
 			sess := newSession(conn, s.auth, s.mailboxes, s.pebble, s.blobs, s.tlsCfg, isTLS, s.isDev, s.authLimiter, s.logger)
+			sess.memory = s.memory
 			sess.handle()
 		}()
 	}

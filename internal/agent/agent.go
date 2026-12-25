@@ -56,6 +56,7 @@ import (
 	"github.com/bongo-project/bongo/internal/ldapd"
 	"github.com/bongo-project/bongo/internal/logfilter"
 	"github.com/bongo-project/bongo/internal/mail"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/pipeline"
@@ -1841,6 +1842,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mailHandler = mailH
 			mailH.SetApplier(a)
 			mailH.SetNamespacePrefixes(a.Config.IMAP.OtherUsersPrefix, a.Config.IMAP.SharedPrefix)
+			mailH.SetStorageGate(a.storageGate())
 			if a.DomainQuota != nil {
 				mailH.SetQuotaChecker(a.DomainQuota)
 			}
@@ -4959,6 +4961,11 @@ func (a *Agent) pruneLegacyCalendarShares() {
 // calls after applying a committed entry. They publish into the process-wide
 // hub that IMAP IDLE sessions and the web SSE stream subscribe to.
 
+// Watching lets the store skip counting a mailbox nobody listens to.
+func (a *Agent) Watching(userID, mailbox string) bool {
+	return a.Notifier != nil && a.Notifier.Watching(userID, mailbox)
+}
+
 // NotifyNewMail announces a message that has arrived in a mailbox.
 func (a *Agent) NotifyNewMail(userID, mailbox string, uid, existsCount uint32) {
 	a.notify(userID, mailbox, bongoimap.Notification{
@@ -6053,55 +6060,20 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator
 	return userID, true
 }
 
-// davBodyBudget bounds the bytes held by buffered DAV request bodies across
-// the whole process. davMaxBodyBytes only caps one request, so without it
-// concurrent authenticated clients can each pin that much.
-type davBodyBudget struct {
-	mu          sync.Mutex
-	limit, used int64
-	// users is what each user holds of used. One user holds at most
-	// davUserBodyBytes, so slow uploads of one account leave room for others.
-	users map[string]int64
-}
-
 // davUserBodyBytes is one user's share of the body budget: two of the largest
-// bodies at once.
+// bodies at once, so slow uploads of one account leave room for others.
 const davUserBodyBytes = 2 * davMaxBodyBytes
 
-// newDAVBodyBudget panics if limit is below davMaxBodyBytes: such a budget
-// could never admit a chunked request, which reserves the per-request max.
-func newDAVBodyBudget(limit int64) *davBodyBudget {
+// newDAVBodyBudget bounds the bytes held by buffered DAV request bodies across
+// the whole process. davMaxBodyBytes only caps one request, so without it
+// concurrent authenticated clients can each pin that much. It panics if limit is
+// below davMaxBodyBytes: such a budget could never admit a chunked request,
+// which reserves the per-request max.
+func newDAVBodyBudget(limit int64) *membudget.Budget {
 	if limit < davMaxBodyBytes {
 		panic("agent: DAV body budget smaller than the per-request body cap")
 	}
-	return &davBodyBudget{limit: limit, users: map[string]int64{}}
-}
-
-// tryAcquire reserves n bytes for the user without blocking, reporting whether
-// it fit.
-func (b *davBodyBudget) tryAcquire(userID string, n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.used+n > b.limit || b.users[userID]+n > davUserBodyBytes {
-		return false
-	}
-	b.used += n
-	b.users[userID] += n
-	return true
-}
-
-// release returns n bytes of the user. It panics on underflow so a double release is
-// caught instead of silently inflating the budget.
-func (b *davBodyBudget) release(userID string, n int64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if n > b.users[userID] {
-		panic("agent: DAV body budget released more than held")
-	}
-	b.used -= n
-	if b.users[userID] -= n; b.users[userID] == 0 {
-		delete(b.users, userID)
-	}
+	return membudget.New(limit, davUserBodyBytes)
 }
 
 // serveDAVBody buffers the request body under the process-wide budget and then
@@ -6111,7 +6083,7 @@ func (b *davBodyBudget) release(userID string, n int64) {
 // body read or can drain the budget. The reservation spans next, because the
 // buffered bytes stay alive until it returns; it is released on every exit,
 // including a panic.
-func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget, logger *slog.Logger, userID string, next http.Handler) {
+func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *membudget.Budget, logger *slog.Logger, userID string, next http.Handler) {
 	if r.ContentLength > davMaxBodyBytes {
 		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
 		return
@@ -6122,14 +6094,14 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 	if r.ContentLength >= 0 {
 		reserve = r.ContentLength
 	}
-	if !budget.tryAcquire(userID, reserve) {
+	if !budget.TryAcquire(userID, reserve) {
 		logger.Warn("dav: request body budget exhausted", "path", r.URL.Path, "user_id", userID)
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
 		return
 	}
 	held := reserve
-	defer func() { budget.release(userID, held) }()
+	defer func() { budget.Release(userID, held) }()
 
 	r.Body = http.MaxBytesReader(w, r.Body, davMaxBodyBytes)
 	var body []byte
@@ -6148,7 +6120,7 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 		}
 		// cap, not len: ReadAll over-allocates and cap is what is pinned.
 		if c := int64(cap(body)); c < held {
-			budget.release(userID, held-c)
+			budget.Release(userID, held-c)
 			held = c
 		}
 	}
@@ -6207,7 +6179,7 @@ type carddavHTTPHandler struct {
 	auth    *auth.LocalAuth
 	backend *bongocarddav.Backend
 	limiter *authlimit.Limiter
-	budget  *davBodyBudget
+	budget  *membudget.Budget
 	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }
@@ -6244,7 +6216,7 @@ type caldavHTTPHandler struct {
 	auth    *auth.LocalAuth
 	backend *bongocaldav.Backend
 	limiter *authlimit.Limiter
-	budget  *davBodyBudget
+	budget  *membudget.Budget
 	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }

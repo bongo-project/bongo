@@ -176,7 +176,7 @@ func (s *Session) rcptGroup(to string, gre *store.GroupRecipientError, dsn RcptD
 			continue
 		}
 		if s.backend.quotaChecker != nil {
-			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(m.UserID, s.declaredSize)
+			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(m.UserID, s.quotaWeight())
 			if qErr != nil {
 				// Fail open, as for a direct recipient.
 				s.logger.Warn("groups: quota check error (fail open)", "group", g.Id, "user", m.UserID, "error", qErr)

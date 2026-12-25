@@ -70,20 +70,22 @@ type RelayQueuer interface {
 
 // Backend implements gosmtp.Backend.
 type Backend struct {
-	auth          profileAuthenticator
-	deliverer     Deliverer
-	spfChecker    *mail.SPFChecker
-	resolver      RecipientResolver
-	quotaChecker  QuotaChecker
-	storage       atomic.Pointer[StorageGate]
-	backlog       atomic.Pointer[BacklogGate]
-	relayQueue    RelayQueuer
-	senderPolicy  SenderPolicy
-	srs           SRSVerifier
-	srsAllDomains bool // agent mode: verify SRS on every domain, no hosted-domain test
-	hostedDomain  func(domain string) bool
-	subPort       int
-	logger        *slog.Logger
+	auth         profileAuthenticator
+	deliverer    Deliverer
+	spfChecker   *mail.SPFChecker
+	resolver     RecipientResolver
+	quotaChecker QuotaChecker
+	// maxMessageBytes is the listeners' size limit; see Session.quotaWeight.
+	maxMessageBytes int64
+	storage         atomic.Pointer[StorageGate]
+	backlog         atomic.Pointer[BacklogGate]
+	relayQueue      RelayQueuer
+	senderPolicy    SenderPolicy
+	srs             SRSVerifier
+	srsAllDomains   bool // agent mode: verify SRS on every domain, no hosted-domain test
+	hostedDomain    func(domain string) bool
+	subPort         int
+	logger          *slog.Logger
 
 	hostname string // public hostname, used in the Received header
 	// outboundRL is the per-user submission messages-per-minute limiter, shared
@@ -713,6 +715,11 @@ func (l *loginServer) Next(response []byte) (challenge []byte, done bool, err er
 // Mail is called with the MAIL FROM command.
 func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 	defer observability.SMTPMail.Since(time.Now())
+	// go-smtp passes a second MAIL on. It would replace the SIZE the accepted
+	// recipients were checked for.
+	if len(s.localRcpts)+len(s.externalRcpts)+len(s.groupState.groups) > 0 {
+		return &gosmtp.SMTPError{Code: 503, EnhancedCode: gosmtp.EnhancedCode{5, 5, 1}, Message: "Sender already specified"}
+	}
 	s.declaredSize = 0
 	s.dsnRet, s.dsnEnvID = "", ""
 	if opts != nil && opts.Size > 0 {
@@ -870,13 +877,13 @@ func (s *Session) rcpt(to string, opts *gosmtp.RcptOptions) error {
 		// do not re-scan. Nil checker (dev/agent/edge) = unlimited.
 		//
 		// The declared SIZE (RFC 1870) is weighed against the domain's
-		// headroom. Without SIZE the weight is 0, so only a domain already at
-		// or over quota is refused; that gap remains. A declared SIZE is
+		// headroom, and without SIZE the largest message the server takes
+		// (quotaWeight). A declared SIZE is
 		// enforced in DATA (an overrun gets 552 5.3.4), but the stored message
 		// is still one Received header larger than the declared SIZE, and each
 		// RCPT is weighed alone.
 		if s.backend.quotaChecker != nil {
-			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(userID, s.declaredSize)
+			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(userID, s.quotaWeight())
 			if qErr != nil {
 				// Transient store error: fail open to avoid blocking legitimate mail.
 				s.logger.Warn("smtp: quota check error (fail open)", "to", to, "user", userID, "error", qErr)
@@ -1394,6 +1401,17 @@ func (s *Session) logAccepted(blobHash string) {
 	)
 }
 
+// quotaWeight is the size a recipient's quota is checked for: the declared
+// SIZE, or the size limit when the client declared none and so may send that
+// much. Senders that leave SIZE out are rare, and only a mailbox with less room
+// than one message of the largest size refuses them.
+func (s *Session) quotaWeight() int64 {
+	if s.declaredSize > 0 {
+		return s.declaredSize
+	}
+	return s.backend.maxMessageBytes
+}
+
 // declaredSizeAllowance is how many bytes a message that declared SIZE may
 // carry. SIZE is the client's estimate (RFC 1870 section 5), and some MTAs
 // count line endings as LF or estimate before adding headers, so a strict
@@ -1722,6 +1740,7 @@ func NewServer(cfg *config.SMTPConfig, bindAddr string, backend *Backend, isDev 
 	mx.ReadTimeout = 60 * time.Second
 	mx.WriteTimeout = 60 * time.Second
 	mx.MaxMessageBytes = cfg.Limits.MaxMessageSizeBytes()
+	backend.maxMessageBytes = mx.MaxMessageBytes
 	mx.MaxRecipients = cfg.Limits.MaxRecipients
 	if mx.MaxRecipients <= 0 {
 		mx.MaxRecipients = 100

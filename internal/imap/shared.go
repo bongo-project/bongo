@@ -511,7 +511,7 @@ func (s *session) createShared(name string) error {
 	}
 	if err := s.mailboxes.CreateMailbox(parent.owner, child); err != nil {
 		s.logger.Warn("imap: create shared mailbox failed", "mailbox", name, "user", s.userID, "error", err)
-		return err
+		return mapCreateError(err)
 	}
 	id, err := s.mailboxes.EnsureMailboxID(parent.owner, child)
 	if err != nil {
@@ -678,13 +678,9 @@ func (s *session) sharedListEntries(subscribedOnly bool) ([]sharedListEntry, err
 		out = append(out, *e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	parents := parentNames(out, func(e sharedListEntry) string { return e.name })
 	for i := range out {
-		for _, other := range out {
-			if strings.HasPrefix(other.name, out[i].name+"/") {
-				out[i].hasKids = true
-				break
-			}
-		}
+		out[i].hasKids = parents[out[i].name]
 	}
 	return out, nil
 }

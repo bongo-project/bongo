@@ -86,6 +86,13 @@ func (n *Notifier) Unsubscribe(ch chan Notification) {
 	}
 }
 
+// Watching reports whether the mailbox has a subscriber.
+func (n *Notifier) Watching(userID, mailbox string) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return len(n.subscribers[subKey(userID, mailbox)]) > 0
+}
+
 // Notify sends a notification to all subscribers of a mailbox.
 func (n *Notifier) Notify(userID, mailbox string, notif Notification) {
 	n.mu.RLock()
@@ -135,6 +142,11 @@ func (sn *StoreNotifier) publish(userID, mailbox string, notif Notification) {
 		return
 	}
 	sn.notifier.Notify(userID, mailbox, notif)
+}
+
+// Watching lets the store skip counting a mailbox nobody listens to.
+func (sn *StoreNotifier) Watching(userID, mailbox string) bool {
+	return sn != nil && sn.notifier != nil && sn.notifier.Watching(userID, mailbox)
 }
 
 // NotifyNewMail implements store.MailboxNotifier.

@@ -171,17 +171,20 @@ func TestRcptWeighsDeclaredSize(t *testing.T) {
 		{"declared size within headroom", 50_000, 10_000, true, nil, 0},
 		{"no SIZE with headroom", 50_000, 0, false, nil, 0},
 		{"no SIZE domain full", 0, 0, false, nil, 552},
+		// Without SIZE the largest message (40,000 bytes here) is assumed.
+		{"no SIZE and less room than the largest message", 39_999, 0, false, nil, 552},
 		{"checker error fails open", 50_000, 100_000, true, errors.New("pebble unavailable"), 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := &Backend{
-				auth:         &fakeAuth{userID: "uid-1"},
-				resolver:     &fakeResolver{local: map[string]bool{"user@hosted.example": true}},
-				quotaChecker: &headroomChecker{headroom: tt.headroom, err: tt.err},
-				deliverer:    &fakeSplitDeliverer{},
-				relayQueue:   &fakeRelayQueue{},
-				logger:       testLogger(),
+				auth:            &fakeAuth{userID: "uid-1"},
+				resolver:        &fakeResolver{local: map[string]bool{"user@hosted.example": true}},
+				quotaChecker:    &headroomChecker{headroom: tt.headroom, err: tt.err},
+				maxMessageBytes: 40_000,
+				deliverer:       &fakeSplitDeliverer{},
+				relayQueue:      &fakeRelayQueue{},
+				logger:          testLogger(),
 			}
 			sess := &Session{backend: b, logger: testLogger()}
 			var opts *gosmtp.MailOptions
@@ -228,5 +231,32 @@ func TestResetClearsDeclaredSize(t *testing.T) {
 	sess.Reset()
 	if err := sess.Rcpt("user@hosted.example", &gosmtp.RcptOptions{}); err != nil {
 		t.Fatalf("Rcpt after Reset: want accepted (declared size cleared), got %v", err)
+	}
+}
+
+// A second MAIL must not replace the SIZE the recipients were checked for.
+func TestSecondMailRefusedAfterRcpt(t *testing.T) {
+	b := &Backend{
+		resolver:     &fakeResolver{local: map[string]bool{"user@hosted.example": true}},
+		quotaChecker: &headroomChecker{headroom: 50_000},
+		logger:       testLogger(),
+	}
+	sess := &Session{backend: b, logger: testLogger()}
+	if err := sess.Mail("s@remote.example", &gosmtp.MailOptions{Size: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Rcpt("user@hosted.example", &gosmtp.RcptOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var se *gosmtp.SMTPError
+	if err := sess.Mail("s@remote.example", &gosmtp.MailOptions{}); !errors.As(err, &se) || se.Code != 503 {
+		t.Errorf("err = %v, want 503", err)
+	}
+	if sess.declaredSize != 100 {
+		t.Errorf("declared size = %d, want 100", sess.declaredSize)
+	}
+	sess.Reset()
+	if err := sess.Mail("s@remote.example", &gosmtp.MailOptions{}); err != nil {
+		t.Errorf("after RSET: %v", err)
 	}
 }

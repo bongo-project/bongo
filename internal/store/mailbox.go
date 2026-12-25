@@ -28,11 +28,13 @@ type MailboxStore struct {
 	store    *PebbleStore
 	applier  RaftApplier
 	notifier MailboxNotifier
+
+	maxMailboxes, maxCopied int // MaxMailboxes and MaxCopiedEntries, or SetLimits
 }
 
 // NewMailboxStore creates a new MailboxStore.
 func NewMailboxStore(store *PebbleStore, applier RaftApplier) *MailboxStore {
-	return &MailboxStore{store: store, applier: applier}
+	return &MailboxStore{store: store, applier: applier, maxMailboxes: MaxMailboxes, maxCopied: MaxCopiedEntries}
 }
 
 // DefaultMailboxes is the set of standard IMAP mailboxes.
@@ -913,6 +915,13 @@ func (ms *MailboxStore) CreateMailbox(userID, name string) error {
 	if _, err := ms.store.Get(mailboxMetaKey(userID, name)); err == nil {
 		return fmt.Errorf("mailbox %q already exists", name)
 	}
+	boxes, err := ms.ListMailboxes(userID)
+	if err != nil {
+		return err
+	}
+	if len(boxes) >= ms.maxMailboxes {
+		return ErrTooManyMailboxes
+	}
 
 	meta := &bongov1.MailboxMeta{
 		Name:        name,
@@ -930,6 +939,37 @@ func (ms *MailboxStore) CreateMailbox(userID, name string) error {
 		Value: metaBytes,
 	}
 	return ms.applier.ApplyCommand(cmd, 5*time.Second)
+}
+
+// MaxMailboxes is how many mailboxes one account holds. Two creates at the same
+// time can overshoot it, like the other per-user limits.
+const MaxMailboxes = 5000
+
+// ErrTooManyMailboxes reports that the account holds MaxMailboxes.
+var ErrTooManyMailboxes = errors.New("too many mailboxes")
+
+// MaxCopiedEntries is how many mailbox entries an account may hold and still
+// add to them by copying. A copy stores no message, so no quota counts it, and
+// copying a folder onto itself doubles it each time.
+const MaxCopiedEntries = 1_000_000
+
+// SetLimits replaces MaxMailboxes and MaxCopiedEntries. Tests use it.
+func (ms *MailboxStore) SetLimits(mailboxes, copied int) {
+	ms.maxMailboxes, ms.maxCopied = mailboxes, copied
+}
+
+// CanCopy reports whether n more entries fit in MaxCopiedEntries. It reads the
+// account's entries, and stops at the limit.
+func (ms *MailboxStore) CanCopy(userID string, n int) (bool, error) {
+	iter, err := ms.store.PrefixScan(mailboxPrefix(userID))
+	if err != nil {
+		return false, fmt.Errorf("counting mailbox entries: %w", err)
+	}
+	defer iter.Close()
+	for n <= ms.maxCopied && iter.Next() {
+		n++
+	}
+	return n <= ms.maxCopied, nil
 }
 
 // ErrMailboxGrantsNotRevoked reports that a mailbox was deleted but revoking

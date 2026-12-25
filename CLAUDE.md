@@ -269,6 +269,7 @@ note is and the rule that most often goes wrong.
 - Journaling happens at acceptance; a report that cannot be written fails the message with a temporary error.
 - Greylisting is in memory and gossip only, never Raft or Pebble.
 - Outbound: MX hosts are dialled only through `netx.NewMXDialer`; a DNSSEC error is never read as "unsigned"; recipients that have the message are pruned before a retry.
+- IMAP and POP3 reserve memory through `internal/membudget` before they read a message; LIST patterns go through `listMatcher`, never the library matcher.
 - Header views and participants are node-local SQLite; `SetMailHeaders` owns the participants table.
 
 **Authentication** (`docs/design/auth.md`): app passwords, device links, client certificates, LDAP.

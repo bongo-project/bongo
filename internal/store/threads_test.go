@@ -133,7 +133,7 @@ func TestBuildThread_BranchingReplies(t *testing.T) {
 	}
 }
 
-func TestGetThreadRoot(t *testing.T) {
+func TestThreadIndex(t *testing.T) {
 	ps, err := NewPebbleStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -148,14 +148,32 @@ func TestGetThreadRoot(t *testing.T) {
 
 	ts := NewThreadStore(ps, nil)
 
-	root1, _ := ts.GetThreadRoot(userID, "m1")
-	if root1 != "m1" {
-		t.Errorf("root of m1: got %s, want m1", root1)
-	}
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "m3", MessageId: "<m3@test>", InReplyTo: "<gone@test>", References: "<m1@test> <gone@test>"})
+	// A loop has no first message, but its messages agree on one.
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "l1", MessageId: "<l1@test>", InReplyTo: "<l2@test>"})
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "l2", MessageId: "<l2@test>", InReplyTo: "<l1@test>"})
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "l3", MessageId: "<l3@test>", InReplyTo: "<l1@test>"})
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "self", MessageId: "<self@test>", InReplyTo: "<self@test>"})
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "noid1"})
+	storeTestMail(t, ps, userID, &bongov1.MailMeta{Guid: "noid2"})
 
-	root2, _ := ts.GetThreadRoot(userID, "m2")
-	if root2 != "m1" {
-		t.Errorf("root of m2: got %s, want m1", root2)
+	x, err := ts.Index(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for guid, want := range map[string]string{"m1": "m1", "m2": "m1", "m3": "m3", "self": "self", "noid1": "noid1", "noid2": "noid2", "absent": "absent"} {
+		if got := x.Root(guid); got != want {
+			t.Errorf("Root(%s) = %s, want %s", guid, got, want)
+		}
+	}
+	loop := x.Root("l1")
+	if x.Root("l2") != loop || x.Root("l3") != loop {
+		t.Errorf("roots of a loop: %s %s %s", loop, x.Root("l2"), x.Root("l3"))
+	}
+	for guid, want := range map[string]int{"m1": 3, "m2": 1, "noid1": 1, "absent": 1} {
+		if got := x.Count(guid); got != want {
+			t.Errorf("Count(%s) = %d, want %d", guid, got, want)
+		}
 	}
 }
 
