@@ -386,6 +386,7 @@ func TestDeliverOutboundTemporaryRcptErrorIsNotPermanent(t *testing.T) {
 // the listener's port, so deliverViaMX (and so the TLS policy) runs against a
 // local server.
 func mxRelay(l net.Listener, cfg *config.SMTPRelay) *Relay {
+	cfg.AllowPrivateNetworks = true
 	r := NewRelay(cfg, "mail.example.test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	r.mxPort = port
@@ -445,7 +446,7 @@ func TestDeliverOutboundDANEMismatchRefused(t *testing.T) {
 	l := startDSNServer(t, b, dsnServerOpts{dsn: true, cert: &cert})
 
 	r := mxRelay(l, &config.SMTPRelay{})
-	r.tlsaLookup = func(context.Context, string) []*dns.TLSA { return []*dns.TLSA{mismatched} }
+	r.tlsaLookup = func(context.Context, string) ([]*dns.TLSA, error) { return []*dns.TLSA{mismatched}, nil }
 	_, _, err := r.DeliverOutbound(context.Background(), extMessage(), dsnRaw)
 	if err == nil {
 		t.Fatal("delivered to a server whose certificate matches no TLSA record")
@@ -455,7 +456,7 @@ func TestDeliverOutboundDANEMismatchRefused(t *testing.T) {
 	}
 
 	// Control: with the matching record the same server is accepted.
-	r.tlsaLookup = func(context.Context, string) []*dns.TLSA { return []*dns.TLSA{matching} }
+	r.tlsaLookup = func(context.Context, string) ([]*dns.TLSA, error) { return []*dns.TLSA{matching}, nil }
 	if _, _, err := r.DeliverOutbound(context.Background(), extMessage(), dsnRaw); err != nil {
 		t.Fatalf("control delivery with matching TLSA failed: %v", err)
 	}

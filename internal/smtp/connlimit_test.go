@@ -51,11 +51,17 @@ func (c *smtpTestConn) want(t *testing.T, prefix string) {
 	}
 }
 
-// hello sends EHLO (go-smtp creates the session, and so takes the per-IP slot,
-// only at the first greeting command) and returns the final reply line.
+// hello reads the greeting, which is a 421 for a connection over the per-IP cap,
+// sends EHLO and returns the final reply line.
 func (c *smtpTestConn) hello(t *testing.T) string {
 	t.Helper()
-	c.want(t, "220")
+	greeting, ok := c.line(5 * time.Second)
+	if ok && strings.HasPrefix(greeting, "421") {
+		return greeting
+	}
+	if !ok || !strings.HasPrefix(greeting, "220") {
+		t.Fatalf("greeting = %q (ok=%v), want 220", greeting, ok)
+	}
 	if _, err := io.WriteString(c, "EHLO client.example\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +93,7 @@ func waitConnLimitDrained(t *testing.T, srv *Server) {
 
 // TestSMTPPerIPConnectionCap proves Server wires config.Limits.MaxConnectionsPerIP
 // into the shared limiter, refuses the excess with 421, frees a slot on
-// Logout, and keys on the PROXY-derived client IP.
+// close, and keys on the PROXY-derived client IP.
 func TestSMTPPerIPConnectionCap(t *testing.T) {
 	cfg := &config.SMTPConfig{
 		Port:           2525,
@@ -129,7 +135,7 @@ func TestSMTPPerIPConnectionCap(t *testing.T) {
 		t.Fatalf("other EHLO = %q", got)
 	}
 
-	// Closing one must free a slot (Logout releases it).
+	// Closing one must free a slot (the close releases it).
 	_ = c1.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -199,5 +205,32 @@ func TestSMTPPROXYHeaderFromUnlistedPeerIgnored(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A connection counts before it says anything: clients that never greet cannot
+// hold more than their share of the global cap.
+func TestSMTPSilentConnectionsCount(t *testing.T) {
+	cfg := &config.SMTPConfig{
+		Port: 2525, SubmissionPort: 2587,
+		Limits: config.SMTPLimits{MaxConnections: 100, MaxConnectionsPerIP: 2},
+	}
+	srv := NewServer(cfg, "", NewBackend(nil, nil, testLogger()), true, testLogger())
+	srv.mx.Addr, srv.submission.Addr = "127.0.0.1:0", "127.0.0.1:0"
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(func() { _ = srv.Close() })
+	for i, want := range []string{"220", "220", "421"} {
+		c, err := net.Dial("tcp", srv.MXAddr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		tc := &smtpTestConn{Conn: c, r: bufio.NewReader(c)}
+		if got, _ := tc.line(5 * time.Second); !strings.HasPrefix(got, want) {
+			t.Fatalf("connection %d: %q, want %s", i+1, got, want)
+		}
 	}
 }

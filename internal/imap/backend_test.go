@@ -505,7 +505,7 @@ func TestBuildBodyStructureIsWritableAsExtended(t *testing.T) {
 	// so go-imap can write it for a BODYSTRUCTURE (extended) request.
 	raw := []byte("Subject: t\r\nContent-Type: text/plain\r\n\r\nhello\r\n")
 	s := &session{}
-	bs := s.buildBodyStructure(raw)
+	bs := s.buildBodyStructure(&messageContent{raw: raw})
 	ensureExtendedBodyStructure(bs)
 	if sp, ok := bs.(*imap.BodyStructureSinglePart); ok {
 		if sp.Extended == nil {

@@ -92,7 +92,8 @@ func mustPrefixes(s ...string) []netip.Prefix {
 // IsForbiddenAddr reports whether a connection to addr is refused. An
 // IPv4-mapped IPv6 address is judged as the IPv4 address it carries.
 func IsForbiddenAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	// A prefix never contains an address with a zone.
+	addr = addr.WithZone("").Unmap()
 	if !addr.IsValid() || addr.IsUnspecified() {
 		return true
 	}
@@ -209,6 +210,9 @@ func validateURL(raw string, extraPorts map[string]bool) (*url.URL, error) {
 	}
 	if u.Hostname() == "" {
 		return nil, fmt.Errorf("%w: no host", ErrInvalidURL)
+	}
+	if strings.Contains(u.Hostname(), "%") {
+		return nil, fmt.Errorf("%w: the host has an address zone", ErrInvalidURL)
 	}
 	if p := u.Port(); p != "" {
 		switch p {

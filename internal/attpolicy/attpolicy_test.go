@@ -550,3 +550,39 @@ func TestEvaluateRFC822TransferEncoding(t *testing.T) {
 		t.Fatalf("got %+v\n%s", res, res.Out)
 	}
 }
+
+// A reader that compares only the beginning of a line with the boundary, or
+// ignores its letter case, finds parts the exact reading does not.
+func TestPartsBehindANearDelimiter(t *testing.T) {
+	exe := "Content-Disposition: attachment; filename=\"a.exe\"\r\n\r\nQUJD\r\n"
+	nested := func(inner string) string {
+		return multi(textPart, "Content-Type: multipart/mixed; boundary=\"BND-in\"\r\n\r\n--BND-in\r\nContent-Type: text/plain\r\n\r\nx\r\n--BND-in\r\n"+inner+"--BND-in--\r\n")
+	}
+	tests := []struct {
+		name, raw  string
+		want       string // reason to hold the message, "" to pass or strip
+		wantStrips int
+	}{
+		{"suffix", multi(textPart + "\r\n--BND-1\r\n" + exe), ReasonMismatch, 0},
+		{"letters", multi(textPart + "\r\n--BNDx\r\n" + exe), ReasonMismatch, 0},
+		{"letter case", multi(textPart + "\r\n--bnd\r\n" + exe), ReasonMismatch, 0},
+		{"closing with a suffix", multi(textPart + "\r\n--BND--x\r\n" + exe), ReasonMismatch, 0},
+		{"closing in another case", multi(textPart + "\r\n--bnd--\r\n" + exe), ReasonMismatch, 0},
+		{"beside a part found exactly", multi(textPart+"\r\n--BND-1\r\n"+exe, exe), ReasonMismatch, 0},
+		{"harmless part", multi(textPart + "\r\n--BND-1\r\nContent-Type: text/plain\r\n\r\nx"), "", 0},
+		{"text that starts like it", multi(textPart + "\r\n--BND-----Original message-----\r\nFrom: a\r\nSubject: b\r\n\r\nx"), "", 0},
+		{"inner boundary extends the outer", nested("Content-Type: text/plain\r\n\r\ny\r\n"), "", 0},
+		{"blocked part under such a boundary", nested(exe), "", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Evaluate([]byte(tt.raw), defaultPolicy(), true, nil)
+			if got.Quarantine != (tt.want != "") || got.Reason != tt.want {
+				t.Errorf("held = %v (%q), want %q", got.Quarantine, got.Reason, tt.want)
+			}
+			if got.Parts != tt.wantStrips && tt.want == "" {
+				t.Errorf("%d parts blocked, want %d", got.Parts, tt.wantStrips)
+			}
+		})
+	}
+}

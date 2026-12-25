@@ -208,7 +208,7 @@ func TestAuthenticatedRelayToExternal(t *testing.T) {
 	if err := s.Rcpt("staff@example.com", nil); err != nil {
 		t.Fatalf("local rcpt failed: %v", err)
 	}
-	if err := s.Rcpt("friend@external.com", nil); err != nil {
+	if err := s.Rcpt("friend@external.example", nil); err != nil {
 		t.Fatalf("authed external rcpt should be accepted, got %v", err)
 	}
 	if err := s.Data(strings.NewReader(authedMsg)); err != nil {
@@ -222,7 +222,7 @@ func TestAuthenticatedRelayToExternal(t *testing.T) {
 		t.Fatalf("expected 1 outbound relay enqueue, got %d", len(relay.enqueued))
 	}
 	out := relay.enqueued[0]
-	if len(out.Recipients) != 1 || out.Recipients[0] != "friend@external.com" {
+	if len(out.Recipients) != 1 || out.Recipients[0] != "friend@external.example" {
 		t.Fatalf("expected external recipient in relay, got %v", out.Recipients)
 	}
 	if out.SenderId != "uid-alice@example.com" || out.BlobHash != "blobhash" {

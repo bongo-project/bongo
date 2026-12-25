@@ -183,6 +183,21 @@ func (s *seriesCal) overrideCount() int {
 	return n
 }
 
+// overrideHasAttendee reports whether an override of the series invites sender.
+func (s *seriesCal) overrideHasAttendee(sender string) bool {
+	for _, c := range s.cal.Children {
+		if c.Name != ical.CompEvent || c.Props.Get(ical.PropRecurrenceID) == nil {
+			continue
+		}
+		for _, p := range c.Props.Values(ical.PropAttendee) {
+			if a, ok := icalevent.AddressFromCalAddress(p.Value); ok && store.NormaliseAddress(a) == sender {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // applyReplyEvents applies every answer of a REPLY to one copy of known, so
 // the caller makes a single store write. Each VEVENT stands alone: one that is
 // refused (newer SEQUENCE, sender not an attendee of it, not an occurrence,
@@ -198,6 +213,13 @@ func applyReplyEvents(userID string, known *bongov1.Event, replies []veventAnswe
 	if err != nil {
 		return nil, err
 	}
+	// Someone who is in neither the series nor one of its overrides has nothing
+	// to answer, so no occurrence is looked up for them. The lookups share one
+	// walk of the rule: the sender chose the instants.
+	if !hasAttendee(known, sender) && !s.overrideHasAttendee(sender) {
+		return nil, nil
+	}
+	finder := store.NewOccurrenceFinder(known)
 	var masterChanged, overridesChanged bool
 	for _, r := range replies {
 		if r.key == "" {
@@ -208,9 +230,13 @@ func applyReplyEvents(userID string, known *bongov1.Event, replies []veventAnswe
 			masterChanged = true
 			continue
 		}
-		_, slot, err := resolveSlot(known, r.key)
+		occ, found := finder.Find(r.key)
+		if !found {
+			slog.Info("calendar: a reply names no occurrence of the series, skipped", "user", userID, "guid", known.Guid)
+			continue
+		}
+		_, slot, err := occurrenceSlot(occ)
 		if err != nil {
-			slog.Info("calendar: a reply names no occurrence of the series, skipped", "user", userID, "guid", known.Guid, "error", err)
 			continue
 		}
 		i, ov := s.overrideAt(slot)
@@ -227,10 +253,6 @@ func applyReplyEvents(userID string, known *bongov1.Event, replies []veventAnswe
 		}
 		if s.overrideCount() >= maxReplyOverrides {
 			slog.Info("calendar: a reply would exceed the override limit, left as mail", "guid", known.Guid, "limit", maxReplyOverrides)
-			continue
-		}
-		occ, found := store.FindOccurrence(known, r.key)
-		if !found {
 			continue
 		}
 		ov = newOverride(s, nil, occ, slot, int(known.Sequence), now)

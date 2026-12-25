@@ -86,7 +86,9 @@ the same exposure as the CardDAV Directory book.
 because the store is failing, ordinary web pages still load for an existing
 session, so a disabled account or a revoked cookie keeps working for as long as
 the fault lasts. Administrative pages refuse with 503, and IMAP, POP3 and SMTP
-refuse with a temporary error. A user cannot cause this state.
+refuse with a temporary error. A user cannot cause this state. When only the LDAP
+directory does not answer, the account record still binds: a disabled account and
+a revoked cookie are refused, and administrative pages answer 503.
 
 **Web logout signs the user out everywhere.** Logout bumps a per-user session
 generation that is part of the session epoch, so every web session for that user,
@@ -96,10 +98,16 @@ is logged. Cookies issued before session epochs existed carry no epoch and canno
 be revoked this way; they expire within 30 days. IMAP, POP3 and SMTP sessions are
 unaffected by a web logout.
 
-**Re-authentication and TOTP replay.** Changing the password or disabling 2FA
-needs the current password and, for 2FA accounts, a TOTP or recovery code, and is
+**Open pages and ended sessions.** A page that stays connected (new-mail events,
+the log viewer, a running spam scan) checks its session every 30 seconds, so it can
+show events for up to 30 seconds after a logout, a password change or a disabled
+account.
+
+**Re-authentication and TOTP replay.** Changing the password, setting up 2FA or
+disabling it needs the current password and, for 2FA accounts, a TOTP or recovery code, and is
 throttled by the same per-IP budget as login (so mistyped passwords on the
-settings page count against the IP's login allowance). A TOTP code is single-use:
+settings page count against the IP's login allowance). Ten wrong codes in 15
+minutes also block the second factor of the account, from any address. A TOTP code is single-use:
 the last accepted time-step is stored on the profile and anything at or below it
 is refused. The record is written through Raft and a failed write refuses the
 request. The per-user lock that serialises this is per node; two nodes (or a
@@ -139,8 +147,9 @@ empty list. Operators behind a proxy must set it to the proxy's address. If you
 list a whole container network rather than the proxy's own `/32`, any container on
 that network can still forge client IPs. With `web.behind_tls_proxy` set and no
 trusted proxy, forwarded headers are ignored: rate limits and lockout see the
-proxy's IP and `/metrics` sees a private address, so keep the proxy-level
-restriction on `/metrics`.
+proxy's IP. `/metrics` then answers 403 to everyone; so it does with
+`web.plain_http` and no trusted proxy. It has no login of its own: behind a NAT
+that hides client addresses it sees private ones, so block `/metrics` there.
 
 **Query-string messages.** `flash` carries only allow-listed keys and is
 translated: an unknown key, free text or more than three values shows no banner.

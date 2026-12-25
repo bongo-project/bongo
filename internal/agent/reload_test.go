@@ -298,7 +298,7 @@ func newReloadFixture(t *testing.T, initial confVals, prep func(v *viper.Viper))
 		t.Fatalf("startup load: %v", err)
 	}
 	cfg := config.Clone(fileCfg)
-	config.ApplyOverrides(f.v, cfg)
+	config.ApplyOverrides(f.v, cfg, nil)
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("startup validate: %v", err)
 	}

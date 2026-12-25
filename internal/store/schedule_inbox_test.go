@@ -150,3 +150,51 @@ func TestScheduleInboxIgnoresForeignKeys(t *testing.T) {
 		t.Errorf("Get(odd) = %v, want not found", err)
 	}
 }
+
+// A flood removes its own items first: those of one domain, or of senders
+// nobody vouched for.
+func TestScheduleInboxFloodDropsItsOwn(t *testing.T) {
+	for name, flood := range map[string]string{"unverified": "", "one domain": "flood.example"} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newSchedInbox(t)
+			for i := range 5 {
+				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("real", i), "work.example", false), []byte("real")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An item from before ids had a group.
+			if err := s.Place("u1", hexID(1), []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+			for i := range MaxScheduleInboxItems + 20 {
+				if err := s.Place("u1", ScheduleItemID(fmt.Sprint("x", i), flood, flood != "" && i%2 == 0), []byte("flood")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			items, _ := s.List("u1")
+			count := map[string]int{}
+			for _, it := range items {
+				count[string(it.Data)]++
+			}
+			if len(items) != MaxScheduleInboxItems || count["real"] != 5 || count["old"] != 1 {
+				t.Errorf("%d items: %v", len(items), count)
+			}
+		})
+	}
+}
+
+func TestScheduleInboxBytes(t *testing.T) {
+	s, _ := newSchedInbox(t)
+	if err := s.Place("u1", ScheduleItemID("big", "", false), make([]byte, MaxScheduleItemBytes+1)); !errors.Is(err, ErrScheduleItemTooLarge) {
+		t.Errorf("err = %v, want ErrScheduleItemTooLarge", err)
+	}
+	full := MaxScheduleInboxBytes / MaxScheduleItemBytes
+	for i := range full + 10 {
+		if err := s.Place("u1", ScheduleItemID(fmt.Sprint(i), "a.example", false), make([]byte, MaxScheduleItemBytes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items, _ := s.List("u1"); len(items) != full {
+		t.Errorf("%d items kept, want %d", len(items), full)
+	}
+}

@@ -22,13 +22,13 @@ If no path is given, auto-discovers the Thunderbird profile on the local system.
 You can also pass the path to the "Mail/Local Folders" directory directly.
 
 Examples:
-  bongo-import thunderbird --dst-user admin@localhost --dst-pass secret
-  bongo-import thunderbird ~/Library/Thunderbird/Profiles/abc.default-release/Mail/Local\ Folders --dst-user admin@localhost --dst-pass secret
-  bongo-import thunderbird --profile ~/Library/Thunderbird/Profiles/abc.default-release --dst-user admin@localhost --dst-pass secret`,
+  bongo-import thunderbird --dst-user admin@localhost
+  bongo-import thunderbird ~/Library/Thunderbird/Profiles/abc.default-release/Mail/Local\ Folders --dst-user admin@localhost
+  bongo-import thunderbird --profile ~/Library/Thunderbird/Profiles/abc.default-release --dst-user admin@localhost`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if dstUser == "" || dstPass == "" {
-			return fmt.Errorf("--dst-user and --dst-pass are required")
+		if err := readDstPass(); err != nil {
+			return err
 		}
 
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -85,11 +85,12 @@ Examples:
 		}
 
 		im := importer.NewImporter(importer.Config{
-			Host: dstHost,
-			Port: dstPort,
-			TLS:  dstTLS,
-			User: dstUser,
-			Pass: dstPass,
+			Host:     dstHost,
+			Port:     dstPort,
+			TLS:      dstTLS,
+			Insecure: dstInsecure,
+			User:     dstUser,
+			Pass:     dstPass,
 		}, state, logger)
 
 		im.SetDryRun(dryRun)

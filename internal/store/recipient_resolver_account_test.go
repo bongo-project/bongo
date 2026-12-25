@@ -65,8 +65,8 @@ func TestRecipientResolver_ResolveAccount(t *testing.T) {
 	if got, err := resolver.ResolveRecipient("unknown@ca.test"); err != nil || got != "live" {
 		t.Errorf("ResolveRecipient catch-all = %q, %v; want live", got, err)
 	}
-	if got, err := resolver.ResolveRecipient("liveident@d.test"); err != nil || got != "live" {
-		t.Errorf("ResolveRecipient identity = %q, %v; want live", got, err)
+	if got, err := resolver.ResolveRecipient("liveident@d.test"); err == nil {
+		t.Errorf("ResolveRecipient identity = %q, want an error", got)
 	}
 	if got, err := resolver.ResolveRecipient("bad@d.test"); err != nil || got != "bad" {
 		t.Errorf("ResolveRecipient fail-open = %q, %v; want bad", got, err)

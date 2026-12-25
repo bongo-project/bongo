@@ -39,7 +39,7 @@ func TestDeleteAndMoveFromSubfolderRedirectToSubfolder(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("mailbox", url.PathEscape(mailbox))
+		rctx.URLParams.Add("mailbox", mailbox)
 		rctx.URLParams.Add("uid", fmt.Sprint(uid))
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 		return r.WithContext(middleware.WithUserContext(r.Context(), userID, userID+"@example.com"))

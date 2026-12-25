@@ -213,3 +213,30 @@ func TestDMARCResult(t *testing.T) {
 		})
 	}
 }
+
+func TestSenderVerified(t *testing.T) {
+	const from = "Olive@Example.org"
+	for _, tt := range []struct {
+		name, value, id string
+		want            bool
+	}{
+		{"dmarc pass", "mx.test; spf=pass; dmarc=pass", "mx.test", true},
+		{"authenticated local author", "mx.test; dkim=none; auth=pass", "mx.test", true},
+		{"no policy, signed by the domain", "mx.test; dkim=pass header.d=example.org; dmarc=none", "mx.test", true},
+		{"no policy, signed by another domain", "mx.test; dkim=pass header.d=evil.example; dmarc=none", "mx.test", false},
+		{"no policy, signature failed", "mx.test; dkim=fail header.d=example.org; dmarc=none", "mx.test", false},
+		{"no policy, spf only", "mx.test; spf=pass; dkim=none; dmarc=none", "mx.test", false},
+		{"dmarc fail outranks a signature", "mx.test; dkim=pass header.d=example.org; dmarc=fail", "mx.test", false},
+		{"dmarc not checked", "mx.test; dkim=pass header.d=example.org", "mx.test", false},
+		{"auth fail", "mx.test; auth=fail", "mx.test", false},
+		{"another server", "mx.other; dmarc=pass; auth=pass", "mx.test", false},
+		{"no hostname configured", "; dmarc=pass", "", false},
+	} {
+		if got := SenderVerified([]string{tt.value}, tt.id, from); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if SenderVerified(nil, "mx.test", from) {
+		t.Error("a message without the header was verified")
+	}
+}

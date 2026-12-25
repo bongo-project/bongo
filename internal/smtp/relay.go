@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/netx"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
@@ -39,8 +42,29 @@ type Relay struct {
 	// an MX host, so the policy paths can be driven end to end against a
 	// local server.
 	mxLookup   func(ctx context.Context, domain string) (hosts []string, secure bool, err error)
-	tlsaLookup func(ctx context.Context, host string) []*dns.TLSA
+	tlsaLookup func(ctx context.Context, host string) ([]*dns.TLSA, error)
 	mxPort     string
+
+	mxDialer *net.Dialer // for hosts the recipient's domain chose
+}
+
+const (
+	// maxMXHosts is how many mail servers of one domain an attempt tries.
+	maxMXHosts = 5
+	// An exchange with one host up to the last RCPT may take hostSetupTime plus
+	// hostSetupPerRcpt for every recipient, at most hostSetupMax. go-smtp and
+	// probeSTARTTLS only bound the silence between two replies.
+	hostSetupTime    = 3 * time.Minute
+	hostSetupPerRcpt = 5 * time.Second
+	hostSetupMax     = 10 * time.Minute
+	// hostTransferTime bounds the message itself and the reply to it.
+	hostTransferTime = 15 * time.Minute
+)
+
+// setupLimit is the time an exchange with n recipients has until DATA. It is a
+// variable so that a test can shorten it.
+var setupLimit = func(n int) time.Duration {
+	return min(hostSetupTime+time.Duration(n)*hostSetupPerRcpt, hostSetupMax)
 }
 
 // NewRelay creates a new Relay. heloName is the fully-qualified HELO/EHLO
@@ -48,9 +72,12 @@ type Relay struct {
 // "" when no qualified name could be derived, and sendToHost will fall back
 // to an address literal rather than sending "localhost".
 func NewRelay(cfg *config.SMTPRelay, heloName string, logger *slog.Logger) *Relay {
-	r := &Relay{cfg: cfg, heloName: heloName, logger: logger}
+	r := &Relay{cfg: cfg, heloName: heloName, logger: logger, mxDialer: netx.NewMXDialer(cfg != nil && cfg.AllowPrivateNetworks)}
+	if cfg != nil && cfg.Username != "" && (!cfg.Enabled || cfg.Host == "") {
+		logger.Warn("relay: smtp.relay has a user name but no enabled smarthost; the credentials are not used")
+	}
 	if cfg != nil && cfg.MTASTSEnabled {
-		r.mtasts = NewMTASTSCache()
+		r.mtasts = NewMTASTSCache(cfg.AllowPrivateNetworks)
 	}
 	if cfg != nil && cfg.DANEEnabled {
 		r.dane = newDANEResolver(cfg.DNSSECResolver)
@@ -71,6 +98,12 @@ type deliveryTLSPolicy struct {
 	// daneTLSA, when set, holds the DNSSEC-authenticated TLSA records the server
 	// certificate must match (DANE). It replaces PKIX host verification.
 	daneTLSA []*dns.TLSA
+	// daneDomain is the recipient domain, which a DANE-TA certificate may name
+	// instead of the MX host.
+	daneDomain string
+	// smarthost marks the operator's own relay host: only it receives the
+	// configured credentials, and only it may have a private address.
+	smarthost bool
 }
 
 // mtaStsPolicyForMX derives the TLS policy for delivering to mxHost in the given
@@ -97,7 +130,9 @@ func (r *Relay) mtaStsPolicyForMX(ctx context.Context, domain, mxHost string) de
 }
 
 // Deliver sends a message to external recipients without DSN parameters.
-// Returns permanently failed recipients and any temporary error.
+// Returns permanently failed recipients and any temporary error. When some
+// recipient domains took the message and others failed, the error is a
+// *PartialError.
 func (r *Relay) Deliver(ctx context.Context, from string, recipients []string, rawMsg []byte) (permanentFails []string, err error) {
 	permanentFails, _, err = r.deliver(ctx, from, recipients, rawMsg, nil)
 	return permanentFails, err
@@ -110,9 +145,8 @@ func (r *Relay) Deliver(ctx context.Context, from string, recipients []string, r
 // relayedNoDSN lists the recipients that were accepted by a remote without
 // the DSN extension although they asked for NOTIFY=SUCCESS: nothing will
 // report their delivery, so the caller sends an "Action: relayed" report
-// (RFC 3464 section 2.3.3). It is only meaningful when err is nil; with an
-// error the message is retried and the recipients are reported on a later,
-// complete attempt.
+// (RFC 3464 section 2.3.3). With an error it covers only the recipients in
+// PartialError.Delivered, which must not be tried again.
 func (r *Relay) DeliverOutbound(ctx context.Context, msg *bongov1.OutboundMessage, rawMsg []byte) (permanentFails, relayedNoDSN []string, err error) {
 	return r.deliver(ctx, msg.GetSenderEmail(), msg.GetRecipients(), rawMsg, newEnvelopeDSN(msg))
 }
@@ -128,7 +162,7 @@ func (r *Relay) deliverViaRelay(ctx context.Context, from string, recipients []s
 	r.logger.Debug("relay: delivering via smart relay", "host", r.cfg.Host, "recipients", len(recipients))
 	// The smarthost is an operator-configured trusted relay, not an MX resolved
 	// from untrusted DNS, so MTA-STS/DANE policy does not apply.
-	return r.sendToHostOpts(ctx, r.cfg.Host, from, recipients, rawMsg, deliveryTLSPolicy{mxAuthorized: true}, env)
+	return r.sendToHostOpts(ctx, r.cfg.Host, from, recipients, rawMsg, deliveryTLSPolicy{mxAuthorized: true, smarthost: true}, env)
 }
 
 func (r *Relay) deliverViaMX(ctx context.Context, from string, recipients []string, rawMsg []byte, env *envelopeDSN) ([]string, []string, error) {
@@ -143,45 +177,101 @@ func (r *Relay) deliverViaMX(ctx context.Context, from string, recipients []stri
 		byDomain[domain] = append(byDomain[domain], rcpt)
 	}
 
-	var allPermanentFails, allRelayed []string
-	for domain, domainRcpts := range byDomain {
-		hosts, mxSecure, err := r.lookupMXHosts(ctx, domain)
+	// Every domain gets its attempt: one that fails must not keep the message
+	// from the others, nor have it sent to them again.
+	var permanent, relayed, delivered []string
+	var failures []error
+	for _, domain := range slices.Sorted(maps.Keys(byDomain)) {
+		rcpts := byDomain[domain]
+		perm, rel, err := r.deliverToDomain(ctx, domain, from, rcpts, rawMsg, env)
+		permanent = append(permanent, perm...)
 		if err != nil {
-			r.logger.Warn("relay: MX lookup failed", "domain", domain, "error", err)
-			return nil, nil, fmt.Errorf("MX lookup for %s: %w", domain, err)
+			failures = append(failures, err)
+			continue
 		}
-
-		var lastErr error
-		for _, host := range hosts {
-			port := "25"
-			if r.mxPort != "" {
-				port = r.mxPort
+		relayed = append(relayed, rel...)
+		for _, rcpt := range rcpts {
+			if !slices.Contains(perm, rcpt) {
+				delivered = append(delivered, rcpt)
 			}
-			addr := net.JoinHostPort(host, port)
-
-			pol := r.tlsPolicyForMX(ctx, domain, host, mxSecure)
-			if !pol.mxAuthorized {
-				lastErr = fmt.Errorf("MX %s not authorized by policy for %s", host, domain)
-				r.logger.Warn("relay: MX not authorized by policy, skipping", "domain", domain, "host", host)
-				continue
-			}
-
-			permFails, relayed, err := r.sendToHostOpts(ctx, addr, from, domainRcpts, rawMsg, pol, env)
-			allPermanentFails = append(allPermanentFails, permFails...)
-			if err == nil {
-				allRelayed = append(allRelayed, relayed...)
-				lastErr = nil
-				break
-			}
-			lastErr = err
-			r.logger.Warn("relay: MX attempt failed, trying next", "host", host, "error", err)
-		}
-		if lastErr != nil {
-			return allPermanentFails, nil, fmt.Errorf("all MX hosts failed for %s: %w", domain, lastErr)
 		}
 	}
+	switch {
+	case len(failures) == 0:
+		return permanent, relayed, nil
+	case len(delivered) == 0:
+		return permanent, nil, summarise(failures)
+	}
+	return permanent, relayed, &PartialError{Delivered: delivered, Err: summarise(failures)}
+}
 
-	return allPermanentFails, allRelayed, nil
+// PartialError is the error of an attempt that reached some of the recipient
+// domains. The recipients in Delivered have the message.
+type PartialError struct {
+	Delivered []string
+	Err       error
+}
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
+// DeliveredRecipients returns the recipients that must not be tried again.
+func (e *PartialError) DeliveredRecipients() []string { return e.Delivered }
+
+// summarise keeps the first error and the number of others: the text is stored
+// with the message and shown in reports.
+func summarise(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return fmt.Errorf("%w (and %d more domains failed)", errs[0], len(errs)-1)
+}
+
+func (r *Relay) deliverToDomain(ctx context.Context, domain, from string, rcpts []string, rawMsg []byte, env *envelopeDSN) (permanentFails, relayedNoDSN []string, err error) {
+	hosts, mxSecure, err := r.lookupMXHosts(ctx, domain)
+	if err != nil {
+		r.logger.Warn("relay: MX lookup failed", "domain", domain, "error", err)
+		return nil, nil, fmt.Errorf("MX lookup for %s: %w", domain, err)
+	}
+	if len(hosts) == 1 && hosts[0] == "" {
+		// Null MX (RFC 7505): the domain accepts no mail at all.
+		r.logger.Info("relay: domain accepts no mail (null MX)", "domain", domain)
+		return rcpts, nil, nil
+	}
+
+	lastErr := errors.New("no usable mail server")
+	for _, host := range hosts[:min(len(hosts), maxMXHosts)] {
+		port := "25"
+		if r.mxPort != "" {
+			port = r.mxPort
+		}
+
+		pol, err := r.tlsPolicyForMX(ctx, domain, host, mxSecure)
+		if err != nil {
+			lastErr = err
+			r.logger.Warn("relay: MX not used, its TLS policy is not known", "domain", domain, "host", host, "error", err)
+			continue
+		}
+		if !pol.mxAuthorized {
+			lastErr = fmt.Errorf("MX %s not authorized by policy for %s", host, domain)
+			r.logger.Warn("relay: MX not authorized by policy, skipping", "domain", domain, "host", host)
+			continue
+		}
+
+		perm, relayed, err := r.sendToHostOpts(ctx, net.JoinHostPort(host, port), from, rcpts, rawMsg, pol, env)
+		permanentFails = append(permanentFails, perm...)
+		if err == nil {
+			return permanentFails, relayed, nil
+		}
+		// A recipient one host refused for good is not offered to the next.
+		rcpts = slices.DeleteFunc(slices.Clone(rcpts), func(a string) bool { return slices.Contains(perm, a) })
+		lastErr = err
+		r.logger.Warn("relay: MX attempt failed, trying next", "host", host, "error", err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return permanentFails, nil, fmt.Errorf("all MX hosts failed for %s: %w", domain, lastErr)
 }
 
 // lookupMXHosts resolves a recipient domain's MX hosts (preference order) and
@@ -193,45 +283,64 @@ func (r *Relay) lookupMXHosts(ctx context.Context, domain string) ([]string, boo
 		return r.mxLookup(ctx, domain)
 	}
 	if r.dane != nil {
-		if hosts, secure := r.dane.secureMX(ctx, domain); len(hosts) > 0 {
-			return hosts, secure, nil
+		hosts, secure, err := r.dane.secureMX(ctx, domain)
+		if err != nil || secure {
+			return hosts, secure, err
 		}
+		// Unsigned: nothing vouches for that answer, so the resolver of this
+		// machine is asked as it is without DANE.
 	}
-	mxRecords, err := net.LookupMX(domain)
-	if err != nil {
-		return nil, false, err
+	mxRecords, err := net.DefaultResolver.LookupMX(ctx, domain)
+	hosts, err := mxHosts(domain, mxRecords, err)
+	return hosts, false, err
+}
+
+// mxHosts turns the answer to an MX query into the hosts to try, in preference
+// order. A domain without MX records is its own mail server (RFC 5321 section
+// 5.1). Go reports "no such record" as an error, the same one as for a name
+// that does not exist, which then fails when its address is looked up. Any
+// other error means that the records are not known, so nothing may be assumed.
+func mxHosts(domain string, mxRecords []*net.MX, err error) ([]string, error) {
+	var dnsErr *net.DNSError
+	if err != nil && (!errors.As(err, &dnsErr) || !dnsErr.IsNotFound) {
+		return nil, err
 	}
 	if len(mxRecords) == 0 {
-		return []string{domain}, false, nil
+		return []string{domain}, nil
 	}
 	sort.Slice(mxRecords, func(i, j int) bool { return mxRecords[i].Pref < mxRecords[j].Pref })
 	hosts := make([]string, 0, len(mxRecords))
 	for _, mx := range mxRecords {
 		hosts = append(hosts, strings.TrimSuffix(mx.Host, "."))
 	}
-	return hosts, false, nil
+	return hosts, nil
 }
 
 // tlsPolicyForMX derives the outbound TLS policy for an MX host, giving DANE
-// precedence over MTA-STS (RFC 7672 / RFC 8461 §2).
-func (r *Relay) tlsPolicyForMX(ctx context.Context, domain, host string, mxSecure bool) deliveryTLSPolicy {
+// precedence over MTA-STS (RFC 7672 / RFC 8461 §2). With an error the host must
+// not be used: whether DANE applies to it is not known.
+func (r *Relay) tlsPolicyForMX(ctx context.Context, domain, host string, mxSecure bool) (deliveryTLSPolicy, error) {
 	if mxSecure {
-		if tlsa := r.tlsaRecords(ctx, host); len(tlsa) > 0 {
+		tlsa, err := r.tlsaRecords(ctx, host)
+		if err != nil {
+			return deliveryTLSPolicy{}, fmt.Errorf("TLSA lookup for %s: %w", host, err)
+		}
+		if len(tlsa) > 0 {
 			r.logger.Debug("relay: DANE TLSA present, pinning MX certificate", "domain", domain, "host", host, "records", len(tlsa))
-			return deliveryTLSPolicy{requireTLS: true, mxAuthorized: true, daneTLSA: tlsa}
+			return deliveryTLSPolicy{requireTLS: true, mxAuthorized: true, daneTLSA: tlsa, daneDomain: domain}, nil
 		}
 	}
-	return r.mtaStsPolicyForMX(ctx, domain, host)
+	return r.mtaStsPolicyForMX(ctx, domain, host), nil
 }
 
 // tlsaRecords returns the DNSSEC-secure TLSA records for an MX host; nil when
 // DANE is not enabled.
-func (r *Relay) tlsaRecords(ctx context.Context, host string) []*dns.TLSA {
+func (r *Relay) tlsaRecords(ctx context.Context, host string) ([]*dns.TLSA, error) {
 	if r.tlsaLookup != nil {
 		return r.tlsaLookup(ctx, host)
 	}
 	if r.dane == nil {
-		return nil
+		return nil, nil
 	}
 	return r.dane.tlsaFor(ctx, host)
 }
@@ -251,10 +360,30 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 		host = addr
 	}
 
-	conn, err := net.DialTimeout("tcp", addr, 30*time.Second)
+	setup, cancelSetup := context.WithTimeout(ctx, setupLimit(len(recipients)))
+	defer cancelSetup()
+	dialer := r.mxDialer
+	if pol.smarthost {
+		dialer = &net.Dialer{Timeout: 30 * time.Second}
+	} else if host == "" {
+		return nil, nil, fmt.Errorf("connecting to %s: %w", addr, netx.ErrNoMXHost)
+	}
+	conn, err := dialer.DialContext(setup, "tcp", addr)
+	if errors.Is(err, netx.ErrForbiddenAddress) {
+		r.logger.Warn("relay: mail server has a private address, not connecting (smtp.relay.allow_private_networks permits it)", "host", host)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to %s: %w", addr, err)
 	}
+	// Closing the connection is what ends a read or write in progress, both when
+	// the setup takes too long and when ctx ends.
+	stopSetup := context.AfterFunc(setup, func() { _ = conn.Close() })
+	defer stopSetup()
+	defer func() {
+		if errors.Is(err, net.ErrClosed) {
+			err = fmt.Errorf("%s took too long: %w", addr, err)
+		}
+	}()
 
 	// wire is the connection the SMTP client ends up speaking over: conn, or
 	// the TLS connection wrapped around it once STARTTLS completes.
@@ -291,7 +420,7 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 		tlsa := pol.daneTLSA
 		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- authenticated by DANE TLSA below
 		tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
-			if tlsaMatches(tlsa, cs.PeerCertificates) {
+			if tlsaMatches(tlsa, cs.PeerCertificates, host, pol.daneDomain) {
 				return nil
 			}
 			return fmt.Errorf("DANE: certificate for %s matches no TLSA record", host)
@@ -329,8 +458,9 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 		return nil, nil, fmt.Errorf("EHLO %s to %s: %w", helo, addr, err)
 	}
 
-	// Authenticate if credentials are configured.
-	hasCreds := r.cfg != nil && r.cfg.Username != ""
+	// Authenticate if credentials are configured, and only to the smarthost they
+	// are for.
+	hasCreds := pol.smarthost && r.cfg != nil && r.cfg.Username != ""
 	allowInsecure := r.cfg != nil && r.cfg.AllowInsecureAuth
 	send, authErr := shouldSendAuth(tlsCompleted, hasCreds, allowInsecure)
 	if authErr != nil {
@@ -387,11 +517,17 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 
 	// If all recipients failed permanently, no need to send DATA.
 	if len(permanentFails) == len(recipients) {
-		if err := client.Quit(); err != nil {
-			return permanentFails, nil, fmt.Errorf("smtp quit after permanent recipient failures: %w", err)
-		}
+		r.quit(client, addr)
 		return permanentFails, nil, nil
 	}
+
+	// The setup is over: from here the transfer has its own limit.
+	if !stopSetup() {
+		return permanentFails, nil, fmt.Errorf("delivering to %s: %w", addr, context.Cause(setup))
+	}
+	transfer, cancelTransfer := context.WithTimeout(ctx, hostTransferTime)
+	defer cancelTransfer()
+	defer context.AfterFunc(transfer, func() { _ = conn.Close() })()
 
 	wc, err := client.Data()
 	if err != nil {
@@ -412,11 +548,17 @@ func (r *Relay) sendToHostOpts(ctx context.Context, addr, from string, recipient
 		relayedNoDSN = env.wantsSuccess(accepted)
 	}
 
-	if err := client.Quit(); err != nil {
-		return permanentFails, nil, fmt.Errorf("smtp quit: %w", err)
-	}
+	r.quit(client, addr)
 	r.logger.Debug("relay: delivered", "host", addr, "from", from, "recipients", len(recipients)-len(permanentFails))
 	return permanentFails, relayedNoDSN, nil
+}
+
+// quit ends the session. The remote has already answered for every recipient, so
+// a failure here changes nothing: treating it as one would send the message again.
+func (r *Relay) quit(client *gosmtp.Client, addr string) {
+	if err := client.Quit(); err != nil {
+		r.logger.Debug("relay: QUIT failed after the message was handled", "host", addr, "error", err)
+	}
 }
 
 // needsSMTPUTF8 reports whether a transaction carries UTF-8 in the envelope

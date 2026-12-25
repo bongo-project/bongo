@@ -57,7 +57,7 @@ func newRelayedWorker(t *testing.T, relay messageRelay) (*Worker, *QueueStore, *
 
 func relayedTestMessage(t *testing.T, blobs *store.BlobStore, sender string, origin bongov1.OutboundOrigin, authenticated bool) *bongov1.OutboundMessage {
 	t.Helper()
-	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.com\r\nSubject: s\r\n\r\nHello"))
+	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.example\r\nSubject: s\r\n\r\nHello"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +65,11 @@ func relayedTestMessage(t *testing.T, blobs *store.BlobStore, sender string, ori
 		Id:                  "relayed-1",
 		SenderId:            "user-a",
 		SenderEmail:         sender,
-		Recipients:          []string{"bob@external.com"},
+		Recipients:          []string{"bob@external.example"},
 		BlobHash:            hash,
 		Origin:              origin,
 		SenderAuthenticated: authenticated,
-		RecipientDsn:        []*bongov1.RecipientDSN{{Address: "bob@external.com", Notify: mail.NotifySuccess}},
+		RecipientDsn:        []*bongov1.RecipientDSN{{Address: "bob@external.example", Notify: mail.NotifySuccess}},
 	}
 }
 
@@ -93,12 +93,12 @@ func TestWorkerRelayedReport(t *testing.T) {
 		err           error
 		want          int
 	}{
-		{"local sender, NOTIFY=SUCCESS to a non-DSN remote", "alice@example.com", local, false, []string{"bob@external.com"}, nil, 1},
-		{"authenticated forward (control)", "alice@example.com", fwd, true, []string{"bob@external.com"}, nil, 1},
+		{"local sender, NOTIFY=SUCCESS to a non-DSN remote", "alice@example.com", local, false, []string{"bob@external.example"}, nil, 1},
+		{"authenticated forward (control)", "alice@example.com", fwd, true, []string{"bob@external.example"}, nil, 1},
 		{"nothing relayed without DSN (control)", "alice@example.com", local, false, nil, nil, 0},
-		{"null sender", "", local, false, []string{"bob@external.com"}, nil, 0},
-		{"unauthenticated forward", "alice@example.com", fwd, false, []string{"bob@external.com"}, nil, 0},
-		{"delivery incomplete is retried, not reported", "alice@example.com", local, false, []string{"bob@external.com"}, context.DeadlineExceeded, 0},
+		{"null sender", "", local, false, []string{"bob@external.example"}, nil, 0},
+		{"unauthenticated forward", "alice@example.com", fwd, false, []string{"bob@external.example"}, nil, 0},
+		{"delivery incomplete is retried, not reported", "alice@example.com", local, false, []string{"bob@external.example"}, context.DeadlineExceeded, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -140,7 +140,7 @@ func TestWorkerNoReportForFailedRelayedReport(t *testing.T) {
 		{"ordinary message (control)", "alice@example.com", 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			relay := &dsnFakeRelay{permFails: []string{"bob@external.com"}}
+			relay := &dsnFakeRelay{permFails: []string{"bob@external.example"}}
 			w, qs, blobs, d := newRelayedWorker(t, relay)
 			msg := relayedTestMessage(t, blobs, tt.sender, bongov1.OutboundOrigin_OUTBOUND_ORIGIN_LOCAL, false)
 			msg.RecipientDsn = nil

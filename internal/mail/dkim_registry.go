@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 )
 
 // DKIMRegistry is a concurrency-safe mapping of lowercased From domain to
@@ -85,6 +86,13 @@ func (r *DKIMRegistry) Get(domain string) *DKIMSigner {
 //     message is returned unsigned (never dropped).
 //   - A nil *DKIMRegistry is valid and acts as a passthrough (no signing).
 func (r *DKIMRegistry) Sign(rawMsg []byte, logger *slog.Logger) ([]byte, error) {
+	return r.SignUntil(rawMsg, time.Time{}, logger)
+}
+
+// SignUntil is Sign with a signature that is not valid after expires; the zero
+// time means no expiry. It is for mail that repeats text an outsider chose, so
+// that a kept copy cannot be sent on for ever with this server's signature.
+func (r *DKIMRegistry) SignUntil(rawMsg []byte, expires time.Time, logger *slog.Logger) ([]byte, error) {
 	if r == nil {
 		return rawMsg, nil
 	}
@@ -106,7 +114,7 @@ func (r *DKIMRegistry) Sign(rawMsg []byte, logger *slog.Logger) ([]byte, error) 
 		return rawMsg, nil
 	}
 
-	signed, err := signer.Sign(rawMsg)
+	signed, err := signer.signUntil(rawMsg, expires)
 	if err != nil {
 		logger.Error("dkim: signing failed, sending unsigned",
 			"domain", fromDomain,

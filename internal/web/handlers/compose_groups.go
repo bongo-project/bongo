@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bongo-project/bongo/internal/i18n"
@@ -186,13 +187,48 @@ func (h *ComposeHandler) localUserSet(direct []string) map[string]bool {
 	return have
 }
 
-// groupIDsOf returns the ids of groups, for the loop header.
-func groupIDsOf(groups []expandedGroup) []string {
-	ids := make([]string, len(groups))
-	for i, g := range groups {
-		ids[i] = g.id
+// groupsReaching returns the groups userID is a member of.
+func groupsReaching(groups []expandedGroup, userID string) []expandedGroup {
+	return slices.DeleteFunc(slices.Clone(groups), func(g expandedGroup) bool {
+		return !slices.ContainsFunc(g.members, func(m composeMember) bool { return m.userID == userID })
+	})
+}
+
+// journalMembers lists, per group address, the member copies among members.
+func journalMembers(groups []expandedGroup, members []composeMember) map[string][]string {
+	out := map[string][]string{}
+	for _, m := range members {
+		for _, g := range groupsReaching(groups, m.userID) {
+			out[g.addr] = append(out[g.addr], m.addr)
+		}
 	}
-	return ids
+	return out
+}
+
+// stampMembers stores the copies of raw for members and returns the blob of
+// each user ID. A copy names the groups its member is reached through and no
+// other, which may have been addressed in Bcc; members with the same groups
+// share one blob.
+func (h *ComposeHandler) stampMembers(raw []byte, groups []expandedGroup, members []composeMember) (map[string]string, error) {
+	made := map[string]string{}
+	out := map[string]string{}
+	for _, m := range members {
+		var ids []string
+		for _, g := range groupsReaching(groups, m.userID) {
+			ids = append(ids, g.id)
+		}
+		key := strings.Join(ids, " ")
+		hash, ok := made[key]
+		if !ok {
+			var err error
+			if hash, err = h.putStamped(raw, ids); err != nil {
+				return nil, err
+			}
+			made[key] = hash
+		}
+		out[m.userID] = hash
+	}
+	return out, nil
 }
 
 // groupQuotaText is the refusal for a group none of whose members can take

@@ -59,6 +59,7 @@ type MessageDetail struct {
 	Tags             []TagInfo
 	AllTags          []TagInfo
 	Thread           []MessageDetail
+	ThreadMore       int // messages of the thread left out of Thread
 	// Invitation is the card for a message that carries an iTIP REQUEST or
 	// CANCEL; nil for every other message and for thread siblings.
 	Invitation *InvitationCard
@@ -147,6 +148,7 @@ templ MessagePage(msg MessageDetail, mailboxes []MailboxInfo) {
 		for _, threadMsg := range msg.Thread {
 			@ThreadMessageArticle(threadMsg, mailboxes, false)
 		}
+		@threadMore(msg.ThreadMore)
 		@quickReply(msg)
 	</div>
 }
@@ -158,8 +160,16 @@ templ MessagePaneContent(msg MessageDetail, mailboxes []MailboxInfo) {
 		for _, threadMsg := range msg.Thread {
 			@ThreadMessageArticle(threadMsg, mailboxes, true)
 		}
+		@threadMore(msg.ThreadMore)
 		@quickReply(msg)
 	</div>
+}
+
+// threadMore says how many messages of a long conversation are not shown.
+templ threadMore(n int) {
+	if n > 0 {
+		<p class="thread-more" role="note">{ fmt.Sprintf(t(ctx, "mail.threadMore"), n) }</p>
+	}
 }
 
 templ ThreadMessageArticle(msg MessageDetail, mailboxes []MailboxInfo, borderless bool) {
@@ -683,7 +693,7 @@ templ attachmentList(attachments []Attachment) {
 					<div class="attachment-preview">
 						<div
 							class="text-preview"
-							hx-get={ fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, att.ContentType) }
+							hx-get={ fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", att.Hash, url.QueryEscape(att.ContentType)) }
 							hx-trigger="load"
 							hx-swap="innerHTML"
 						>
@@ -826,7 +836,7 @@ func isTextType(ct string) bool {
 }
 
 func inlineBlobURL(hash, contentType string) string {
-	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, contentType)
+	return fmt.Sprintf("/mail/blob/%s?inline=1&ct=%s", hash, url.QueryEscape(contentType))
 }
 
 func formatSize(bytes int64) string {

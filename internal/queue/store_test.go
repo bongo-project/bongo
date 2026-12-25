@@ -49,7 +49,7 @@ func TestEnqueueAndGetReady(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-001",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 
@@ -79,7 +79,7 @@ func TestMarkDelivered(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-002",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -106,7 +106,7 @@ func TestMarkFailed(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-003",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -148,7 +148,7 @@ func TestMarkBounced(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-004",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -215,7 +215,7 @@ func TestStats(t *testing.T) {
 		msg := &bongov1.OutboundMessage{
 			Id:          fmt.Sprintf("msg-%d", i),
 			SenderEmail: "alice@example.com",
-			Recipients:  []string{"bob@external.com"},
+			Recipients:  []string{"bob@external.example"},
 			BlobHash:    "abc123",
 		}
 		if err := qs.Enqueue(msg); err != nil {
@@ -251,7 +251,7 @@ func TestStatsOldestPendingIgnoresRetryOrder(t *testing.T) {
 	}
 	for _, m := range msgs {
 		m.SenderEmail = "alice@example.com"
-		m.Recipients = []string{"bob@external.com"}
+		m.Recipients = []string{"bob@external.example"}
 		m.BlobHash = "abc123"
 		if err := qs.Enqueue(m); err != nil {
 			t.Fatalf("Enqueue %s: %v", m.Id, err)
@@ -276,7 +276,7 @@ func TestRetryNow(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-retry",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -312,7 +312,7 @@ func TestDeleteFromQueue(t *testing.T) {
 	msg := &bongov1.OutboundMessage{
 		Id:          "msg-del",
 		SenderEmail: "alice@example.com",
-		Recipients:  []string{"bob@external.com"},
+		Recipients:  []string{"bob@external.example"},
 		BlobHash:    "abc123",
 	}
 	if err := qs.Enqueue(msg); err != nil {

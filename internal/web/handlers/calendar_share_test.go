@@ -146,7 +146,7 @@ func (e *shareEnv) shared(t *testing.T, calID string) []string {
 }
 
 func (e *shareEnv) freeBusy(caller, target string) int {
-	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=9999999999", nil)
+	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+target+"&start=0&end=31622400", nil)
 	req = req.WithContext(middleware.WithUserContext(req.Context(), caller, caller+"@d.test"))
 	rr := httptest.NewRecorder()
 	e.h.FreeBusy(rr, req)

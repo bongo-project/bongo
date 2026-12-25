@@ -284,7 +284,7 @@ function initEventDrag() {
         form.set('end_time', newEnd.toString());
         if (block.dataset.owner) form.set('owner', block.dataset.owner);
 
-        fetch('/calendar/event/' + guid + '/reschedule', {
+        fetch('/calendar/event/' + encodeURIComponent(guid) + '/reschedule', {
           method: 'POST',
           body: form
         }).then(resp => {

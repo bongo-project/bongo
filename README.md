@@ -103,8 +103,7 @@ The short version:
 6. **First admin** (production does not auto-create one):
    ```bash
    docker compose exec bongo bongo user create \
-     --email you@example.com --password 'a-strong-password' --admin \
-     --session-secret "$BONGO_WEB_SESSION_SECRET"
+     --email you@example.com --admin     # asks for the password
    ```
 
 The full step-by-step — DNS zone, DKIM, certificate ordering, smarthost relay —

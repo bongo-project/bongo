@@ -1,13 +1,11 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/go-chi/chi/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/store"
@@ -105,8 +103,7 @@ func (h *TagsHandler) CreateTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
 	var req createTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -140,11 +137,10 @@ func (h *TagsHandler) CreateTag(w http.ResponseWriter, r *http.Request) {
 // Returns 200 OK with the updated tag.
 func (h *TagsHandler) UpdateTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	currentName := chi.URLParam(r, "name")
+	currentName := pathParam(r, "name")
 
 	var req updateTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -208,7 +204,7 @@ func (h *TagsHandler) UpdateTag(w http.ResponseWriter, r *http.Request) {
 // Removes the tag definition and strips the tag from all messages that carry it.
 func (h *TagsHandler) DeleteTag(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	name := chi.URLParam(r, "name")
+	name := pathParam(r, "name")
 
 	// Confirm the tag exists before doing anything.
 	if _, err := h.tags.GetTag(userID, name); err != nil {
@@ -336,6 +332,9 @@ func normaliseTagInput(name string) (string, error) {
 
 // normaliseTagInputs applies normaliseTagInput to each name.
 func normaliseTagInputs(names []string) ([]string, error) {
+	if len(names) > store.MaxTagsPerMessage {
+		return nil, fmt.Errorf("at most %d tags at a time", store.MaxTagsPerMessage)
+	}
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		folded, err := normaliseTagInput(name)

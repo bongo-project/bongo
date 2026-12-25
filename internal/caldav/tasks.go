@@ -2,6 +2,8 @@ package caldav
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	webdav "github.com/emersion/go-webdav"
 	"github.com/emersion/go-webdav/caldav"
 
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/icalevent"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
@@ -140,6 +143,9 @@ func (b *Backend) putTodo(t target, calendar *ical.Calendar, raw []byte, opts *c
 		}
 		existing = nil
 	}
+	if existing == nil && !store.ValidObjectName(guid) {
+		return nil, httpErr(http.StatusBadRequest, errObjectName)
+	}
 	// Create with a set guid is an upsert, so a PUT through a shared
 	// collection must not overwrite a task kept in another calendar. The
 	// answer is the same 403 a read share gives, so it does not confirm the
@@ -188,7 +194,7 @@ func (b *Backend) putTodo(t target, calendar *ical.Calendar, raw []byte, opts *c
 
 // getTask serves a task through the collection t names. found is false when
 // the guid is not a task this collection covers.
-func (b *Backend) getTask(t target) (obj *caldav.CalendarObject, found bool, err error) {
+func (b *Backend) getTask(ctx context.Context, t target) (obj *caldav.CalendarObject, found bool, err error) {
 	task, err := b.tasks.Get(t.keyOwner, t.guid)
 	if err != nil {
 		if errors.Is(err, store.ErrTaskNotFound) {
@@ -200,6 +206,9 @@ func (b *Backend) getTask(t target) (obj *caldav.CalendarObject, found bool, err
 	// through this one, and answers as if it did not exist.
 	if t.shared() && task.CalendarId != t.calendar {
 		return nil, false, nil
+	}
+	if err := davlimit.Charge(ctx, davlimit.Cost(task.IcalRaw)); err != nil {
+		return nil, false, err
 	}
 	obj, err = taskToCalendarObject(t.user, t.calSeg, task)
 	return obj, err == nil, err
@@ -231,29 +240,21 @@ func (b *Backend) deleteTask(t target) (handled bool, err error) {
 	return true, nil
 }
 
-// listTasks returns the tasks of the collection t names.
-func (b *Backend) listTasks(t target) ([]caldav.CalendarObject, error) {
-	tasks, err := b.tasks.ListAll(t.keyOwner)
-	if err != nil {
-		return nil, fmt.Errorf("listing tasks: %w", err)
-	}
-	var objects []caldav.CalendarObject
-	for _, task := range tasks {
-		if task.CalendarId != t.calendar {
-			continue
-		}
-		obj, err := taskToCalendarObject(t.user, t.calSeg, task)
-		if err != nil {
-			continue
-		}
-		objects = append(objects, *obj)
-	}
-	return objects, nil
-}
-
 // taskToCalendarObject converts a Task to a CalDAV object. The client's own
 // bytes are served when stored; a record without them is synthesised.
 func taskToCalendarObject(userID, calID string, t *bongov1.Task) (*caldav.CalendarObject, error) {
+	return taskObject(userID, calID, t, true)
+}
+
+// taskObject is taskToCalendarObject; decode is as for eventObject.
+func taskObject(userID, calID string, t *bongov1.Task, decode bool) (*caldav.CalendarObject, error) {
+	if !decode && len(t.IcalRaw) > 0 {
+		modTime := t.UpdatedAt
+		if modTime == 0 {
+			modTime = t.CreatedAt
+		}
+		return storedObject(objectPath(userID, cmp.Or(calID, t.CalendarId), t.Guid), modTime, t.IcalRaw, t.UpdatedAt), nil
+	}
 	var cal *ical.Calendar
 	if len(t.IcalRaw) > 0 {
 		if c, err := ical.NewDecoder(bytes.NewReader(t.IcalRaw)).Decode(); err == nil {
@@ -283,83 +284,56 @@ func taskToCalendarObject(userID, calID string, t *bongov1.Task) (*caldav.Calend
 	}, nil
 }
 
-// relaxTodoTimeRanges returns f with the time range removed from every VTODO
-// filter, and reports whether it removed any. go-webdav's time-range match
-// knows only VEVENT: a VTODO filter with a time range matches nothing, so the
-// range is dropped here and applied by todoInRange.
-func relaxTodoTimeRanges(f caldav.CompFilter) (caldav.CompFilter, bool) {
-	relaxed := false
-	if f.Name == ical.CompToDo && (!f.Start.IsZero() || !f.End.IsZero()) {
+// objectMatcher reports whether an object matches a calendar-query. name is the
+// component the object holds, and inRange tests one time range against it.
+type objectMatcher func(obj *caldav.CalendarObject, name string, inRange func(start, end time.Time) bool) (bool, error)
+
+// newObjectMatcher prepares the filter of query. go-webdav matches everything
+// but the time ranges of components: for a recurring component it lists every
+// occurrence in a range the client chose, and for a VTODO it knows none. The
+// ranges of the VEVENT or VTODO filters are tested here instead, against the
+// whole object. A range on any other component (a VALARM) is not tested, so
+// the answer may hold more than was asked for; the client filters further.
+func newObjectMatcher(query *caldav.CalendarQuery) objectMatcher {
+	ranges := map[string][][2]time.Time{}
+	filter := takeTimeRanges(query.CompFilter, ranges)
+	return func(obj *caldav.CalendarObject, name string, inRange func(start, end time.Time) bool) (bool, error) {
+		ok, err := caldav.Match(filter, obj)
+		if err != nil || !ok {
+			return false, err
+		}
+		for _, r := range ranges[name] {
+			if !inRange(r[0], r[1]) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+}
+
+// takeTimeRanges returns f without the time ranges of its component filters and
+// adds them to ranges by component name.
+func takeTimeRanges(f caldav.CompFilter, ranges map[string][][2]time.Time) caldav.CompFilter {
+	if !f.Start.IsZero() || !f.End.IsZero() {
+		ranges[f.Name] = append(ranges[f.Name], [2]time.Time{f.Start, f.End})
 		f.Start, f.End = time.Time{}, time.Time{}
-		relaxed = true
 	}
-	if len(f.Comps) > 0 {
-		comps := make([]caldav.CompFilter, len(f.Comps))
-		for i, c := range f.Comps {
-			var r bool
-			comps[i], r = relaxTodoTimeRanges(c)
-			relaxed = relaxed || r
-		}
-		f.Comps = comps
+	comps := make([]caldav.CompFilter, len(f.Comps))
+	for i, c := range f.Comps {
+		comps[i] = takeTimeRanges(c, ranges)
 	}
-	return f, relaxed
+	f.Comps = comps
+	return f
 }
 
-// todoRanges collects the time ranges of the VTODO filters in f.
-func todoRanges(f caldav.CompFilter) [][2]time.Time {
-	var out [][2]time.Time
-	if f.Name == ical.CompToDo && (!f.Start.IsZero() || !f.End.IsZero()) {
-		out = append(out, [2]time.Time{f.Start, f.End})
-	}
-	for _, c := range f.Comps {
-		out = append(out, todoRanges(c)...)
-	}
-	return out
-}
-
-// filterTodoObjects applies the original query to objects: the library
-// matches everything but VTODO time ranges, which are applied here. An object
-// without a VTODO is not affected by a VTODO range.
-func filterTodoObjects(query *caldav.CalendarQuery, objects []caldav.CalendarObject) ([]caldav.CalendarObject, error) {
-	relaxed, any := relaxTodoTimeRanges(query.CompFilter)
-	if !any {
-		return caldav.Filter(query, objects)
-	}
-	q := *query
-	q.CompFilter = relaxed
-	matched, err := caldav.Filter(&q, objects)
-	if err != nil {
-		return nil, err
-	}
-	ranges := todoRanges(query.CompFilter)
-	var out []caldav.CalendarObject
-	for _, o := range matched {
-		if todoObjectInRanges(o.Data, ranges) {
-			out = append(out, o)
-		}
-	}
-	return out, nil
-}
-
-func todoObjectInRanges(cal *ical.Calendar, ranges [][2]time.Time) bool {
-	if cal == nil {
-		return false
-	}
-	hasTodo := false
+// todoObjectInRange reports whether a VTODO of cal lies in the range.
+func todoObjectInRange(cal *ical.Calendar, start, end time.Time) bool {
 	for _, c := range cal.Children {
-		if c.Name != ical.CompToDo {
-			continue
-		}
-		hasTodo = true
-		inAll := true
-		for _, r := range ranges {
-			inAll = inAll && todoInRange(c, r[0], r[1])
-		}
-		if inAll {
+		if c.Name == ical.CompToDo && todoInRange(c, start, end) {
 			return true
 		}
 	}
-	return !hasTodo
+	return false
 }
 
 // todoInRange is the RFC 4791 9.9 time-range test for a VTODO. A zero end is

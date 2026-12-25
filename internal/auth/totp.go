@@ -2,8 +2,10 @@ package auth
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/pquerna/otp"
@@ -64,7 +66,7 @@ func ValidateTOTPStep(secret, code string, now time.Time, lastStep int64) (int64
 
 // GenerateRecoveryCodes generates recovery codes.
 // Returns plaintext codes (for display) and bcrypt hashes (for storage).
-// Each code has the format XXXX-XXXX using alphanumeric characters.
+// Each code has the format XXXXXXXX-XXXXXXXX using alphanumeric characters.
 func GenerateRecoveryCodes(count int) ([]string, []string, error) {
 	plaintext := make([]string, count)
 	hashed := make([]string, count)
@@ -88,18 +90,41 @@ func GenerateRecoveryCodes(count int) ([]string, []string, error) {
 }
 
 // ValidateRecoveryCode checks a plaintext code against stored bcrypt hashes.
-// Returns whether it matched and the index of the match (for removal).
-// Returns (false, -1) when no match is found.
-func ValidateRecoveryCode(hashedCodes []string, code string) (bool, int) {
+// Returns whether it matched and the index of the match (for removal), or
+// (false, -1) when no match is found. A code that does not have the form of a
+// recovery code, a mistyped TOTP code for example, costs no comparison. The
+// error is ErrBusy when the node had no free slot for a comparison; the code
+// was then not judged.
+func ValidateRecoveryCode(hashedCodes []string, code string) (bool, int, error) {
+	if !isRecoveryCode(code) {
+		return false, -1, nil
+	}
 	for i, h := range hashedCodes {
-		if err := bcrypt.CompareHashAndPassword([]byte(h), []byte(code)); err == nil {
-			return true, i
+		err := compareGated([]byte(h), []byte(code))
+		if err == nil {
+			return true, i, nil
+		}
+		if errors.Is(err, ErrBusy) {
+			return false, -1, ErrBusy
 		}
 	}
-	return false, -1
+	return false, -1, nil
 }
 
-// generateRecoveryCode produces a single random code in XXXX-XXXX format.
+// isRecoveryCode reports whether code has the form generateRecoveryCode makes.
+func isRecoveryCode(code string) bool {
+	if len(code) != 2*recoveryCodeLen+1 || code[recoveryCodeLen] != '-' {
+		return false
+	}
+	for i := range len(code) {
+		if i != recoveryCodeLen && strings.IndexByte(recoveryCodeChars, code[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// generateRecoveryCode produces a single random code in XXXXXXXX-XXXXXXXX format.
 func generateRecoveryCode() (string, error) {
 	charCount := big.NewInt(int64(len(recoveryCodeChars)))
 	buf := make([]byte, recoveryCodeLen*2)

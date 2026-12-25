@@ -77,7 +77,7 @@ var backupSearchCmd = &cobra.Command{
 func init() {
 	addControlFlags := func(c *cobra.Command) {
 		c.Flags().StringVar(&userHTTPAddr, "http-addr", "http://127.0.0.1:8081", "URL of the running node's control listener (server.control_addr)")
-		c.Flags().StringVar(&userSessionSecret, "session-secret", "", "web.session_secret of the node, required to authenticate the internal request (falls back to BONGO_WEB_SESSION_SECRET)")
+		addSessionSecretFlags(c.Flags(), &userSessionSecret)
 	}
 	addControlFlags(backupUserCmd)
 	backupUserCmd.Flags().StringVar(&backupTo, "to", "", "Backup directory on the server (absolute path, required)")

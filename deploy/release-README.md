@@ -32,8 +32,8 @@ Dev mode needs no configuration. It uses a temporary data directory (deleted on 
 `admin@localhost` with the password `admin`, and listens on non-privileged ports.
 
 Open <http://localhost:8080> and log in as `admin@localhost` / `admin`. Dev mode serves the web
-interface over plain HTTP, so the password crosses the network unencrypted. Use it for evaluation
-on a trusted machine only; a real installation serves the web interface over TLS.
+interface over plain HTTP and listens on this computer only (`INSTALL.md` says how to reach it from
+another one). Use it for evaluation only; a real installation serves the web interface over TLS.
 
 | Protocol | Port |
 |---|---|

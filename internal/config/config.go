@@ -228,7 +228,7 @@ type RaftConfig struct {
 	// DataDir is where the Raft state was meant to live. The running server does
 	// not read it today; only the backup lists it.
 	DataDir string `hcl:"data_dir,optional" mapstructure:"data_dir"`
-	// Port is the TCP port of the Raft transport.
+	// Port is the TCP port of the Raft transport. A server without peers does not open it.
 	Port int `hcl:"port,optional" mapstructure:"port"`
 	// SnapshotThreshold is how many committed Raft log entries trigger a snapshot.
 	SnapshotThreshold int `hcl:"snapshot_threshold,optional" mapstructure:"snapshot_threshold"`
@@ -595,11 +595,12 @@ type SMTPLimits struct {
 	// FloodThreshold is how many messages one sender may submit per hour before
 	// the flood limiter refuses more. 0 or below disables it.
 	FloodThreshold int `hcl:"flood_threshold,optional" mapstructure:"flood_threshold"`
-	// MessagesPerMinute caps accepted inbound messages per source IP per minute.
-	// 0 disables the limit.
+	// MessagesPerMinute caps accepted inbound messages per source IP per minute
+	// (an IPv6 /64 counts as one, a /48 gets eight times the limit). 0 disables the limit.
 	MessagesPerMinute int `hcl:"messages_per_minute,optional" mapstructure:"messages_per_minute"`
-	// MaxConnectionsPerIP caps concurrent SMTP connections from a single source IP.
-	// 0 disables the limit.
+	// MaxConnectionsPerIP caps concurrent SMTP connections from a single source IP
+	// (an IPv6 /64 counts as one, a /48 gets eight times the limit), from the
+	// moment they connect. 0 disables the limit.
 	MaxConnectionsPerIP int `hcl:"max_connections_per_ip,optional" mapstructure:"max_connections_per_ip"`
 	// OutboundMessagesPerMinute caps accepted authenticated-submission messages
 	// per user per minute, bounding damage from a single compromised account.
@@ -615,7 +616,7 @@ type SMTPLimits struct {
 	// to group addresses per hour, apart from outbound_recipients_per_hour (a
 	// group member is a local recipient, not an external one). Authenticated
 	// submission and web compose count per account, mail from the internet per
-	// source IP (a trusted upstream relay puts every sender on one key). 0
+	// source IP or IPv6 /64 (a trusted upstream relay puts every sender on one key). 0
 	// disables the limit; negative values are refused. The count is in memory
 	// and per node: a restart resets it and with N nodes the effective ceiling
 	// is N times this value. Values below the 1000-member group maximum make a
@@ -655,8 +656,17 @@ type SMTPRelay struct {
 	DANEEnabled bool `hcl:"dane_enabled,optional" mapstructure:"dane_enabled"`
 	// DNSSECResolver is the recursive resolver (host:port) used for DANE TLSA
 	// lookups. Records are validated in-process, so the resolver is trusted only
-	// to deliver data, not to validate. Defaults to 1.1.1.1:53 when empty.
+	// to deliver data, not to validate. It must pass DNSSEC records on: when an
+	// answer can be shown to be neither signed nor unsigned, delivery to that
+	// domain is deferred. Defaults to 1.1.1.1:53 when empty.
 	DNSSECResolver string `hcl:"dnssec_resolver,optional" mapstructure:"dnssec_resolver"`
+	// AllowPrivateNetworks lets direct MX delivery and MTA-STS policy fetches
+	// connect to private, loopback and other non-public addresses. The
+	// recipient's domain chooses those hosts, so by default only public
+	// addresses are used and other mail servers are refused. Set it when mail
+	// servers of your own domains resolve to addresses inside your network. The
+	// smarthost in host is not affected.
+	AllowPrivateNetworks bool `hcl:"allow_private_networks,optional" mapstructure:"allow_private_networks"`
 }
 
 type SMTPDKIMConfig struct {
@@ -686,7 +696,8 @@ type IMAPConfig struct {
 	// each get their own cap, as SMTP does). 0 or below means the default, 1024.
 	MaxConnections int `hcl:"max_connections,optional" mapstructure:"max_connections"`
 	// MaxConnectionsPerIP caps concurrent connections from one source IP across
-	// both listeners. 0 disables it. Behind a TCP proxy without proxy_protocol
+	// both listeners (an IPv6 /64 counts as one, a /48 gets eight times the
+	// limit). 0 disables it. Behind a TCP proxy without proxy_protocol
 	// every client shares the proxy's IP, so set this to 0 or a high value.
 	MaxConnectionsPerIP int `hcl:"max_connections_per_ip,optional" mapstructure:"max_connections_per_ip"`
 	// OtherUsersPrefix and SharedPrefix are the NAMESPACE prefixes for other
@@ -750,7 +761,8 @@ type POP3Config struct {
 	// each get their own cap, as SMTP does). 0 or below means the default, 1024.
 	MaxConnections int `hcl:"max_connections,optional" mapstructure:"max_connections"`
 	// MaxConnectionsPerIP caps concurrent connections from one source IP across
-	// both listeners. 0 disables it. Behind a TCP proxy without proxy_protocol
+	// both listeners (an IPv6 /64 counts as one, a /48 gets eight times the
+	// limit). 0 disables it. Behind a TCP proxy without proxy_protocol
 	// every client shares the proxy's IP, so set this to 0 or a high value.
 	MaxConnectionsPerIP int `hcl:"max_connections_per_ip,optional" mapstructure:"max_connections_per_ip"`
 }
@@ -1428,6 +1440,9 @@ func (c *Config) Validate() error {
 	if err := c.validateACME(); err != nil {
 		return err
 	}
+	if err := c.validateWebTLS(); err != nil {
+		return err
+	}
 	if err := c.validateUpdateCheck(); err != nil {
 		return err
 	}
@@ -1718,7 +1733,9 @@ type QueueConfig struct {
 	// MaxLifetime.
 	DelayWarningAfter string `hcl:"delay_warning_after,optional" mapstructure:"delay_warning_after"`
 	// Concurrency is the number of simultaneous outbound deliveries, 1 to 64.
-	// Zero means unset (5): a queue block replaces the defaults wholesale.
+	// Zero means unset (5): a queue block replaces the defaults wholesale. One
+	// sender, and one recipient domain, gets at most half of them (rounded up),
+	// so slow mail servers cannot hold up everybody's mail.
 	Concurrency int `hcl:"concurrency,optional" mapstructure:"concurrency"`
 }
 
@@ -2224,12 +2241,16 @@ func Load(v *viper.Viper) (*Config, error) {
 	return cfg, err
 }
 
+// devBindAddr is where the dev role listens when nothing sets a bind address.
+const devBindAddr = "127.0.0.1"
+
 // ApplyOverrides applies the flag and environment overrides held by v onto
 // cfg, in place: BONGO_* env vars bind through viper, then role, bind, join,
 // log-level and web.session_secret replace the file values when set. Startup
 // and the config reloader both call it so the precedence (CLI flags > env >
-// file > defaults) cannot drift between them. v is not goroutine-safe.
-func ApplyOverrides(v *viper.Viper, cfg *Config) {
+// file > defaults) cannot drift between them. fileKeys names the keys the file
+// set. v is not goroutine-safe.
+func ApplyOverrides(v *viper.Viper, cfg *Config, fileKeys FileKeys) {
 	// Override from env vars (BONGO_SERVER_ROLE, etc.)
 	v.SetEnvPrefix("BONGO")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
@@ -2241,6 +2262,11 @@ func ApplyOverrides(v *viper.Viper, cfg *Config) {
 	}
 	if v.IsSet("bind") {
 		cfg.Server.BindAddr = v.GetString("bind")
+	} else if cfg.Server.Role == "dev" && !fileKeys["server.bind_addr"] {
+		// Dev mode has an administrator whose password is in the
+		// documentation, so only this computer reaches it unless told
+		// otherwise.
+		cfg.Server.BindAddr = devBindAddr
 	}
 	if v.IsSet("join") {
 		cfg.Cluster.Join = strings.Split(v.GetString("join"), ",")
@@ -2303,7 +2329,7 @@ func LoadWithDiscoveryKeys(v *viper.Viper) (*Config, string, FileStamp, FileKeys
 		cfg, stamp, keys = fileCfg, st, fk
 	}
 
-	ApplyOverrides(v, cfg)
+	ApplyOverrides(v, cfg, keys)
 
 	return cfg, configFile, stamp, keys, nil
 }

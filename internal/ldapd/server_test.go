@@ -36,12 +36,16 @@ type fakeBackend struct {
 	features []string
 	lists    atomic.Int32
 	busy     atomic.Bool // password-check gate saturated
+	checks   atomic.Int32
+	delay    atomic.Int64 // nanoseconds a password check takes
 }
 
 func (f *fakeBackend) AuthenticateProtocolUncached(feature, username, password string) (string, *bongov1.UserProfile, string, error) {
 	if f.busy.Load() {
 		return "", nil, "", auth.ErrBusy
 	}
+	f.checks.Add(1)
+	time.Sleep(time.Duration(f.delay.Load()))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.features = append(f.features, feature)
@@ -1164,4 +1168,41 @@ func TestDirectoryHangAnswersUnavailableAndCloseReturns(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("Close did not return while the source hangs")
 	}
+}
+
+// Binds sent at the same moment share one budget of guesses.
+func TestBindParallelGuessesShareTheBudget(t *testing.T) {
+	ts := startServer(t, Settings{})
+	ts.backend.delay.Store(int64(20 * time.Millisecond))
+	var conns []*ldap.Conn
+	for range 20 {
+		conns = append(conns, ts.dialTLS(t))
+	}
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Go(func() { _ = c.Bind("alice@example.org", "bad") })
+	}
+	wg.Wait()
+	if n := ts.backend.checks.Load(); n != maxAuthFailures {
+		t.Fatalf("%d passwords checked, want %d", n, maxAuthFailures)
+	}
+}
+
+// Requests refused for want of a bind do not keep the connection open.
+func TestUnboundConnectionEndsWhateverItSends(t *testing.T) {
+	const reqTimeout = 200 * time.Millisecond
+	ts := startServer(t, Settings{IdleTimeout: time.Hour, RequestTimeout: reqTimeout, RequestsPerSecond: 1000})
+	c := ts.dialTLS(t)
+	start := time.Now()
+	for time.Since(start) < 10*time.Second {
+		_, err := search(c, "dc=example,dc=org", ldap.ScopeWholeSubtree, 0, "(mail=a*)", false)
+		if code(err) != ldap.LDAPResultInsufficientAccessRights {
+			if d := time.Since(start); d < reqTimeout {
+				t.Fatalf("closed after %v, before the request timeout", d)
+			}
+			return
+		}
+		time.Sleep(reqTimeout / 10)
+	}
+	t.Fatal("an unbound connection stayed open as long as it kept asking")
 }

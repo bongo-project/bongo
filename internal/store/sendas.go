@@ -31,8 +31,11 @@ func CanSendAs(as *AddressStore, userID, primaryEmail, addr string) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("send-as lookup %q: %w", addr, err)
 	}
-	if !ok || rec.Kind == AddressKindGroup || rec.UserId == userID || !rec.CanSend || !rec.Verified {
+	if !ok || rec.UserId == userID {
 		return false, nil
+	}
+	if usable, err := as.sendable(addr, rec); err != nil || !usable {
+		return false, err
 	}
 	// A shared inbox's address is open to its members. The member list is read
 	// from the account's profile on every call; folder rights never count.
@@ -59,12 +62,32 @@ func CanSendAsOwn(as *AddressStore, userID, primaryEmail, addr string) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("send-as lookup %q: %w", addr, err)
 	}
-	// A group address is never a sender: a group record has no owner, and
-	// the kind is checked explicitly so that stays true if that changes.
-	if ok && rec.Kind == AddressKindGroup {
+	if !ok || rec.UserId != userID {
 		return false, nil
 	}
-	return ok && rec.UserId == userID && rec.CanSend && rec.Verified, nil
+	return as.sendable(addr, rec)
+}
+
+// sendable reports whether rec allows its owner to send as addr.
+//
+// A group address is never a sender: a group record has no owner, and the kind
+// is checked explicitly so that stays true if that changes.
+//
+// An identity is a claim its owner proved once, by reading a code mailed to the
+// address, while the domain was hosted elsewhere. Once the domain is hosted
+// here its administrators decide who may use its addresses, so the claim ends.
+func (as *AddressStore) sendable(addr string, rec *bongov1.AddressRecord) (bool, error) {
+	if rec.Kind == AddressKindGroup || !rec.CanSend || !rec.Verified {
+		return false, nil
+	}
+	if rec.Kind != AddressKindIdentity || as.pebble == nil {
+		return true, nil
+	}
+	hosted, err := DomainHosted(as.pebble, addr[strings.LastIndexByte(addr, '@')+1:])
+	if err != nil {
+		return false, fmt.Errorf("send-as lookup %q: %w", addr, err)
+	}
+	return !hosted, nil
 }
 
 // SendAsPolicy adapts CanSendAs for the SMTP submission path. The primary

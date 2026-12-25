@@ -15,13 +15,13 @@ func TestTOTPSetupCookie_NotASession(t *testing.T) {
 	h := NewSecurityHandler(nil, nil, nil, secret)
 
 	rec := httptest.NewRecorder()
-	h.setTOTPPendingCookie(rec, "JBSWY3DPEHPK3PXP")
+	h.setTOTPPendingCookie(rec, "JBSWY3DPEHPK3PXP", "u1", "e1")
 	setup := rec.Result().Cookies()[0]
 
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(setup)
-	if got, err := h.getTOTPPendingCookie(req); err != nil || got != "JBSWY3DPEHPK3PXP" {
-		t.Fatalf("round trip: got %q, %v", got, err)
+	if got, err := h.getTOTPPendingCookie(req); err != nil || got.Secret != "JBSWY3DPEHPK3PXP" || got.UserID != "u1" || got.Epoch != "e1" {
+		t.Fatalf("round trip: got %+v, %v", got, err)
 	}
 
 	for _, live := range []middleware.LiveSessionState{{Found: true, Epoch: "e1"}, {Found: true}, {}} {

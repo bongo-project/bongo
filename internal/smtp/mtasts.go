@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bongo-project/bongo/internal/netx"
 )
 
 // MTA-STS policy modes (RFC 8461 §3.2).
@@ -22,9 +24,16 @@ const (
 const (
 	// mtaSTSMaxPolicyBytes bounds the fetched policy body.
 	mtaSTSMaxPolicyBytes = 64 * 1024
-	// mtaSTSMaxCacheTTL caps how long a policy is trusted before re-validation,
-	// regardless of a larger published max_age (defence-in-depth revalidation).
-	mtaSTSMaxCacheTTL = 7 * 24 * time.Hour
+	// mtaSTSRefresh is how long a policy is used before it is fetched again,
+	// even when its id has not changed.
+	mtaSTSRefresh = 7 * 24 * time.Hour
+	// mtaSTSMaxAge caps the published max_age (RFC 8461 section 3.2): how long a
+	// policy stays in force when it cannot be fetched again.
+	mtaSTSMaxAge = 31557600 * time.Second
+	// mtaSTSRetryFetch is how long a failed fetch is remembered.
+	mtaSTSRetryFetch = 5 * time.Minute
+	// mtaSTSMaxDomains bounds the cache.
+	mtaSTSMaxDomains = 10000
 )
 
 // MTASTSPolicy is a parsed MTA-STS policy for a recipient domain.
@@ -56,10 +65,17 @@ func (p *MTASTSPolicy) MXMatches(host string) bool {
 	return false
 }
 
+// mtaSTSEntry is what is known about one domain. policy is nil when only a
+// failed fetch is remembered.
 type mtaSTSEntry struct {
 	policy  *MTASTSPolicy
 	id      string
-	expires time.Time
+	refresh time.Time // fetch again from then on
+	expires time.Time // do not use the policy any more
+
+	failedID   string // the last fetch failed for this id
+	failedErr  error
+	retryFetch time.Time
 }
 
 // MTASTSCache discovers, fetches, and caches MTA-STS policies per recipient
@@ -75,38 +91,73 @@ type MTASTSCache struct {
 
 // NewMTASTSCache creates a cache backed by the system resolver and a
 // WebPKI-validating HTTPS client.
-func NewMTASTSCache() *MTASTSCache {
+// allowPrivate lets policy hosts be on private addresses.
+func NewMTASTSCache(allowPrivate bool) *MTASTSCache {
+	client := netx.NewMTASTSClient(allowPrivate)
 	return &MTASTSCache{
 		entries: make(map[string]mtaSTSEntry),
 		lookupTXT: func(ctx context.Context, name string) ([]string, error) {
 			return net.DefaultResolver.LookupTXT(ctx, name)
 		},
-		fetch: httpsFetchMTASTSPolicy,
-		now:   time.Now,
+		fetch: func(ctx context.Context, url string) (string, error) {
+			return fetchMTASTSPolicy(ctx, client, url)
+		},
+		now: time.Now,
 	}
 }
 
 // PolicyFor returns the recipient domain's active MTA-STS policy, or nil if the
-// domain publishes none. A domain that advertises MTA-STS (via the _mta-sts TXT
-// record) but whose policy cannot be fetched or parsed returns an error so the
-// caller can decide how strict to be; a domain with no TXT record returns
-// (nil, nil).
+// domain publishes none. A policy that was fetched before stays in force until
+// its max_age ends, whatever DNS says: when the _mta-sts record cannot be found
+// or a newer policy cannot be fetched, the cached one is used (RFC 8461 section
+// 3.3). Without a cached policy, a domain that advertises MTA-STS but whose
+// policy cannot be fetched or parsed returns an error so the caller can decide
+// how strict to be.
 func (c *MTASTSCache) PolicyFor(ctx context.Context, domain string) (*MTASTSPolicy, error) {
 	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
-
 	id := c.stsRecordID(ctx, domain)
-	if id == "" {
-		return nil, nil // domain does not advertise MTA-STS
-	}
 
 	c.mu.Lock()
-	ent, ok := c.entries[domain]
-	fresh := ok && ent.id == id && c.now().Before(ent.expires)
+	ent := c.entries[domain]
+	now := c.now()
 	c.mu.Unlock()
-	if fresh {
+	if !now.Before(ent.expires) {
+		ent.policy, ent.id = nil, ""
+	}
+	if id == "" || ent.policy != nil && ent.id == id && now.Before(ent.refresh) {
 		return ent.policy, nil
 	}
+	if ent.failedID == id && now.Before(ent.retryFetch) {
+		return ent.fallback()
+	}
 
+	policy, err := c.fetchPolicy(ctx, domain)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ent.policy, err // our own deadline says nothing about the domain
+		}
+		ent.failedID, ent.failedErr, ent.retryFetch = id, err, now.Add(mtaSTSRetryFetch)
+		c.put(domain, ent)
+		return ent.fallback()
+	}
+	age := time.Duration(min(policy.MaxAge, int(mtaSTSMaxAge/time.Second))) * time.Second
+	if age <= 0 {
+		age = time.Hour
+	}
+	c.put(domain, mtaSTSEntry{policy: policy, id: id, refresh: now.Add(min(age, mtaSTSRefresh)), expires: now.Add(age)})
+	return policy, nil
+}
+
+// fallback is the answer after a failed fetch: the policy still in force, or
+// else the error.
+func (e mtaSTSEntry) fallback() (*MTASTSPolicy, error) {
+	if e.policy != nil {
+		return e.policy, nil
+	}
+	return nil, e.failedErr
+}
+
+func (c *MTASTSCache) fetchPolicy(ctx context.Context, domain string) (*MTASTSPolicy, error) {
 	body, err := c.fetch(ctx, "https://mta-sts."+domain+"/.well-known/mta-sts.txt")
 	if err != nil {
 		return nil, fmt.Errorf("mta-sts: fetch policy for %s: %w", domain, err)
@@ -115,18 +166,29 @@ func (c *MTASTSCache) PolicyFor(ctx context.Context, domain string) (*MTASTSPoli
 	if err != nil {
 		return nil, fmt.Errorf("mta-sts: parse policy for %s: %w", domain, err)
 	}
-
-	ttl := time.Duration(policy.MaxAge) * time.Second
-	if ttl <= 0 {
-		ttl = time.Hour
-	}
-	if ttl > mtaSTSMaxCacheTTL {
-		ttl = mtaSTSMaxCacheTTL
-	}
-	c.mu.Lock()
-	c.entries[domain] = mtaSTSEntry{policy: policy, id: id, expires: c.now().Add(ttl)}
-	c.mu.Unlock()
 	return policy, nil
+}
+
+// put stores ent. A full cache first loses the domains without a policy in
+// force, then any quarter of the rest.
+func (c *MTASTSCache) put(domain string, ent mtaSTSEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, known := c.entries[domain]; !known && len(c.entries) >= mtaSTSMaxDomains {
+		now := c.now()
+		for d, e := range c.entries {
+			if e.policy == nil || !now.Before(e.expires) {
+				delete(c.entries, d)
+			}
+		}
+		for d := range c.entries {
+			if len(c.entries) <= mtaSTSMaxDomains*3/4 {
+				break
+			}
+			delete(c.entries, d)
+		}
+	}
+	c.entries[domain] = ent
 }
 
 // stsRecordID returns the id= value from the _mta-sts TXT record, or "" if the
@@ -194,18 +256,12 @@ func parseMTASTSPolicy(body string) (*MTASTSPolicy, error) {
 	return p, nil
 }
 
-// httpsFetchMTASTSPolicy fetches the policy over HTTPS with WebPKI validation.
+// fetchMTASTSPolicy fetches the policy over HTTPS with WebPKI validation.
 // Per RFC 8461 §3.3 redirects are not followed and the body is size-bounded.
-func httpsFetchMTASTSPolicy(ctx context.Context, url string) (string, error) {
+func fetchMTASTSPolicy(ctx context.Context, client *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
-	}
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {

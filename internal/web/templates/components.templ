@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"net/url"
 	"fmt"
 
 	"github.com/bongo-project/bongo/internal/store"
@@ -256,11 +257,11 @@ templ Sidebar(mailboxes []MailboxInfo, tags []SidebarTagInfo, selected string) {
 						if i < 20 {
 							<li class="nav-item">
 								<a
-									href={ templ.SafeURL("/mail/tag/" + tag.Name) }
+									href={ templ.SafeURL("/mail/tag/" + url.PathEscape(tag.Name)) }
 									if tag.Selected {
 										class="active"
 									}
-									hx-get={ "/mail/tag/" + tag.Name }
+									hx-get={ "/mail/tag/" + url.PathEscape(tag.Name) }
 									hx-target="#main-content"
 									hx-push-url="true"
 								>

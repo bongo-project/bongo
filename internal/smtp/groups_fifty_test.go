@@ -63,7 +63,7 @@ func newFiftyEnv(t *testing.T) (*groupEnv, string, []string) {
 	return e, g.Id, addrs
 }
 
-func assertFiftyOnce(t *testing.T, e *groupEnv, gid string, want []string, headers int) {
+func assertFiftyOnce(t *testing.T, e *groupEnv, gid string, want []string, headers int, direct string) {
 	t.Helper()
 	envs := e.envelopes(t)
 	if len(envs) != fiftyMembers {
@@ -77,11 +77,20 @@ func assertFiftyOnce(t *testing.T, e *groupEnv, gid string, want []string, heade
 	if got := recipientsOf(envs); !slices.Equal(got, want) {
 		t.Fatalf("recipients = %v, want each member once %v", got, want)
 	}
+	files := 0
+	if direct != "" {
+		// Somebody addressed by name gets the message without the group's id.
+		i := slices.IndexFunc(envs, func(env *bongov1.QueueEnvelope) bool { return env.Recipients[0] == direct })
+		if strings.Contains(e.blob(t, envs[i].BlobHash), "X-Bongo-Group") {
+			t.Errorf("the copy for %s names the group", direct)
+		}
+		envs = slices.Delete(envs, i, i+1)
+		files--
+	}
 	blobs := distinctBlobs(envs)
 	if len(blobs) != 1 {
 		t.Fatalf("distinct blob hashes = %d, want 1", len(blobs))
 	}
-	var files int
 	_ = filepath.WalkDir(filepath.Join(e.dir, "blobs"), func(p string, d os.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
 			files++
@@ -104,9 +113,10 @@ func TestGroupFiftyMembersOneCopyEachOneBlob(t *testing.T) {
 	tests := []struct {
 		name    string
 		headers int // one X-Bongo-Group line per group RCPT
+		direct  string
 		send    func(t *testing.T, e *groupEnv)
 	}{
-		{"over the wire", 1, func(t *testing.T, e *groupEnv) {
+		{"over the wire", 1, "", func(t *testing.T, e *groupEnv) {
 			addr := startSizedServer(t, e.b)
 			c, err := gosmtp.Dial(addr)
 			if err != nil {
@@ -130,14 +140,14 @@ func TestGroupFiftyMembersOneCopyEachOneBlob(t *testing.T) {
 				t.Fatalf("DATA: %v", err)
 			}
 		}},
-		{"group plus overlapping direct", 1, func(t *testing.T, e *groupEnv) {
+		{"group plus overlapping direct", 1, "m07@example.com", func(t *testing.T, e *groupEnv) {
 			s := e.mx()
 			rcptAll(t, s, "team@example.com", "m07@example.com")
 			if err := s.Data(strings.NewReader(mxMsg)); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"group addressed twice", 2, func(t *testing.T, e *groupEnv) {
+		{"group addressed twice", 2, "", func(t *testing.T, e *groupEnv) {
 			s := e.mx()
 			rcptAll(t, s, "team@example.com", "team@example.com")
 			if err := s.Data(strings.NewReader(mxMsg)); err != nil {
@@ -149,7 +159,7 @@ func TestGroupFiftyMembersOneCopyEachOneBlob(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, gid, want := newFiftyEnv(t)
 			tc.send(t, e)
-			assertFiftyOnce(t, e, gid, want, tc.headers)
+			assertFiftyOnce(t, e, gid, want, tc.headers, tc.direct)
 		})
 	}
 }

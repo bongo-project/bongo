@@ -275,7 +275,7 @@ func TestAvailabilityIsRateLimitedPerRequest(t *testing.T) {
 		t.Errorf("over the limit: %d, Retry-After %q", rr.Code, rr.Header().Get("Retry-After"))
 	}
 	// The JSON lookup by user ID is not an address lookup and keeps its 403.
-	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+sharedOwner+"&start=0&end=9999999999", nil)
+	req := httptest.NewRequest("GET", "/calendar/freebusy?user="+sharedOwner+"&start=0&end=31622400", nil)
 	req = req.WithContext(middleware.WithUserContext(req.Context(), actNone, "x@d.test"))
 	jr := httptest.NewRecorder()
 	e.h.FreeBusy(jr, req)

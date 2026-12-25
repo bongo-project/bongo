@@ -60,8 +60,7 @@ func TestIMAPFullRoundTrip(t *testing.T) {
 	}
 	t.Log("email sent via SMTP")
 
-	// Wait for Raft propagation and mailbox placement.
-	time.Sleep(1 * time.Second)
+	waitMailboxCount(a, userID, "INBOX", 1)
 
 	// 2. Connect via IMAP.
 	imapAddr := a.IMAP.PlainAddr()

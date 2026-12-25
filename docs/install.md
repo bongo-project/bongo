@@ -121,6 +121,7 @@ Every key, its default and its reload class are listed in
 
 The server discovers its config file in this order:
 `--config` flag > `BONGO_CONFIG` env var > `./bongo.hcl` > `/etc/bongo/bongo.hcl`.
+A file named by the flag or the variable that does not exist is an error.
 Putting it at `/etc/bongo/bongo.hcl` means you can just run `bongo serve`.
 
 ---
@@ -137,8 +138,18 @@ Dev mode uses ephemeral storage, runs the mail protocols on high ports, and
 auto-creates a login of `admin@localhost` / `admin`. The mail protocols' TLS
 ports use a self-signed certificate. The web UI is always served over
 plain **http** in dev mode (no TLS, so no certificate warning) at
-<http://localhost:8080> — do not use dev mode anywhere untrusted, since the
-password crosses the network in clear. Stop it with Ctrl-C — nothing is
+<http://localhost:8080>.
+
+Dev mode listens on this computer only. To reach it from another computer you
+have to pass `--bind` and choose the password yourself:
+
+```bash
+read -rs BONGO_DEV_ADMIN_PASSWORD && export BONGO_DEV_ADMIN_PASSWORD
+bongo serve --dev --bind 0.0.0.0
+```
+
+Without that variable the server refuses to start on such an address. Even then
+use a network you trust, since the password crosses it in clear. Stop it with Ctrl-C — nothing is
 persisted.
 
 ---
@@ -165,6 +176,8 @@ The minimum you must change for a real single-domain server:
    and within a minute of a change (see `docs/config-reload.md`).
    (To have Bongo obtain the certificate itself over ACME instead, see
    `docs/acme.md`.)
+   Without a certificate the web UI, IMAP and POP3 use one the server makes
+   itself, which browsers and mail clients do not trust.
    (Behind a TLS-terminating reverse proxy instead? Set `web.plain_http = true`
    and `web.behind_tls_proxy = true`, change `web.port` to `8080`, and list the
    proxy's address in `server.trusted_proxies`; without it `X-Forwarded-For`
@@ -267,6 +280,11 @@ When `enabled = false`, Bongo delivers directly to each recipient's MX. The
 `mta_sts_enabled` / `dane_enabled` options (also in the relay block) harden that
 direct-to-MX path and are ignored when a smarthost is in use.
 
+Direct delivery connects to public addresses only. If other mail servers of yours
+have private addresses in your DNS, set `allow_private_networks = true` in the
+relay block; until then mail to them stays in the queue and the log names the
+setting.
+
 ---
 
 ## 8. Create the first admin user
@@ -277,10 +295,8 @@ calling its internal endpoint (authenticated with the session secret):
 ```bash
 bongo user create \
   --email you@example.com \
-  --password 'a-strong-password' \
   --admin \
-  --http-addr http://127.0.0.1:8081 \
-  --session-secret "$BONGO_WEB_SESSION_SECRET"
+  --http-addr http://127.0.0.1:8081
 ```
 
 `--http-addr` must point at the running node's control listener
@@ -288,9 +304,12 @@ bongo user create \
 loopback only). The `/internal/*` routes are not served on the public web
 port. If you change `server.control_addr`, pass the new address here, because
 the CLI does not read the server config.
-`--session-secret` must match the node's
-`web.session_secret`; it also falls back to the `BONGO_WEB_SESSION_SECRET`
-environment variable. Then log in to the web UI.
+The secret must match the node's `web.session_secret`. It is read from the
+environment variable `BONGO_WEB_SESSION_SECRET`, or from the file named by
+`--session-secret-file` (`-` is standard input). The command asks for the new
+password; in a script, use `--password-file`. The older `--password` and
+`--session-secret` are deprecated and print a warning, because other accounts on
+the server can read the arguments of a running command. Then log in to the web UI.
 
 You do not need to add your primary domain: on startup the server adds it as a
 managed domain, taking `smtp.dkim.domain` or, if that is unset, the registered
@@ -319,7 +338,7 @@ bongo alias list  [--domain example.com] [--json]
   of `domain list`.
 - `--domain` keeps only addresses ending in `@example.com`; subdomains do not
   match. `--json` prints a JSON array with the same fields as the table.
-- `--http-addr` and `--session-secret` work as for `user create`; `--http-addr`
+- `--http-addr` and `--session-secret-file` work as for `user create`; `--http-addr`
   accepts `host:port` or `http://host:port`. If the server cannot be reached
   the command prints one line naming the control address and exits non-zero.
 
@@ -341,8 +360,7 @@ with the same control listener and session secret as `user create`:
 
 ```bash
 bongo user reset-2fa --email user@example.com \
-  --http-addr http://127.0.0.1:8081 \
-  --session-secret "$BONGO_WEB_SESSION_SECRET"
+  --http-addr http://127.0.0.1:8081
 ```
 
 `--email` must be the account's primary address; an alias is refused. The

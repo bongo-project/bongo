@@ -42,6 +42,12 @@ type MailboxNotifier interface {
 	NotifyExpunge(userID, mailbox string, uid uint32)
 }
 
+// mailboxWatcher is a notifier that knows whether anyone listens to a mailbox.
+// Counting its messages for an EXISTS is skipped when nobody does.
+type mailboxWatcher interface {
+	Watching(userID, mailbox string) bool
+}
+
 // SetNotifier installs the mailbox event sink used by appliers that apply
 // mailbox commands to this node's Pebble WITHOUT going through Raft. On a
 // clustered deployment the Raft FSM holds the notifier instead (see
@@ -122,14 +128,19 @@ func (p PendingNotify) Emit(result *MailboxCommandResult) {
 	}
 
 	if result != nil {
+		// A command can bring many messages to one mailbox; it is counted once.
+		counts := map[[2]string]uint32{}
 		for _, ref := range result.Expunged {
 			p.notifier.NotifyExpunge(ref.UserID, ref.Mailbox, ref.UID)
 		}
 		if nm := result.NewMail; nm != nil {
-			p.emitArrival(MailboxMessageRef{UserID: nm.UserID, Mailbox: nm.Mailbox, UID: nm.UID})
+			p.emitArrival(MailboxMessageRef{UserID: nm.UserID, Mailbox: nm.Mailbox, UID: nm.UID}, counts)
 		}
 		for _, ref := range result.Arrivals {
-			p.emitArrival(ref)
+			p.emitArrival(ref, counts)
+		}
+		if ref := result.FlagChange; ref != nil {
+			p.notifier.NotifyFlagChange(ref.UserID, ref.Mailbox, ref.UID, result.FlagsNow)
 		}
 		return
 	}
@@ -165,9 +176,18 @@ func (p PendingNotify) Emit(result *MailboxCommandResult) {
 }
 
 // emitArrival announces a message that has just landed, looking up the count
-// the announcement has to carry for an IMAP EXISTS.
-func (p PendingNotify) emitArrival(ref MailboxMessageRef) {
-	p.notifier.NotifyNewMail(ref.UserID, ref.Mailbox, ref.UID, p.countMessages(ref.UserID, ref.Mailbox))
+// the announcement has to carry for an IMAP EXISTS. Nothing is announced when
+// nobody watches the mailbox: a watcher that subscribes later reads the mailbox
+// first, and the message is already in it.
+func (p PendingNotify) emitArrival(ref MailboxMessageRef, counts map[[2]string]uint32) {
+	if w, ok := p.notifier.(mailboxWatcher); ok && !w.Watching(ref.UserID, ref.Mailbox) {
+		return
+	}
+	key := [2]string{ref.UserID, ref.Mailbox}
+	if _, ok := counts[key]; !ok {
+		counts[key] = p.countMessages(ref.UserID, ref.Mailbox)
+	}
+	p.notifier.NotifyNewMail(ref.UserID, ref.Mailbox, ref.UID, counts[key])
 }
 
 // countMessages counts the messages in a mailbox. A failed scan yields zero
@@ -177,21 +197,24 @@ func (p PendingNotify) countMessages(userID, mailbox string) uint32 {
 	start := time.Now()
 	var total uint32
 
-	iter, err := p.store.PrefixScan(mailboxMsgPrefix(userID, mailbox))
+	prefix := mailboxMsgPrefix(userID, mailbox)
+	iter, err := p.store.PrefixScan(prefix)
 	if err != nil {
 		p.warn("store: mailbox message count scan failed", "user", userID, "mailbox", mailbox, "error", err)
 		return 0
 	}
 	for iter.Next() {
-		total++
+		if isMailboxMsgKey(iter.Key(), len(prefix)) {
+			total++
+		}
 	}
 	if err := iter.Close(); err != nil {
 		p.warn("store: failed to close mailbox count iterator", "user", userID, "mailbox", mailbox, "error", err)
 	}
 
 	if elapsed := time.Since(start); elapsed >= slowMailboxScanThreshold {
-		// This scan is O(mailbox size) and runs inside the apply path for every
-		// arrival, purely to produce an IMAP EXISTS count.
+		// This scan is O(mailbox size) and runs inside the apply path for
+		// arrivals in a watched mailbox, purely to produce an IMAP EXISTS count.
 		p.warn("store: mailbox message count scan was slow",
 			"user", userID,
 			"mailbox", mailbox,

@@ -248,7 +248,7 @@ func TestTOTPSetupAndLogin(t *testing.T) {
 	}
 
 	// POST to the TOTP setup endpoint to get the setup page.
-	resp, err = client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{})
+	resp, err = client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{"password": {"admin"}})
 	if err != nil {
 		t.Fatalf("POST /settings/security/totp/setup: %v", err)
 	}
@@ -565,9 +565,6 @@ func TestRemoteImageBlocking(t *testing.T) {
 		t.Skipf("SMTP delivery skipped (could not connect to %s): %v", smtpAddr, err)
 	}
 
-	// Wait for delivery.
-	time.Sleep(500 * time.Millisecond)
-
 	// Login as admin.
 	client := newClient()
 	resp, err := doLogin(client, baseURL, "admin@localhost", "admin")
@@ -575,6 +572,19 @@ func TestRemoteImageBlocking(t *testing.T) {
 		t.Fatalf("login: %v", err)
 	}
 	resp.Body.Close()
+
+	// Wait for delivery.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		resp, err := client.Get(baseURL + "/mail/INBOX")
+		if err != nil {
+			t.Fatalf("GET /mail/INBOX: %v", err)
+		}
+		page, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.Contains(string(page), "Remote Image Test") {
+			break
+		}
+	}
 
 	// Fetch the message. Try UID 1 first; if that returns 404 try fetching the
 	// message list and picking the first UID.
@@ -706,7 +716,7 @@ func TestRequire2FAPolicy(t *testing.T) {
 
 	// The policy now covers the admin console, so the admin must hold 2FA
 	// before the toggle is reachable.
-	key := enrolTOTP(t, adminClient2, baseURL)
+	key := enrolTOTP(t, adminClient2, baseURL, "admin")
 	adminClient2 = loginWithTOTP(t, baseURL, "admin@localhost", "admin", key)
 
 	resp, err = adminClient2.PostForm(baseURL+"/admin/settings/require-2fa", url.Values{
@@ -749,9 +759,9 @@ func TestRequire2FAPolicy(t *testing.T) {
 }
 
 // enrolTOTP completes TOTP setup for the logged-in user on client.
-func enrolTOTP(t *testing.T, client *http.Client, baseURL string) string {
+func enrolTOTP(t *testing.T, client *http.Client, baseURL, password string) string {
 	t.Helper()
-	resp, err := client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{})
+	resp, err := client.PostForm(baseURL+"/settings/security/totp/setup", url.Values{"password": {password}})
 	if err != nil {
 		t.Fatalf("POST totp/setup: %v", err)
 	}
@@ -876,7 +886,7 @@ func TestRequire2FAPolicyCoversAdminConsole(t *testing.T) {
 
 	// Positive control: enrol, then sign in again with TOTP (confirming ends
 	// the enrolling session); the fresh session is served.
-	key := enrolTOTP(t, admin, baseURL)
+	key := enrolTOTP(t, admin, baseURL, "admin")
 	admin = loginWithTOTP(t, baseURL, "admin@localhost", "admin", key)
 	noRedir = newNoRedirectClient(admin.Jar)
 	for _, p := range []string{"/admin", "/admin/quarantine"} {

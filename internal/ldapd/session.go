@@ -14,6 +14,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/authlimit"
 	"github.com/bongo-project/bongo/internal/store"
 )
 
@@ -55,6 +56,9 @@ type session struct {
 	// active is when the last request other than Abandon arrived; the idle
 	// deadline counts from it, so Abandon frames cannot keep a connection.
 	active time.Time
+	// unboundSince is when the connection last became unbound: at connect, or
+	// at the first failed rebind.
+	unboundSince time.Time
 
 	bound  bool
 	userID string
@@ -70,9 +74,15 @@ func newSession(s *Server, conn net.Conn, implicit bool) *session {
 	return &session{
 		srv: s, conn: conn, br: bufio.NewReader(conn), bw: bufio.NewWriter(conn),
 		implicit: implicit, isTLS: implicit, ip: ip, rate: newBucket(s.set.RequestsPerSecond),
-		active: time.Now(),
+		active: time.Now(), unboundSince: time.Now(),
 	}
 }
+
+// unboundRequests is how many request timeouts a connection may stay unbound in
+// all, whatever it sends: requests refused for want of a bind count as activity
+// for the idle limit, so that limit alone would let a client without a password
+// keep its slot.
+const unboundRequests = 3
 
 func (s *session) deadline(d time.Duration) { _ = s.conn.SetDeadline(time.Now().Add(d)) }
 
@@ -94,7 +104,16 @@ func (s *session) run() {
 		}
 	}
 	for {
-		_ = s.conn.SetReadDeadline(s.active.Add(s.idleLimit()))
+		until := s.active.Add(s.idleLimit())
+		if !s.bound {
+			if end := s.unboundSince.Add(unboundRequests * s.srv.set.RequestTimeout); end.Before(until) {
+				until = end
+			}
+			if !time.Now().Before(until) {
+				return // the next request may already be buffered
+			}
+		}
+		_ = s.conn.SetReadDeadline(until)
 		if _, err := s.br.Peek(1); err != nil {
 			return
 		}
@@ -225,6 +244,9 @@ func bindAddress(name string) (string, bool) {
 
 func (s *session) handleBind(m *Message) bool {
 	// Any bind starts from anonymous; a failed rebind leaves it so.
+	if s.bound {
+		s.unboundSince = time.Now()
+	}
 	s.bound, s.userID, s.appPW, s.epoch = false, "", "", ""
 
 	req, _ := m.Req.(*BindRequest)
@@ -253,10 +275,15 @@ func (s *session) handleBind(m *Message) bool {
 		s.srv.logger.Warn("ldap-directory: bind refused, name is not an address", "ip", s.ip)
 		return s.result(m, resInvalidCredentials, failed)
 	}
-	if s.srv.limiter.Blocked(s.ip) {
+	release, err := s.srv.limiter.Reserve(s.ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
 		s.srv.logger.Warn("ldap-directory: bind throttled after repeated failures", "username", auth.LogUsername(addr), "ip", s.ip)
 		return s.result(m, resInvalidCredentials, failed)
 	}
+	if err != nil {
+		return s.result(m, resBusy, "server busy, try again")
+	}
+	defer release()
 	userID, profile, appPW, err := s.srv.auth.AuthenticateProtocolUncached(store.FeatureDAV, addr, req.Password)
 	if errors.Is(err, auth.ErrBusy) {
 		// No verdict on the credential: not a failure for the limiter.

@@ -62,7 +62,7 @@ func (h *MailHandler) AnswerInvitation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)

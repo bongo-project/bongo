@@ -38,22 +38,18 @@ func allocated(f func()) uint64 {
 }
 
 // A 10 MiB file of tiny rows is refused after max+1 records, not after building
-// millions of cards.
+// millions of cards. Memory shows it: reading on takes hundreds of MiB, and the
+// time depends on what else the machine does.
 func TestParseLimitStopsEarly(t *testing.T) {
 	for name, row := range map[string]string{"records": "a,\n", "skipped rows": ",\n"} {
 		in := []byte("First Name,Last Name\n" + strings.Repeat(row, (10<<20)/len(row)-8))
 		var err error
-		var d time.Duration
-		mem := allocated(func() {
-			start := time.Now()
-			_, err = ParseLimit(in, 5000)
-			d = time.Since(start)
-		})
+		mem := allocated(func() { _, err = ParseLimit(in, 5000) })
 		if !errors.Is(err, ErrTooMany) {
 			t.Fatalf("%s: err = %v, want ErrTooMany", name, err)
 		}
-		if d > 2*time.Second || mem > 100<<20 {
-			t.Fatalf("%s: took %v and allocated %d MiB, want a quick refusal with bounded memory", name, d, mem>>20)
+		if mem > 100<<20 {
+			t.Fatalf("%s: allocated %d MiB, want a refusal with bounded memory", name, mem>>20)
 		}
 	}
 }

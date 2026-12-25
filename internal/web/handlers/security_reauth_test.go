@@ -486,7 +486,7 @@ func TestLogoutWriteFailureStillClearsCookie(t *testing.T) {
 func pendingSetupCookie(t *testing.T, env *reauthEnv, secret string) *http.Cookie {
 	t.Helper()
 	rr := httptest.NewRecorder()
-	env.security.setTOTPPendingCookie(rr, secret)
+	env.security.setTOTPPendingCookie(rr, secret, reauthUserID, profileEpoch(env.store.profile(t)))
 	for _, c := range rr.Result().Cookies() {
 		if c.Name == totpPendingCookieName {
 			return c

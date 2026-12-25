@@ -67,15 +67,15 @@ func TestWorkerConcurrencyLimitsSimultaneousDeliveries(t *testing.T) {
 			worker.relay = relay
 			worker.concurrency = limit
 
-			hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.com\r\n\r\nHi"))
+			hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.example\r\n\r\nHi"))
 			if err != nil {
 				t.Fatalf("Put: %v", err)
 			}
 			total := 4*limit + 1
 			for i := range total {
 				if err := qs.Enqueue(&bongov1.OutboundMessage{
-					Id: fmt.Sprintf("m-%d", i), SenderEmail: "alice@example.com",
-					Recipients: []string{"bob@external.com"}, BlobHash: hash,
+					Id: fmt.Sprintf("m-%d", i), SenderEmail: fmt.Sprintf("a%d@example.com", i),
+					Recipients: []string{fmt.Sprintf("bob@d%d.example", i)}, BlobHash: hash,
 				}); err != nil {
 					t.Fatalf("Enqueue: %v", err)
 				}

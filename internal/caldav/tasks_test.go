@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -528,4 +529,42 @@ func TestTodoCalendarQueryTimeRange(t *testing.T) {
 			t.Errorf("time-range query wrongly includes %s", g)
 		}
 	}
+}
+
+// The time range of a calendar-query is tested without listing the occurrences
+// of a rule, and an alarm range hides nothing.
+func TestEventCalendarQueryTimeRange(t *testing.T) {
+	e := newTdEnv(t)
+	vevent := func(uid, extra string) string {
+		return vcal("BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20300101T000000Z\r\nDTSTART:20300506T090000Z\r\nDTEND:20300506T100000Z\r\nSUMMARY:x\r\n" + extra +
+			"BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nRRULE:FREQ=SECONDLY\r\nEND:VALARM\r\nEND:VEVENT\r\n")
+	}
+	for guid, extra := range map[string]string{
+		"once": "", "weekly": "RRULE:FREQ=WEEKLY\r\n", "ended": "RRULE:FREQ=WEEKLY;COUNT=2\r\n", "seconds": "RRULE:FREQ=SECONDLY\r\n",
+	} {
+		if code := e.put(tdOwner, tdPath(tdPersonal, guid), vevent(guid, extra), nil); code != http.StatusCreated {
+			t.Fatalf("seed %s = %d", guid, code)
+		}
+	}
+	query := func(inner string) string {
+		body := `<?xml version="1.0"?><C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop>` +
+			`<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">` + inner + `</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>`
+		code, resp := e.do(tdOwner, "REPORT", "/caldav/"+tdOwner+"/calendars/"+tdPersonal+"/", body,
+			map[string]string{"Depth": "1", "Content-Type": "application/xml"})
+		if code != http.StatusMultiStatus {
+			t.Fatalf("REPORT = %d: %s", code, resp)
+		}
+		return resp
+	}
+	check := func(got string, want ...string) {
+		t.Helper()
+		for _, g := range []string{"once", "weekly", "ended", "seconds"} {
+			if has := strings.Contains(got, "/"+g+".ics"); has != slices.Contains(want, g) {
+				t.Errorf("%s in the answer = %v", g, has)
+			}
+		}
+	}
+	check(query(`<C:time-range start="20300506T000000Z" end="20300507T000000Z"/>`), "once", "weekly", "ended", "seconds")
+	check(query(`<C:time-range start="20310101T000000Z" end="99990101T000000Z"/>`), "weekly", "seconds")
+	check(query(`<C:comp-filter name="VALARM"><C:time-range start="19700101T000000Z" end="99990101T000000Z"/></C:comp-filter>`), "once", "weekly", "ended", "seconds")
 }

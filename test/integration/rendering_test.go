@@ -64,7 +64,6 @@ func setupRenderingAgent(t *testing.T) (*agent.Agent, string, *http.Client, cont
 func TestComposeWithAttachments(t *testing.T) {
 	a, baseURL, client, cancel := setupRenderingAgent(t)
 	defer cancel()
-	_ = a
 
 	// Build multipart form with text body + 2 file attachments.
 	var body bytes.Buffer
@@ -102,7 +101,7 @@ func TestComposeWithAttachments(t *testing.T) {
 	}
 
 	// Wait for local delivery.
-	time.Sleep(500 * time.Millisecond)
+	waitMailboxCount(a, resolveAdminUserID(t, a), "INBOX", 1)
 
 	// Check inbox for the message.
 	resp2, err := client.Get(baseURL + "/mail/INBOX")
@@ -159,7 +158,7 @@ func TestInlineAttachmentPreview(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	time.Sleep(500 * time.Millisecond)
+	waitMailboxCount(a, resolveAdminUserID(t, a), "INBOX", 1)
 
 	// View the message.
 	resp2, err := client.Get(baseURL + "/mail/INBOX/1")
@@ -202,7 +201,7 @@ func TestEMLExport(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	waitMailboxCount(a, resolveAdminUserID(t, a), "INBOX", 1)
 
 	// Export the message.
 	noRedirectClient := &http.Client{
@@ -266,7 +265,7 @@ func TestViewSourceRoute(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	waitMailboxCount(a, resolveAdminUserID(t, a), "INBOX", 1)
 
 	noRedirectClient := &http.Client{
 		Jar:       client.Jar,
@@ -402,7 +401,7 @@ func TestHTMLRendering(t *testing.T) {
 		t.Fatalf("SendMail: %v", err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	waitMailboxCount(a, resolveAdminUserID(t, a), "INBOX", 1)
 
 	// View the message.
 	resp, err := client.Get(baseURL + "/mail/INBOX/1")

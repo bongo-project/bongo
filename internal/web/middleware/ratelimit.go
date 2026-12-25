@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -51,6 +52,12 @@ func (rl *LoginRateLimiter) Window() time.Duration {
 	return rl.window
 }
 
+// Reserve admits one attempt from ip (authlimit.Limiter.Reserve). The caller
+// records the outcome before it calls release.
+func (rl *LoginRateLimiter) Reserve(ip string) (release func(), err error) {
+	return rl.lim.Reserve(ip)
+}
+
 // IsLimited reports whether the given IP has exceeded the maximum number of
 // failed attempts within the configured window.
 func (rl *LoginRateLimiter) IsLimited(ip string) bool {
@@ -58,17 +65,27 @@ func (rl *LoginRateLimiter) IsLimited(ip string) bool {
 }
 
 // LoginRateLimit returns chi-compatible middleware that rejects requests from
-// IPs that have exceeded the configured failure threshold with HTTP 429.
+// IPs that have exceeded the configured failure threshold with HTTP 429. The
+// attempt stays reserved while the handler runs, so parallel requests cannot
+// get more guesses than the threshold; a request that waits too long for the
+// others gets a 503.
 func (rl *LoginRateLimiter) LoginRateLimit() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := ClientIP(r)
-			if rl.IsLimited(ip) {
+			release, err := rl.Reserve(ip)
+			if errors.Is(err, authlimit.ErrBusy) {
+				w.Header().Set("Retry-After", "5")
+				http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
+				return
+			}
+			if err != nil {
 				retryAfter := int(rl.window.Seconds())
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 				return
 			}
+			defer release()
 			next.ServeHTTP(w, r)
 		})
 	}

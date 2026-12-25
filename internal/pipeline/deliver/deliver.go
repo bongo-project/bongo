@@ -60,8 +60,7 @@ type ForwardTargetChecker interface {
 
 // HostedDomainChecker reports whether this server hosts a mail domain. It
 // decides which forward targets are exempt from verification, and must be a
-// property of the domain: an external address can resolve to a local user
-// through a verified send-as identity without being hosted here.
+// property of the domain, not of what one address resolves to.
 type HostedDomainChecker func(domain string) bool
 
 // ForwardLimiter rate limits forwards per key (the owning user ID).
@@ -583,7 +582,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 	stepStart = time.Now()
 	stamped := stripTraceHeaders(raw)
 	var traceHdrs []string
-	if authHdr := buildAuthenticationResults(p.authservID, env.GetSpfResult(), dkimResult, dkimDomain, dmarcResult); authHdr != "" {
+	if authHdr := buildAuthenticationResults(p.authservID, env.GetSpfResult(), dkimResult, dkimDomain, dmarcResult, dmarcResult != "pass" && p.verifiedFrom(env, raw, dmarcResult) != ""); authHdr != "" {
 		traceHdrs = append(traceHdrs, authHdr)
 	}
 	traceHdrs = append(traceHdrs, buildSpamHeaders(spamStage, spamTag)...)
@@ -711,6 +710,15 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			continue
 		}
 
+		// A delete rule skips the normal destination, unless the message was to
+		// be forwarded instead and no forward is sent: then it is kept.
+		discard := env.DiscardNormal
+		if discard && len(env.CopyMailboxes) == 0 && gate.refusedAll(userID) {
+			discard = false
+			p.logger.Warn("deliver: rule deletes but its forward was refused, keeping the message",
+				"recipient", rcpt, "user", userID, "id", env.Id)
+		}
+
 		// Check account-level forwarding preferences.
 		skipLocal := false
 		var userPrefs *bongov1.UserPreferences
@@ -768,7 +776,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 		// everything else, plain mail included, is stored below. An answered
 		// booking is recorded in delivered_destinations, so a retry after a later
 		// recipient failed does not answer it again.
-		if p.resourceBookings != nil && !env.DiscardNormal && !strings.EqualFold(targetMailbox, "Junk") {
+		if p.resourceBookings != nil && !discard && !strings.EqualFold(targetMailbox, "Junk") {
 			if !booking.looked {
 				booking.looked = true
 				if part, ctMethod, ok := imip.FindPart(parsed); ok {
@@ -841,7 +849,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 		// the same at-least-once behaviour as the recipient loop.
 		var copyMetas []*copyDelivery
 		for _, mb := range env.CopyMailboxes {
-			if mb == "" || (!env.DiscardNormal && strings.EqualFold(mb, targetMailbox)) {
+			if mb == "" || (!discard && strings.EqualFold(mb, targetMailbox)) {
 				continue
 			}
 			if slices.ContainsFunc(copyMetas, func(c *copyDelivery) bool { return strings.EqualFold(c.mailbox, mb) }) {
@@ -860,7 +868,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 
 		applyStart := time.Now()
 		var applyErr error
-		if env.DiscardNormal {
+		if discard {
 			// A delete rule won and the rules also asked for copies or
 			// forwards: the normal destination is skipped, nothing else.
 			p.logger.Info("deliver: normal destination skipped (delete rule)",
@@ -898,7 +906,7 @@ func (p *DeliverProcessor) Process(ctx context.Context, env *bongov1.QueueEnvelo
 			return nil, fmt.Errorf("deliver: apply delivery command for %s: %w", rcpt, applyErr)
 		}
 
-		if env.DiscardNormal {
+		if discard {
 			continue
 		}
 		// A copy in Junk never edits a calendar, even when DMARC passed.
@@ -1074,6 +1082,19 @@ func (g *forwardGate) vetRuleRequests() {
 	}
 }
 
+// refusedAll reports whether rules asked to forward the message for userID and
+// none of that user's forwards is sent. A request that names no user is dropped
+// and counts as refused.
+func (g *forwardGate) refusedAll(userID string) bool {
+	if slices.ContainsFunc(g.approved, func(a approvedForward) bool { return a.userID == userID }) {
+		return false
+	}
+	return len(g.env.GetForwardAddresses()) > 0 ||
+		slices.ContainsFunc(g.env.GetForwardRequests(), func(r *bongov1.ForwardRequest) bool {
+			return r.GetUserId() == userID || r.GetUserId() == ""
+		})
+}
+
 // permit decides whether userID's forward to target is sent, records it when
 // so, and reports the decision. The answer is cached per (user, target) so an
 // alias and its account in one message use one rate-limit slot, not two.
@@ -1162,9 +1183,8 @@ func (g *forwardGate) hopLimitExceeded() bool {
 }
 
 // isHostedAddress reports whether address is delivered locally: its domain is
-// hosted here and it resolves to a local user. Resolving alone is not enough,
-// because a verified send-as identity on an external domain resolves to its
-// owner. Hosted targets need no verification; every other target does.
+// hosted here and it resolves to a local user. Resolving alone is not enough:
+// an address record can outlive its domain. Hosted targets need no verification; every other target does.
 func (p *DeliverProcessor) isHostedAddress(address string) bool {
 	if p.resolver == nil || p.hostedDomain == nil {
 		return false
@@ -1347,6 +1367,15 @@ func (p *DeliverProcessor) enqueueGroups(env *bongov1.QueueEnvelope, approved []
 			BlobHash:            env.BlobHash,
 			Origin:              origin,
 			SenderAuthenticated: authenticated,
+		}
+		// The address the sender wrote to, which is what a delivery report to
+		// them may name instead of the target.
+		if len(env.Recipients) == 1 {
+			for _, t := range targets {
+				fwdMsg.RecipientDsn = append(fwdMsg.RecipientDsn, &bongov1.RecipientDSN{
+					Address: t, OrcptType: "rfc822", Orcpt: env.Recipients[0],
+				})
+			}
 		}
 		if err := p.queuer.Enqueue(fwdMsg); err != nil {
 			p.logger.Warn("deliver: failed to enqueue forwarded message",

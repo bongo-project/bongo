@@ -163,6 +163,19 @@ func TestClientIPAndIsHTTPSHonourOnlyListedProxies(t *testing.T) {
 	}
 }
 
+// A proxy that appends its entry as a line of its own: the client's line comes
+// first and must not count.
+func TestClientIPTakesTheLastForwardedLine(t *testing.T) {
+	withTrustedProxies(t, "10.0.0.5/32")
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.5:1"
+	req.Header.Add("X-Forwarded-For", "127.0.0.1")
+	req.Header.Add("X-Forwarded-For", "192.168.0.1, 8.8.8.8")
+	if got := ClientIP(req); got != "8.8.8.8" {
+		t.Errorf("ClientIP() = %q, want the entry the proxy added", got)
+	}
+}
+
 // A listed proxy forwarding a public client must be refused, and an unlisted
 // private peer forging a private XFF must not be served on the strength of it.
 func TestPrivateOnlyWithTrustedProxyList(t *testing.T) {

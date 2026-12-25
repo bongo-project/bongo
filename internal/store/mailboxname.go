@@ -59,6 +59,9 @@ func validateMailboxShape(name string) error {
 		return ErrMailboxNameInvalid
 	case strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//"):
 		return ErrMailboxNameInvalid
+	case name == "." || name == "..":
+		// No escaping keeps these a path segment: a browser removes even %2E.
+		return ErrMailboxNameInvalid
 	}
 	// Exact and case-sensitive, as the /mail/{mailbox} routes compare.
 	if VirtualMailboxes[name] {

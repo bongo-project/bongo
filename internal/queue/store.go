@@ -64,6 +64,12 @@ func (qs *QueueStore) Enqueue(msg *bongov1.OutboundMessage) error {
 
 // GetReady returns messages ready for delivery (next_retry_at <= now).
 func (qs *QueueStore) GetReady(now time.Time, batchSize int) ([]*bongov1.OutboundMessage, error) {
+	return qs.GetReadyFunc(now, batchSize, func(*bongov1.OutboundMessage) bool { return true })
+}
+
+// GetReadyFunc is GetReady for the messages that want accepts. The others do not
+// count towards batchSize.
+func (qs *QueueStore) GetReadyFunc(now time.Time, batchSize int, want func(*bongov1.OutboundMessage) bool) ([]*bongov1.OutboundMessage, error) {
 	iter, err := qs.store.PrefixScan([]byte(pendingPrefix))
 	if err != nil {
 		return nil, fmt.Errorf("scanning pending queue: %w", err)
@@ -92,7 +98,9 @@ func (qs *QueueStore) GetReady(now time.Time, batchSize int) ([]*bongov1.Outboun
 			break // keys are sorted by timestamp, so all remaining are in the future
 		}
 
-		msgs = append(msgs, &msg)
+		if want(&msg) {
+			msgs = append(msgs, &msg)
+		}
 	}
 
 	return msgs, nil

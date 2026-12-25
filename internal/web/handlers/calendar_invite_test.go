@@ -15,7 +15,9 @@ import (
 	"github.com/emersion/go-ical"
 	"github.com/emersion/go-message"
 	"github.com/go-chi/chi/v5"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -557,4 +559,49 @@ func TestInviteWithoutSender(t *testing.T) {
 	env := newQuotaEnv(t)
 	h := NewCalendarHandler(env.events, env.calendars, nil)
 	createMeeting(t, h, env, "bob@example.org")
+}
+
+// Every message is checked against the organiser of the version it is about:
+// a client can replace a foreign organiser with the user's own address.
+func TestOrganiserChangeSendsNothingAsThePreviousOne(t *testing.T) {
+	_, h, fs := newInviteHandler(t)
+	before := &bongov1.Event{Guid: "g1", Title: "Pay now", Organizer: "boss@example.org", StartTime: 1904000000, EndTime: 1904003600,
+		Attendees: []*bongov1.Attendee{{Address: quotaEmail}, {Address: "victim@example.net"}, {Address: "carol@example.net"}}}
+	after := &bongov1.Event{Guid: "g1", Title: "Pay now", Organizer: quotaEmail, StartTime: 1904000000, EndTime: 1904003600,
+		Attendees: []*bongov1.Attendee{{Address: "carol@example.net"}}}
+	h.deliverPlanIn("en", quotaUser, quotaEmail, h.planAttendees(quotaUser, quotaEmail, before, after, nil))
+	// The same through one occurrence that names another organiser.
+	h.deliverPlanIn("en", quotaUser, quotaEmail, h.planInstance(quotaUser, quotaEmail, &InstanceChange{Scope: scopeThis, Deleted: true,
+		RecurrenceID: "20300502T000000Z", Before: after, After: after, Original: before}, nil))
+	msgs := fs.messages()
+	if len(msgs) != 1 || msgs[0].method != "REQUEST" || msgs[0].from != quotaEmail {
+		t.Errorf("sent %+v, want one REQUEST as %s", msgs, quotaEmail)
+	}
+}
+
+// A member may send as a shared inbox, but an event that names it as organiser
+// came from a received invitation: nothing is mailed in its name.
+func TestSharedInboxIsNeverTheOrganiser(t *testing.T) {
+	env, h, fs := newInviteHandler(t)
+	as := store.NewAddressStore(env.ps, &directApplierTags{ps: env.ps}, nil)
+	h.SetAddressStore(as)
+	prof, err := proto.Marshal(&bongov1.UserProfile{Email: "team@example.com", Kind: "shared", SharedMembers: []string{"u:" + quotaUser}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.ps.Set([]byte("/user/u-team/profile"), prof); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Put("team@example.com", &bongov1.AddressRecord{UserId: "u-team", Kind: "primary", CanSend: true, Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.maySendAs(quotaUser, quotaEmail, "team@example.com") {
+		t.Fatal("precondition: a member may send as the shared inbox")
+	}
+	ev := &bongov1.Event{Guid: "g1", Title: "Pay now", Organizer: "team@example.com", StartTime: 1904000000, EndTime: 1904003600,
+		Attendees: []*bongov1.Attendee{{Address: "victim@example.net"}}}
+	h.deliverPlanIn("en", quotaUser, quotaEmail, h.planAttendees(quotaUser, quotaEmail, ev, nil, nil))
+	if n := len(fs.messages()); n != 0 {
+		t.Errorf("sent %d messages as the shared inbox", n)
+	}
 }

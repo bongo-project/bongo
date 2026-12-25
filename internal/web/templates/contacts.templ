@@ -522,8 +522,8 @@ templ ContactsPage(contacts []*bongov1.Contact, page, totalPages int, email stri
 
 templ ContactRow(c *bongov1.Contact) {
 	<a
-		href={ templ.SafeURL("/contacts/" + c.Guid) }
-		hx-get={ "/contacts/" + c.Guid + "/detail" }
+		href={ templ.SafeURL("/contacts/" + url.PathEscape(c.Guid)) }
+		hx-get={ "/contacts/" + url.PathEscape(c.Guid) + "/detail" }
 		hx-target="#contact-detail"
 		hx-swap="innerHTML"
 		class="contact-card"
@@ -577,7 +577,7 @@ templ ContactEditForm(fd contactFormData, isNew bool) {
 		if isNew {
 			action="/contacts"
 		} else {
-			action={ templ.SafeURL("/contacts/" + fd.Guid) }
+			action={ templ.SafeURL("/contacts/" + url.PathEscape(fd.Guid)) }
 		}
 		x-data="contactEditor"
 		data-emails={ contactRowsJSON(fd.Emails) }
@@ -705,7 +705,7 @@ templ ContactEditForm(fd contactFormData, isNew bool) {
 				<button
 					type="button"
 					class="btn-flush u-text-danger"
-					hx-delete={ "/contacts/" + fd.Guid }
+					hx-delete={ "/contacts/" + url.PathEscape(fd.Guid) }
 					hx-confirm={ t(ctx, "contacts.confirmDelete") }
 					hx-target="#contacts-panes"
 					hx-swap="outerHTML"

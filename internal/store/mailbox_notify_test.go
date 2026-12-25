@@ -295,3 +295,75 @@ func TestMutationsWithoutNotifierStillSucceed(t *testing.T) {
 		t.Fatalf("Archive holds %d messages after the move, want 1", len(msgs))
 	}
 }
+
+type watchingNotifier struct {
+	recordingNotifier
+	watched string
+	counts  []uint32
+}
+
+func (w *watchingNotifier) Watching(_, mailbox string) bool { return mailbox == w.watched }
+
+func (w *watchingNotifier) NotifyNewMail(user, mailbox string, uid, count uint32) {
+	w.counts = append(w.counts, count)
+	w.recordingNotifier.NotifyNewMail(user, mailbox, uid, count)
+}
+
+// An arrival is counted and announced only where somebody watches.
+func TestArrivalsOnlyForWatchedMailboxes(t *testing.T) {
+	ms, _, _ := newNotifyTestEnv(t)
+	n := &watchingNotifier{watched: "Archive"}
+	ms.SetNotifier(n)
+	for i, box := range []string{"INBOX", "Archive"} {
+		if _, err := ms.DeliverMessage("u1", box, &bongov1.MailMeta{Guid: "w" + box, ReceivedAt: int64(i)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := n.drain(); len(got) != 1 || got[0].mailbox != "Archive" || n.counts[0] != 1 {
+		t.Errorf("events = %+v, counts %v", got, n.counts)
+	}
+	// Several arrivals of one command carry the same count.
+	n.counts = nil
+	PrepareNotify(ms.store, n, nil, nil).Emit(&MailboxCommandResult{Arrivals: []MailboxMessageRef{
+		{UserID: "u1", Mailbox: "Archive", UID: 1}, {UserID: "u1", Mailbox: "Archive", UID: 2}, {UserID: "u1", Mailbox: "INBOX", UID: 3},
+	}})
+	if len(n.counts) != 2 || n.counts[0] != 1 || n.counts[1] != 1 {
+		t.Errorf("counts = %v, want [1 1]", n.counts)
+	}
+}
+
+func TestMailboxLimits(t *testing.T) {
+	ms, _, _ := newNotifyTestEnv(t) // INBOX with one message, Archive
+	boxes, err := ms.ListMailboxes("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms.SetLimits(len(boxes)+1, len(boxes)+1+10)
+	if err := ms.CreateMailbox("u1", "One"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.CreateMailbox("u1", "Two"); !errors.Is(err, ErrTooManyMailboxes) {
+		t.Errorf("err = %v, want ErrTooManyMailboxes", err)
+	}
+	if err := ms.CreateMailbox("u2", "Two"); err != nil {
+		t.Errorf("another account: %v", err)
+	}
+	// Mailbox records count too: the boxes, One and the message are held.
+	for n, want := range map[int]bool{9: true, 10: false} {
+		if ok, err := ms.CanCopy("u1", n); err != nil || ok != want {
+			t.Errorf("CanCopy(%d) = %v, %v", n, ok, err)
+		}
+	}
+}
+
+func TestUnchangedFlagsDoNotNotify(t *testing.T) {
+	ms, rec, uid := newNotifyTestEnv(t)
+	for i, want := range []int{1, 0} {
+		if err := ms.AddFlags("u1", "INBOX", uid, FlagSeen); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.drain(); len(got) != want {
+			t.Errorf("change %d: events = %+v, want %d", i+1, got, want)
+		}
+	}
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -19,8 +18,8 @@ var mboxCmd = &cobra.Command{
 	Long:  `Parses mbox files (split on "From " lines) and imports each message via IMAP APPEND.`,
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if dstUser == "" || dstPass == "" {
-			return fmt.Errorf("--dst-user and --dst-pass are required")
+		if err := readDstPass(); err != nil {
+			return err
 		}
 
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -34,11 +33,12 @@ var mboxCmd = &cobra.Command{
 		}
 
 		im := importer.NewImporter(importer.Config{
-			Host: dstHost,
-			Port: dstPort,
-			TLS:  dstTLS,
-			User: dstUser,
-			Pass: dstPass,
+			Host:     dstHost,
+			Port:     dstPort,
+			TLS:      dstTLS,
+			Insecure: dstInsecure,
+			User:     dstUser,
+			Pass:     dstPass,
 		}, state, logger)
 
 		im.SetDryRun(dryRun)

@@ -201,7 +201,7 @@ func TestLocalAccountNeverFallsThroughToDirectory(t *testing.T) {
 	if _, _, _, err := e.la.AuthenticateProtocol("imap", "carol@example.com", "carol-pw"); !errors.Is(err, ErrBadCredentials) {
 		t.Errorf("protocol login with the directory password: err %v, want ErrBadCredentials", err)
 	}
-	if e.la.VerifyAccountPassword(e.profileOf(t, "u-carol"), "carol-pw") {
+	if e.la.VerifyAccountPassword(e.profileOf(t, "u-carol"), "carol-pw") == nil {
 		t.Error("re-authentication accepted the directory password for a local account")
 	}
 	if _, err := e.la.Authenticate("carol@example.com", "nope"); !errors.Is(err, ErrBadCredentials) {
@@ -533,17 +533,17 @@ func TestVerifyAccountPassword(t *testing.T) {
 	e := newDirEnv(t, nil, dirEntries())
 	e.ldapUser(t, "u-alice", "alice@example.com")
 	e.user(t, "u-local", "local@example.com", "local-pw")
-	if !e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "alice-pw") {
+	if e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "alice-pw") != nil {
 		t.Error("directory password refused")
 	}
-	if e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "wrong") {
+	if e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "wrong") == nil {
 		t.Error("wrong directory password accepted")
 	}
-	if !e.la.VerifyAccountPassword(e.profileOf(t, "u-local"), "local-pw") || e.la.VerifyAccountPassword(e.profileOf(t, "u-local"), "x") {
+	if e.la.VerifyAccountPassword(e.profileOf(t, "u-local"), "local-pw") != nil || e.la.VerifyAccountPassword(e.profileOf(t, "u-local"), "x") == nil {
 		t.Error("local verification broken")
 	}
 	// Never an empty password, whatever the server does with it.
-	if e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "") {
+	if e.la.VerifyAccountPassword(e.profileOf(t, "u-alice"), "") == nil {
 		t.Error("empty password accepted")
 	}
 }

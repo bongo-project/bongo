@@ -132,7 +132,14 @@ func TestValidateListenerPorts(t *testing.T) {
 			c.SMTP.SubmissionsPort = 8303
 			c.Web.Port = 8303
 		}, []string{"smtp.submissions_port", "web.port"}},
-		{"raft port zero", func(c *Config) { c.Cluster.Raft.Port = 0 }, []string{"cluster.raft.port"}},
+		{"raft port zero", func(c *Config) {
+			c.Server.AdvertiseAddr = "10.0.0.5"
+			c.Cluster.Raft.Port = 0
+		}, []string{"cluster.raft.port"}},
+		{"raft opens no port on a single node", func(c *Config) {
+			c.Cluster.Raft.Port = 8303
+			c.Web.Port = 8303
+		}, nil},
 		{"redirect port too high", func(c *Config) {
 			redirectOn(c)
 			c.Web.HTTPRedirectPort = 65536
@@ -143,6 +150,7 @@ func TestValidateListenerPorts(t *testing.T) {
 			c.Cluster.Gossip.Port = 8303
 		}, []string{"cluster.peer_port", "cluster.gossip.port"}},
 		{"raft against web", func(c *Config) {
+			c.Server.AdvertiseAddr = "10.0.0.5"
 			c.Cluster.Raft.Port = 8303
 			c.Web.Port = 8303
 		}, []string{"cluster.raft.port", "web.port"}},

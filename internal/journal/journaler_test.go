@@ -548,8 +548,8 @@ func TestJournalGroupsOnAliasDomainBelongToTheTarget(t *testing.T) {
 	if bytes.Contains(full, []byte("list@b.example")) {
 		t.Errorf("another domain's group named:\n%s", full)
 	}
-	if aliasReads > 2 {
-		t.Errorf("alias read %d times for two domains", aliasReads)
+	if aliasReads > 3 {
+		t.Errorf("alias read %d times for three domains", aliasReads)
 	}
 
 	e.j.d.AliasOf = func(string) (string, bool, error) { return "", false, errors.New("pebble: closed") }
@@ -580,5 +580,131 @@ func TestWrapBase64CloseReleasesEncoder(t *testing.T) {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Fatal("encoder goroutine still running after Close")
+	}
+}
+
+// A retry key used before must not leave a different message, or the same one
+// to other recipients, without a report.
+func TestJournalReusedKeyDoesNotHideAnotherMessage(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		e := newEnv(t)
+		e.settings["a.example"] = &bongov1.JournalSetting{Enabled: true, Address: "archive@vendor.example"}
+		if local {
+			e.settings["a.example"] = &bongov1.JournalSetting{Enabled: true, Address: "journal@a.example", UserId: "jA"}
+		}
+		first := Message{
+			AuthUserID: "alice", EnvelopeSender: "alice@a.example", Local: []string{"bob@a.example", "carol@b.example"}, BlobHash: e.put(t, sample),
+			ID: func(string) string { return "00000000-0000-0000-0000-00000000000a" },
+		}
+		reordered, content, rcpt, sender := first, first, first, first
+		reordered.Local = []string{"carol@b.example", "bob@a.example"}
+		content.BlobHash = e.put(t, sample+"changed\r\n")
+		rcpt.External = []string{"rival@out.example"}
+		sender.EnvelopeSender = "other@a.example"
+		for i, m := range []struct {
+			name string
+			msg  Message
+			want int
+		}{
+			{"first", first, 1}, {"same again", first, 1}, {"same in another order", reordered, 1},
+			{"other content", content, 2}, {"other recipients", rcpt, 3}, {"other sender", sender, 4},
+		} {
+			if err := e.j.Journal(context.Background(), m.msg); err != nil {
+				t.Fatal(err)
+			}
+			got := len(e.queue.msgs)
+			if local {
+				got = len(e.journalMessages(t, "jA"))
+			}
+			if got != m.want {
+				t.Errorf("local %v, step %d (%s): %d reports, want %d", local, i, m.name, got, m.want)
+			}
+		}
+	}
+}
+
+// An account whose own address is on an alias domain falls under the setting of
+// the target domain, as sender and as recipient.
+func TestJournalAccountOnAliasDomain(t *testing.T) {
+	for name, msg := range map[string]Message{
+		"sender":    {AuthUserID: "dave", External: []string{"x@out.example"}},
+		"recipient": {Local: []string{"dave@alias.example"}},
+	} {
+		e := newEnv(t)
+		e.settings["a.example"] = &bongov1.JournalSetting{Enabled: true, Address: "journal@a.example", UserId: "jA"}
+		e.users["dave"] = "alias.example"
+		e.j.d.Resolver.(resolverMap)["dave@alias.example"] = "dave"
+		e.j.d.AliasOf = func(d string) (string, bool, error) { return "a.example", d == "alias.example", nil }
+		msg.BlobHash = e.put(t, sample)
+		if err := e.j.Journal(context.Background(), msg); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(e.journalMessages(t, "jA")); n != 1 {
+			t.Errorf("%s: %d reports, want 1", name, n)
+		}
+		e.j.d.AliasOf = func(string) (string, bool, error) { return "", false, errors.New("pebble: closed") }
+		if err := e.j.Journal(context.Background(), msg); err == nil {
+			t.Errorf("%s: a failed alias read did not fail the message", name)
+		}
+	}
+}
+
+// The members of another domain's group are not listed in the sender's journal;
+// the group is. A member of the sender's own domain, one addressed directly and
+// the members of an own group are.
+func TestJournalHidesMembersOfForeignGroups(t *testing.T) {
+	e := newEnv(t)
+	e.settings["a.example"] = &bongov1.JournalSetting{Enabled: true, Address: "journal@a.example", UserId: "jA"}
+	e.settings["b.example"] = &bongov1.JournalSetting{Enabled: true, Address: "archive@vendor.example"}
+	send := func(m Message) string {
+		t.Helper()
+		before := map[string]bool{}
+		for _, r := range e.journalMessages(t, "jA") {
+			before[r.Guid] = true
+		}
+		m.AuthUserID, m.EnvelopeSender, m.BlobHash = "alice", "alice@a.example", e.put(t, sample)
+		if err := e.j.Journal(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range e.journalMessages(t, "jA") {
+			if !before[r.Guid] {
+				full, _ := store.RawMessageBytes(e.blobs, r)
+				return string(full)
+			}
+		}
+		t.Fatal("no report in the sender's domain")
+		return ""
+	}
+	foreign := Message{Local: []string{"carol@b.example"}, Groups: []string{"all@b.example"}, GroupMembers: map[string][]string{"all@b.example": {"carol@b.example"}}}
+	if got := send(foreign); strings.Contains(got, "carol@b.example") || !strings.Contains(got, "all@b.example") {
+		t.Errorf("foreign group: %s", got)
+	}
+	if len(e.queue.msgs) != 1 {
+		t.Errorf("%d reports for the group's own domain, want 1", len(e.queue.msgs))
+	}
+	direct := foreign
+	direct.GroupMembers = nil
+	if got := send(direct); !strings.Contains(got, "carol@b.example") {
+		t.Errorf("a directly addressed recipient is missing: %s", got)
+	}
+	both := foreign
+	both.Local = []string{"carol@b.example", "bob@a.example"}
+	both.Groups = []string{"all@b.example", "own@a.example"}
+	both.GroupMembers = map[string][]string{"all@b.example": {"carol@b.example", "bob@a.example"}, "own@a.example": {"Carol@b.example"}}
+	if got := send(both); !strings.Contains(got, "carol@b.example") || !strings.Contains(got, "bob@a.example") {
+		t.Errorf("own group or own user is missing: %s", got)
+	}
+
+	// With the members hidden, the groups tell two reports apart.
+	key := func(string) string { return "00000000-0000-0000-0000-00000000000c" }
+	n := len(e.journalMessages(t, "jA"))
+	for _, g := range []string{"all@b.example", "other@b.example", "other@b.example"} {
+		m := Message{AuthUserID: "alice", Local: []string{"carol@b.example"}, Groups: []string{g}, GroupMembers: map[string][]string{g: {"carol@b.example"}}, BlobHash: e.put(t, sample), ID: key}
+		if err := e.j.Journal(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(e.journalMessages(t, "jA")) - n; got != 2 {
+		t.Errorf("%d reports for two groups under one key, want 2", got)
 	}
 }

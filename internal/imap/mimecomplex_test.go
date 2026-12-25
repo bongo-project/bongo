@@ -19,7 +19,7 @@ func TestFetchPathsDeepMIMEAreFast(t *testing.T) {
 	if envelope.Subject != "deep nesting" {
 		t.Errorf("envelope subject = %q, want header from the degraded parse", envelope.Subject)
 	}
-	if bs := s.buildBodyStructure(raw); bs == nil {
+	if bs := s.buildBodyStructure(&messageContent{raw: raw}); bs == nil {
 		t.Error("buildBodyStructure returned nil")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {

@@ -496,56 +496,70 @@ document.body.addEventListener('htmx:afterSwap', function(evt) {
   }
 });
 
-// Drag-and-drop: make message rows draggable to sidebar folders.
+// Drag-and-drop: message rows can be dropped on the folders in the sidebar.
+
+// draggedRow is the message row being dragged, null when nothing is.
+let draggedRow = null;
+
+// initDragDrop makes the rows of the list on screen draggable (but not
+// sortable within the list). It runs after every htmx swap, so a list that is
+// already set up is left alone.
 function initDragDrop() {
   const msgList = document.querySelector('.msg-list');
-  if (!msgList || typeof Sortable === 'undefined') return;
-
-  // Make message rows draggable (but not sortable within the list).
+  if (!msgList || msgList._dragInit || typeof Sortable === 'undefined') return;
+  msgList._dragInit = true;
   Sortable.create(msgList, {
     group: { name: 'messages', pull: 'clone', put: false },
     sort: false,
+    draggable: '.msg-row[data-uid]',
     ghostClass: 'sortable-ghost',
     filter: 'input[type="checkbox"], .msg-star',
-    onStart(evt) {
-      // Store source mailbox and uid on the dragged element.
-      const row = evt.item;
-      const mailbox = currentMailbox();
-      if (mailbox) row.dataset.srcMailbox = actionMailbox(row, mailbox);
+    preventOnFilter: false,
+    onStart(evt) { draggedRow = evt.item; },
+    onEnd() {
+      draggedRow = null;
+      clearDropTarget();
     }
   });
+}
 
-  // Make sidebar folder links drop targets.
-  document.querySelectorAll('[data-folder]').forEach(el => {
-    el.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      el.classList.add('drag-over');
-    });
-    el.addEventListener('dragleave', () => {
-      el.classList.remove('drag-over');
-    });
-    el.addEventListener('drop', (e) => {
-      e.preventDefault();
-      el.classList.remove('drag-over');
-      // Find the dragged element.
-      const ghost = document.querySelector('.sortable-ghost');
-      const uid = ghost ? ghost.dataset.uid : null;
-      const srcMailbox = ghost ? ghost.dataset.srcMailbox : null;
-      const destFolder = el.dataset.folder;
-      if (uid && srcMailbox && destFolder && srcMailbox !== destFolder) {
-        const form = new URLSearchParams();
-        form.set('destination', destFolder);
-        fetch('/mail/' + encodeURIComponent(srcMailbox) + '/' + uid + '/move', {
-          method: 'POST',
-          body: form
-        }).then(resp => {
-          if (resp.ok) {
-            // Remove the row from the list.
-            const row = document.querySelector('.msg-list .msg-row[data-uid="' + uid + '"]');
-            if (row) row.remove();
-          }
-        });
-      }
-    });
+function clearDropTarget() {
+  document.querySelectorAll('[data-folder].drag-over').forEach(function(el) {
+    el.classList.remove('drag-over');
   });
 }
+
+// dropFolder is the sidebar folder under a drag event, or null when no message
+// is being dragged.
+function dropFolder(e) {
+  return draggedRow && e.target.closest ? e.target.closest('[data-folder]') : null;
+}
+
+// The folder listeners sit on the document, once. The sidebar outlives the
+// message lists, so listeners added to its links per list piled up and sent
+// the same move several times.
+document.addEventListener('dragover', function(e) {
+  const folder = dropFolder(e);
+  if (!folder) return;
+  e.preventDefault();
+  if (folder.classList.contains('drag-over')) return;
+  clearDropTarget();
+  folder.classList.add('drag-over');
+});
+
+document.addEventListener('dragleave', function(e) {
+  const folder = dropFolder(e);
+  if (folder && !folder.contains(e.relatedTarget)) folder.classList.remove('drag-over');
+});
+
+// Capture, so that the row is still known: Sortable ends the drag on drop too.
+document.addEventListener('drop', function(e) {
+  const folder = dropFolder(e);
+  if (!folder) return;
+  e.preventDefault();
+  clearDropTarget();
+  const row = draggedRow;
+  draggedRow = null;
+  const view = row.closest('.mail-view[data-mailbox]');
+  if (view && window.Alpine) Alpine.$data(view).moveDragged(row, folder.dataset.folder);
+}, true);

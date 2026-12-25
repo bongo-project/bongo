@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -908,10 +909,11 @@ func (h *AdminHandler) RevokeAllAppPasswords(w http.ResponseWriter, r *http.Requ
 // DeleteUser permanently removes a user and all of their data. It refuses to
 // delete the acting admin's own account or the last remaining administrator.
 //
-// Deletion is not atomic: it issues one Raft delete per key under the user's
+// Deletion is not atomic: it deletes the profile, so the account can no longer
+// authenticate, then issues one Raft delete per other key under the user's
 // prefix, then removes the system.db row. A partial failure leaves orphaned
-// keys (harmless: indexes are rebuildable, blobs are reclaimed by GC), but the
-// profile is removed so the account can no longer authenticate.
+// keys (harmless: the ghost sweep removes them, indexes are rebuildable, blobs
+// are reclaimed by GC).
 //
 // Cascade (best-effort): domain-admin grants for the deleted user are revoked,
 // and domain-owner references are cleared. Cascade failures are logged but do
@@ -925,6 +927,13 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		h.hxRedirect(w, withFlash(fmt.Sprintf("/admin/users/%s", userID), flashCannotDeleteSelf))
 		return
 	}
+
+	// The same per-user lock as every other writer of the profile, until the
+	// profile is gone: a request of this user that read it before and saved it
+	// after would bring the account back. Taken before lastAdminMu, as
+	// everywhere.
+	unlock := sync.OnceFunc(lockUser(userID))
+	defer unlock()
 
 	profile, ok := h.requireUserAccess(w, scope, userID)
 	if !ok {
@@ -981,8 +990,23 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleted, failed := 0, 0
+	// The profile goes first and must go: without it every session and login of
+	// the account ends and no later profile write finds one to change. If this
+	// fails nothing has been deleted; if a later delete fails, the leader's
+	// sweep reclaims the keys of a user without a profile.
+	profileKey := []byte(fmt.Sprintf("/user/%s/profile", userID))
+	if err := h.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_DELETE, Key: profileKey}, 5*time.Second); err != nil {
+		h.logger.Error("admin: failed to delete user profile", "user_id", userID, "error", err)
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errDeleteUserFailed"), http.StatusInternalServerError)
+		return
+	}
+	unlock()
+
+	deleted, failed := 1, 0
 	for _, k := range keys {
+		if bytes.Equal(k, profileKey) {
+			continue
+		}
 		if err := h.applier.ApplyCommand(&bongov1.RaftCommand{Op: bongov1.Op_OP_DELETE, Key: k}, 5*time.Second); err != nil {
 			failed++
 			h.logger.Warn("admin: failed to delete user key", "user_id", userID, "key", string(k), "error", err)
@@ -1190,7 +1214,7 @@ func (h *AdminHandler) ListDomains(w http.ResponseWriter, r *http.Request) {
 // A nonexistent domain returns 404 to a global admin; a domain-admin gets 403 for any
 // out-of-scope request (zero-leak: no existence information is revealed).
 func (h *AdminHandler) ShowDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	_, email := middleware.UserFromContext(r.Context())
 	flash := flashText(r)
@@ -1306,7 +1330,7 @@ func (h *AdminHandler) resolveServerIPs(ctx context.Context) (v4, v6 string) {
 // GET /admin/domains/{domain}/dns.zone
 // Domain-admins may only download zones for their authorized domains.
 func (h *AdminHandler) DownloadDNSZone(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domain) {
 		return
@@ -1634,9 +1658,12 @@ func validDomainName(name string) bool {
 // makes the new domain an alias of an existing, hosted, non-alias domain: mail
 // to local@alias that nothing resolves goes to local@target (see
 // store.RecipientResolver). Aliasing grants receipt only; sending as an
-// address on the alias still needs a send-as identity. A verified identity on
-// the alias domain keeps routing ahead of the rewrite, as it does for any newly
-// hosted domain.
+// address on the alias needs an address record an administrator granted.
+//
+// Send-as identities on the domain, claimed while it was hosted elsewhere, end
+// with its creation: they stop working once the domain key exists, and their
+// records are deleted so that they do not block new accounts. A delete that
+// fails is logged and repeated by the startup pass (reconcileShadowedIdentities).
 //
 // Creating an alias is two Raft writes, in this order after the stale-config
 // purge: alias_of, then the domain key. The purge deletes every
@@ -1771,6 +1798,12 @@ func (h *AdminHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if n, err := store.DeleteDomainIdentities(h.store, h.addresses, domain); err != nil {
+		h.logger.Error("admin: failed to remove send-as identities on a new domain", "domain", domain, "error", err)
+	} else if n > 0 {
+		h.logger.Info("admin: removed send-as identities on a new domain", "domain", domain, "count", n)
+	}
+
 	h.logger.Info("admin: domain created", "domain", domain, "has_mx", hasMX, "alias_of", aliasOf)
 
 	added := flashDomainAddedNoMX
@@ -1782,7 +1815,7 @@ func (h *AdminHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
 
 // ToggleDomain toggles the enabled state of a domain.
 func (h *AdminHandler) ToggleDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domain) {
 		return
@@ -1841,7 +1874,7 @@ func (h *AdminHandler) ToggleDomain(w http.ResponseWriter, r *http.Request) {
 // re-created domain. The DKIM signer is removed from this node's registry
 // only; other nodes drop it on restart. Blobs are never touched (GC only).
 func (h *AdminHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireGlobalAdmin(w, scope) {
 		return
@@ -1938,7 +1971,7 @@ func (h *AdminHandler) GenerateDKIMKey(w http.ResponseWriter, r *http.Request) {
 	// The key is stored and the signer registered under the lower-case name:
 	// scope checks and the DKIM registry are case-insensitive, so a mixed-case
 	// URL must rotate the same record rather than create a second one.
-	rawDomain := chi.URLParam(r, "domain")
+	rawDomain := pathParam(r, "domain")
 	domain := strings.ToLower(strings.TrimSpace(rawDomain))
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
@@ -2059,7 +2092,7 @@ func (h *AdminHandler) removeStaleDKIMKeys(canonicalKey string) {
 // the catch-all key dangles and routes to a dead user_id, failing downstream
 // delivery; cleanup is the administrator's responsibility.
 func (h *AdminHandler) SetCatchAll(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2130,7 +2163,7 @@ func (h *AdminHandler) SetCatchAll(w http.ResponseWriter, r *http.Request) {
 // Idempotent: clearing a domain with no catch-all is not an error.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) ClearCatchAll(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2171,7 +2204,7 @@ func (h *AdminHandler) SetDomainOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2206,7 +2239,7 @@ func (h *AdminHandler) SetDomainOwner(w http.ResponseWriter, r *http.Request) {
 // Both the domain and the user must exist. Granting an already-granted user is idempotent.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) GrantDomainAdmin(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2252,7 +2285,7 @@ func (h *AdminHandler) GrantDomainAdmin(w http.ResponseWriter, r *http.Request) 
 // Revoking a non-existent grant is idempotent.
 // Requires RequireAdmin + CSRF (applied at the route group level in agent.go).
 func (h *AdminHandler) RevokeDomainAdmin(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2288,7 +2321,7 @@ func (h *AdminHandler) RevokeDomainAdmin(w http.ResponseWriter, r *http.Request)
 // This is a global-admin-only operation; domain-admins may only VIEW quotas.
 // A value of 0 means unlimited for each field.
 func (h *AdminHandler) SetDomainQuota(w http.ResponseWriter, r *http.Request) {
-	domain := chi.URLParam(r, "domain")
+	domain := pathParam(r, "domain")
 	if domain == "" {
 		http.Error(w, "domain is required", http.StatusBadRequest)
 		return
@@ -2433,6 +2466,11 @@ func (h *AdminHandler) CreateAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !validEmailAddress(address) {
+		http.Error(w, "address must be a valid email address", http.StatusBadRequest)
+		return
+	}
+
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domainFromEmail(address)) {
 		return
@@ -2523,7 +2561,7 @@ func (h *AdminHandler) CreateAlias(w http.ResponseWriter, r *http.Request) {
 // DeleteAlias removes an alias.
 // Domain-admins may only delete aliases in their authorized domains.
 func (h *AdminHandler) DeleteAlias(w http.ResponseWriter, r *http.Request) {
-	address := strings.TrimSpace(chi.URLParam(r, "address"))
+	address := strings.TrimSpace(pathParam(r, "address"))
 
 	scope := middleware.AdminScopeFromContext(r.Context())
 	if !requireDomainAccess(w, scope, domainFromEmail(address)) {
@@ -2865,12 +2903,11 @@ func (h *AdminHandler) AddAddress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "address is required", http.StatusBadRequest)
 		return
 	}
-	atIdx := strings.LastIndex(address, "@")
-	if atIdx <= 0 || atIdx == len(address)-1 {
+	if !validEmailAddress(address) {
 		http.Error(w, "address must be a valid email address containing '@'", http.StatusBadRequest)
 		return
 	}
-	domain := address[atIdx+1:]
+	domain := domainFromEmail(address)
 
 	// Guard: check the target account exists AND is in scope.
 	if _, ok := h.requireUserAccess(w, scope, userID); !ok {
@@ -3083,7 +3120,20 @@ func (h *AdminHandler) GrantSend(w http.ResponseWriter, r *http.Request) {
 	// Update the record: set CanSend=true and Verified=true.
 	existing.CanSend = true
 	existing.Verified = true
-	if err := h.addresses.Put(address, existing); err != nil {
+	// An identity on a hosted domain neither receives nor sends (see
+	// AddressStore.sendable). The administrator of the domain vouches for this
+	// one, so it becomes what AddAddress would have stored.
+	hosted := false
+	if existing.Kind == store.AddressKindIdentity {
+		hosted, err = store.DomainHosted(h.store, domainFromEmail(address))
+	}
+	if hosted {
+		existing.Kind = "alias"
+	}
+	if err == nil {
+		err = h.addresses.Put(address, existing)
+	}
+	if err != nil {
 		h.logger.Error("admin: grant-send: failed to update address", "user_id", userID, "address", address, "error", err)
 		http.Error(w, "failed to grant send capability", http.StatusInternalServerError)
 		return
@@ -3203,7 +3253,12 @@ func composeAdminUserEmail(rawEmail, rawUsername, rawDomain string, domains []te
 	return email, nil
 }
 
+// validEmailAddress reports whether email is one plain address of at most 254
+// bytes (RFC 5321 section 4.5.3.1.3, without the angle brackets).
 func validEmailAddress(email string) bool {
+	if len(email) > 254 {
+		return false
+	}
 	addr, err := mail.ParseAddress(email)
 	return err == nil && addr.Address == email && strings.Contains(email, "@")
 }

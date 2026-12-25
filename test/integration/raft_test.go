@@ -265,8 +265,14 @@ func TestRaftSnapshotAndJoin(t *testing.T) {
 	}
 	t.Log("node-4 added as voter")
 
-	// Wait for snapshot to be applied on node-4.
-	time.Sleep(2 * time.Second)
+	// Wait for node-4 to catch up; how long that takes depends on the disk.
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		_, err := node4.pebble.Get([]byte("/user/u1/profile"))
+		objs, qerr := node4.metadata.QueryByType("u1", store.DocTypeMail)
+		if err == nil && qerr == nil && len(objs) > 0 {
+			break
+		}
+	}
 
 	// Verify data replicated to node-4.
 	val, err := node4.pebble.Get([]byte("/user/u1/mail/m1"))

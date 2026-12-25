@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
@@ -84,7 +82,7 @@ func (h *ComposeHandler) contactGroupPrefill(userID, locale, guid string) (to, n
 func (h *ComposeHandler) ContactGroupAddresses(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 	locale := middleware.LocaleFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	exp, ok, err := h.expandOwnContactGroup(userID, guid)
 	if err != nil {

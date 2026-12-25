@@ -3,10 +3,12 @@ package journal
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,12 +88,16 @@ type Message struct {
 	External []string
 	// Groups are the group addresses the sender addressed, for the report.
 	Groups []string
+	// GroupMembers lists, per address in Groups, the Local recipients that are
+	// there only as members of that group.
+	GroupMembers map[string][]string
 	// BlobHash is the message as finally sent: the whole raw message, after
 	// any footer was added, without internal headers such as X-Bongo-Group.
 	BlobHash string
 
 	// ID, Done and Mark make a retry write the same report once. ID gives a
-	// stable id for the report of a domain (empty means a random one), Done
+	// stable key for the report of a domain (empty means a random id; the
+	// report's own id is derived from the key and the message, see reportID), Done
 	// reports whether a retry already recorded it, Mark records it. All are
 	// optional; SMTP has no retry key and leaves them nil.
 	ID   func(domain string) string
@@ -124,10 +130,24 @@ func (j *Journaler) Journal(ctx context.Context, m Message) error {
 			return fmt.Errorf("journal: sender domain: %w", err)
 		}
 		if exists {
+			if dom, err = cache.canonicalDomain(dom); err != nil {
+				return err
+			}
 			sender = Identity{UserID: m.AuthUserID, Domain: dom}
 		}
 	}
 	rcpts := make([]Rcpt, 0, len(m.Local)+len(m.External))
+	viaGroups := map[string][]string{} // local recipient -> domains of its groups
+	for g, members := range m.GroupMembers {
+		dom, err := cache.canonicalDomain(g[strings.LastIndexByte(g, '@')+1:])
+		if err != nil {
+			return err
+		}
+		for _, addr := range members {
+			key := strings.ToLower(addr)
+			viaGroups[key] = append(viaGroups[key], dom)
+		}
+	}
 	for _, addr := range m.Local {
 		r := Rcpt{Address: addr}
 		id, err := cache.resolve(addr)
@@ -141,6 +161,7 @@ func (j *Journaler) Journal(ctx context.Context, m Message) error {
 			}
 			r.UserID, r.Domain = id, dom
 		}
+		r.GroupDomains = viaGroups[strings.ToLower(addr)]
 		rcpts = append(rcpts, r)
 	}
 	for _, addr := range m.External {
@@ -245,6 +266,8 @@ func (j *Journaler) write(m Message, rep Report, groups []string, boundary strin
 	}
 	if id == "" {
 		id = uuid.NewString()
+	} else {
+		id = reportID(id, m, rep, groups)
 	}
 	external := rep.Setting.UserId == ""
 	in := ReportInput{
@@ -269,6 +292,19 @@ func (j *Journaler) write(m Message, rep Report, groups []string, boundary strin
 		return j.writeExternal(rep, id, m.BlobHash, built, in.Binary, info)
 	}
 	return j.writeLocal(rep, id, m.BlobHash, built, info)
+}
+
+// reportID derives the id of a report from the caller's retry key and what is
+// reported. A report found under its id counts as written, and the key is the
+// sender's choice: without the message in the id, a key used before would leave
+// a different message, or the same one to other recipients, without a report.
+func reportID(key string, m Message, rep Report, groups []string) string {
+	rcpts := slices.Clone(rep.Recipients)
+	slices.Sort(rcpts)
+	named := slices.Clone(groups)
+	slices.Sort(named)
+	parts, _ := json.Marshal([]any{key, m.BlobHash, m.EnvelopeSender, rcpts, named})
+	return uuid.NewSHA1(uuid.NameSpaceOID, parts).String()
 }
 
 func (j *Journaler) writeLocal(rep Report, guid, original string, b *Built, info Info) error {
@@ -394,6 +430,9 @@ type lookups struct {
 // domain.
 func (l *lookups) canonicalDomain(domain string) (string, error) {
 	domain = strings.ToLower(domain)
+	if domain == "" {
+		return "", nil
+	}
 	if d, ok := l.aliases[domain]; ok {
 		return d, nil
 	}
@@ -454,6 +493,9 @@ func (l *lookups) userDomain(userID string) (string, error) {
 	d, _, err := l.j.d.UserDomain(userID)
 	if err != nil {
 		return "", fmt.Errorf("journal: recipient domain: %w", err)
+	}
+	if d, err = l.canonicalDomain(d); err != nil {
+		return "", err
 	}
 	l.domains[userID] = d
 	return d, nil

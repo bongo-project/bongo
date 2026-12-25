@@ -75,12 +75,12 @@ func TestMIMETypeMatchesIgnoresCase(t *testing.T) {
 	msg := &Message{MIMETypes: []string{"text/plain", "application/pdf"}}
 	for _, pat := range []string{"^Application/PDF$", "application/pdf", "PDF$"} {
 		cond := &bongov1.Condition{Field: FieldMIMEType, Operator: "matches", Value: pat}
-		if !matchCondition(cond, msg) {
+		if !NewEngine().evaluate(msg).matchCondition(cond) {
 			t.Errorf("matches %q did not match application/pdf", pat)
 		}
 	}
 	cond := &bongov1.Condition{Field: FieldMIMEType, Operator: "matches", Value: "^image/"}
-	if matchCondition(cond, msg) {
+	if NewEngine().evaluate(msg).matchCondition(cond) {
 		t.Error("matches ^image/ matched a message with no image part")
 	}
 }

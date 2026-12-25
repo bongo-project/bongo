@@ -2,9 +2,11 @@ package netx
 
 import (
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // DefaultMaxConnections and DefaultMaxConnectionsPerIP are the connection
@@ -14,8 +16,9 @@ const (
 	DefaultMaxConnectionsPerIP = 50
 )
 
-// PerIPLimiter caps concurrent connections per source IP. The IP must be the
-// real client address (after PROXY-protocol parsing), otherwise behind a TCP
+// PerIPLimiter caps concurrent connections per client: per IPv4 address or
+// IPv6 /64 (ClientKey), with SiteAllowance times the cap for one IPv6 /48. The
+// IP must be the real client address (after PROXY-protocol parsing), otherwise behind a TCP
 // proxy every client shares one key. A nil limiter allows everything.
 type PerIPLimiter struct {
 	mu  sync.Mutex
@@ -48,11 +51,14 @@ func (l *PerIPLimiter) Acquire(ip net.IP) bool {
 	if l.max <= 0 {
 		return true
 	}
-	k := ip.String()
-	if l.n[k] >= l.max {
+	host, site := ClientKey(ip.String()), SiteKey(ip.String())
+	if l.n[host] >= l.max || (site != "" && l.n[site] >= l.max*SiteAllowance) {
 		return false
 	}
-	l.n[k]++
+	l.n[host]++
+	if site != "" {
+		l.n[site]++
+	}
 	return true
 }
 
@@ -63,16 +69,18 @@ func (l *PerIPLimiter) Release(ip net.IP) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	k := ip.String()
-	if l.n[k] > 0 {
-		l.n[k]--
-		if l.n[k] == 0 {
-			delete(l.n, k)
+	for _, k := range []string{ClientKey(ip.String()), SiteKey(ip.String())} {
+		if l.n[k] > 0 {
+			l.n[k]--
+			if l.n[k] == 0 {
+				delete(l.n, k)
+			}
 		}
 	}
 }
 
-// Len returns the number of IPs currently holding at least one slot.
+// Len returns the number of keys currently holding at least one slot: one per
+// IPv4 address and IPv6 /64, and one per IPv6 /48.
 func (l *PerIPLimiter) Len() int {
 	if l == nil {
 		return 0
@@ -121,9 +129,21 @@ func WithConnMetrics(open Gauge, accepted Counter) LimitOption {
 	return func(ll *limitListener) { ll.open, ll.accepted = open, accepted }
 }
 
+// WithRefusal makes LimitPerIP send msg, best effort, to a connection it
+// refuses, and call logged with its address. Use it only on a listener whose
+// protocol lets the server speak first in the clear.
+func WithRefusal(msg string, logged func(ip net.IP)) LimitOption {
+	return func(ll *limitListener) { ll.refusal, ll.refused = msg, logged }
+}
+
+// refusalTimeout bounds the write of a refusal message.
+const refusalTimeout = time.Second
+
 type limitListener struct {
 	net.Listener
 	l        *PerIPLimiter
+	refusal  string
+	refused  func(ip net.IP)
 	open     Gauge
 	accepted Counter
 }
@@ -133,7 +153,8 @@ func (ll *limitListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &limitConn{Conn: c, l: ll.l, open: ll.open, accepted: ll.accepted}, nil
+	return &limitConn{Conn: c, l: ll.l, open: ll.open, accepted: ll.accepted,
+		refusal: ll.refusal, refused: ll.refused}, nil
 }
 
 // ErrTooManyConnections is returned by I/O on a connection refused by the
@@ -145,6 +166,8 @@ type limitConn struct {
 	l        *PerIPLimiter
 	open     Gauge
 	accepted Counter
+	refusal  string
+	refused  func(ip net.IP)
 
 	once sync.Once
 	ip   net.IP
@@ -167,6 +190,14 @@ func (c *limitConn) admit() error {
 				c.open.Inc()
 				c.accepted.Inc()
 			}
+			return
+		}
+		if c.refused != nil {
+			c.refused(ip)
+		}
+		if c.refusal != "" {
+			_ = c.SetWriteDeadline(time.Now().Add(refusalTimeout))
+			_, _ = io.WriteString(c.Conn, c.refusal)
 		}
 	})
 	if !c.held {

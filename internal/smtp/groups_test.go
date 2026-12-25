@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -219,18 +220,19 @@ func TestGroupExpansionPerTransport(t *testing.T) {
 			if got := recipientsOf(envs); !slices.Equal(got, want) {
 				t.Fatalf("recipients = %v, want one envelope each of %v", got, want)
 			}
-			if n := len(distinctBlobs(envs)); n != 1 {
-				t.Fatalf("envelopes reference %d blobs, want 1 shared", n)
-			}
-			body := e.blob(t, envs[0].BlobHash)
-			for _, id := range []string{gidA, gidB} {
-				if !strings.Contains(body, "X-Bongo-Group: "+id+"\r\n") {
-					t.Errorf("stored blob lacks the loop header for %s", id)
-				}
-			}
 			byRcpt := map[string]*bongov1.QueueEnvelope{}
 			for _, env := range envs {
 				byRcpt[env.Recipients[0]] = env
+			}
+			// A copy names the groups it comes through and no other: the other
+			// one may have been addressed in Bcc.
+			for rcpt, want := range map[string]string{"m1@example.com": "", "m2@example.com": "", "m3@example.com": gidA, "m4@example.com": gidB} {
+				body := e.blob(t, byRcpt[rcpt].BlobHash)
+				for _, id := range []string{gidA, gidB} {
+					if got := strings.Contains(body, "X-Bongo-Group: "+id+"\r\n"); got != (id == want) {
+						t.Errorf("%s: loop header for %s = %v", rcpt, id, got)
+					}
+				}
 			}
 			if got := byRcpt["m3@example.com"].DsnOrcpt; got != "team@example.com" {
 				t.Errorf("m3 ORCPT = %q, want the group address", got)
@@ -320,9 +322,11 @@ func TestGroupLoopKeepsDirectAndOtherGroupCopies(t *testing.T) {
 	if got, want := recipientsOf(envs), []string{"m1@example.com", "m2@example.com", "m4@example.com"}; !slices.Equal(got, want) {
 		t.Fatalf("recipients = %v, want %v", got, want)
 	}
-	body := e.blob(t, envs[0].BlobHash)
-	if strings.Count(body, "X-Bongo-Group: "+gidA) != 1 || !strings.Contains(body, "X-Bongo-Group: "+gidB) {
-		t.Errorf("blob headers wrong: only the live group is stamped on top of the incoming one\n%s", body)
+	for _, env := range envs {
+		body, wantB := e.blob(t, env.BlobHash), env.Recipients[0] != "m1@example.com"
+		if strings.Count(body, "X-Bongo-Group: "+gidA) != 1 || strings.Contains(body, "X-Bongo-Group: "+gidB) != wantB {
+			t.Errorf("%s: only the live group is stamped on top of the incoming one\n%s", env.Recipients[0], body)
+		}
 	}
 }
 
@@ -634,5 +638,27 @@ func TestGroupUnparseableHeaderLogsSkippedLoopCheck(t *testing.T) {
 	}
 	if strings.Contains(out, "secret-line") {
 		t.Errorf("the warning carries message content:\n%s", out)
+	}
+}
+
+// The journaler learns which recipients are there only as members of a group.
+func TestGroupMembersReachTheJournaler(t *testing.T) {
+	e := newGroupEnv(t, 0)
+	j := &fakeJournaler{}
+	e.b.SetJournaler(j)
+	s := e.submission()
+	rcptAll(t, s, "team@example.com", "ops@example.com", "m1@example.com")
+	if err := s.Data(strings.NewReader(authedMsg)); err != nil {
+		t.Fatal(err)
+	}
+	got := j.calls[0].GroupMembers
+	want := map[string][]string{"team@example.com": {"m2@example.com", "m3@example.com"}, "ops@example.com": {"m2@example.com", "m4@example.com"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("group members = %v, want %v", got, want)
+	}
+	for _, env := range e.envelopes(t) {
+		if env.Recipients[0] == "m2@example.com" && strings.Count(e.blob(t, env.BlobHash), "X-Bongo-Group") != 2 {
+			t.Error("a member of both groups does not carry both")
+		}
 	}
 }

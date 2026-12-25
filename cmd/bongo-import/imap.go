@@ -13,14 +13,16 @@ import (
 )
 
 var (
-	srcHost    string
-	srcPort    int
-	srcTLS     bool
-	srcUser    string
-	srcPass    string
-	folderMaps []string
-	excludes   []string
-	gmailMode  bool
+	srcHost     string
+	srcPort     int
+	srcTLS      bool
+	srcInsecure bool
+	srcUser     string
+	srcPass     string
+	srcPassFile string
+	folderMaps  []string
+	excludes    []string
+	gmailMode   bool
 )
 
 var imapCmd = &cobra.Command{
@@ -28,17 +30,17 @@ var imapCmd = &cobra.Command{
 	Short: "Import from another IMAP server",
 	Long:  `Connects to a source IMAP server and replicates all folders and messages to the destination.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if dstUser == "" || dstPass == "" {
-			return fmt.Errorf("--dst-user and --dst-pass are required")
+		if err := readDstPass(); err != nil {
+			return err
 		}
-		if srcUser == "" || srcPass == "" {
-			return fmt.Errorf("--src-user and --src-pass are required")
+		if err := readPass("src", "source", srcUser, srcPassFile, &srcPass); err != nil {
+			return err
 		}
 
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 		logger.Info("connecting to source", "host", srcHost, "port", srcPort)
-		src, err := importer.NewIMAPSource(srcHost, srcPort, srcTLS, srcUser, srcPass, logger)
+		src, err := importer.NewIMAPSource(srcHost, srcPort, srcTLS, srcInsecure, srcUser, srcPass, logger)
 		if err != nil {
 			return fmt.Errorf("connecting to source: %w", err)
 		}
@@ -50,11 +52,12 @@ var imapCmd = &cobra.Command{
 		}
 
 		im := importer.NewImporter(importer.Config{
-			Host: dstHost,
-			Port: dstPort,
-			TLS:  dstTLS,
-			User: dstUser,
-			Pass: dstPass,
+			Host:     dstHost,
+			Port:     dstPort,
+			TLS:      dstTLS,
+			Insecure: dstInsecure,
+			User:     dstUser,
+			Pass:     dstPass,
 		}, state, logger)
 
 		im.SetDryRun(dryRun)
@@ -96,9 +99,10 @@ func init() {
 	f := imapCmd.Flags()
 	f.StringVar(&srcHost, "src-host", "", "Source IMAP hostname (required)")
 	f.IntVar(&srcPort, "src-port", 993, "Source IMAP port")
-	f.BoolVar(&srcTLS, "src-tls", true, "Use TLS for source")
+	f.BoolVar(&srcTLS, "src-tls", true, "Use TLS from the start for the source; without it STARTTLS is required")
+	f.BoolVar(&srcInsecure, "src-insecure", false, "Send the source password without encryption if there is no TLS")
 	f.StringVar(&srcUser, "src-user", "", "Source username (required)")
-	f.StringVar(&srcPass, "src-pass", "", "Source password (required)")
+	addPassFlags(f, "src", "Source", &srcPass, &srcPassFile)
 	f.StringArrayVar(&folderMaps, "folder-map", nil, `Folder name mapping (e.g. "Gmail/Sent Mail=Sent")`)
 	f.StringArrayVar(&excludes, "exclude", nil, `Folders to exclude (e.g. "[Gmail]/All Mail")`)
 	f.BoolVar(&gmailMode, "gmail", false, "Force Gmail mode (auto-detected for gmail.com/googlemail.com hosts)")

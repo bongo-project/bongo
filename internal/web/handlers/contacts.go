@@ -15,7 +15,6 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/emersion/go-vcard"
-	"github.com/go-chi/chi/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/i18n"
@@ -175,7 +174,7 @@ func contactsReturnURL(book string) string {
 // ShowContact renders a single contact detail/edit view.
 func (h *ContactsHandler) ShowContact(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	contact, err := h.contacts.Get(userID, guid)
 	if err != nil {
@@ -202,7 +201,7 @@ func (h *ContactsHandler) ShowContact(w http.ResponseWriter, r *http.Request) {
 // ShowContactDetail renders the contact detail partial for the HTMX reading pane.
 func (h *ContactsHandler) ShowContactDetail(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	contact, err := h.contacts.Get(userID, guid)
 	if err != nil {
@@ -222,7 +221,7 @@ func (h *ContactsHandler) ShowContactDetail(w http.ResponseWriter, r *http.Reque
 // UpdateContact handles PUT to update a contact.
 func (h *ContactsHandler) UpdateContact(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	existing, err := h.contacts.Get(userID, guid)
 	if err != nil {
@@ -260,7 +259,7 @@ func (h *ContactsHandler) UpdateContact(w http.ResponseWriter, r *http.Request) 
 // DeleteContact handles DELETE to remove a contact.
 func (h *ContactsHandler) DeleteContact(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	existing, _ := h.contacts.Get(userID, guid)
 	if err := h.contacts.Delete(userID, guid); err != nil {

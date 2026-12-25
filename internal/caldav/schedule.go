@@ -248,6 +248,37 @@ func (b *Backend) planSchedule(userID string, calendar *ical.Calendar, event, ex
 	return schedulePlan{}, nil
 }
 
+// namesOwnerAsOrganiser reports whether a PUT into a shared calendar would make
+// its owner the organiser of an event they do not organise yet. Nothing is
+// sent for such a PUT, but the owner's next edit or delete would write to
+// every attendee the writer listed, in the owner's name. Overrides count too:
+// each may name its own organiser.
+func (b *Backend) namesOwnerAsOrganiser(t target, calendar *ical.Calendar, existing *bongov1.Event) bool {
+	if b.scheduler == nil {
+		return false
+	}
+	for _, ve := range eventsOf(calendar) {
+		p := ve.Props.Get(ical.PropOrganizer)
+		if p == nil {
+			// Attendees without an organiser: the web form makes whoever
+			// edits the event its organiser.
+			if len(ve.Props.Values(ical.PropAttendee)) > 0 &&
+				(existing == nil || existing.Organizer != "" || len(existing.Attendees) == 0) {
+				return true
+			}
+			continue
+		}
+		addr, ok := icalevent.AddressFromCalAddress(p.Value)
+		if !ok || !b.scheduler.Owns(t.keyOwner, store.NormaliseAddress(addr)) {
+			continue
+		}
+		if existing == nil || store.NormaliseAddress(existing.Organizer) != store.NormaliseAddress(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 // answeringAddress is the address the user answers an invitation as. The user
 // may be invited at several of their addresses: answer as one they may send as,
 // which the organiser can be sent a REPLY from; a plain alias is the fallback

@@ -51,7 +51,7 @@ templ ImportPage(mailboxes []string, email string) {
 	}
 }
 
-templ ImportResult(imported int, failed int, mailbox, email string) {
+templ ImportResult(imported int, failed int, stopped, mailbox, email string) {
 	@LayoutWithContent(t(ctx, "import.importComplete"), email) {
 		@importSidebar()
 		<main class="content" id="main-content">
@@ -68,6 +68,9 @@ templ ImportResult(imported int, failed int, mailbox, email string) {
 									{ fmt.Sprintf("%d", failed) } { t(ctx, "import.messagesFailed") }
 								}
 							</p>
+							if stopped != "" {
+								<p class="import-summary" role="alert">{ t(ctx, stopped) }</p>
+							}
 							<div class="import-actions">
 								<a href={ templ.SafeURL(mailboxURL(mailbox)) } class="btn-primary">{ t(ctx, "import.goToMailbox") } { mailbox }</a>
 								<a href="/import" class="btn-secondary">{ t(ctx, "import.importMore") }</a>

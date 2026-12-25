@@ -121,7 +121,7 @@ The `Agent` struct is the central orchestrator. Config is loaded and validated i
 `cmd/bongo` (viper: CLI flags > the few `BONGO_*` env vars > HCL file > defaults) before
 `NewAgent` runs. Startup order:
 1. `NewAgent`: storage (Pebble, BlobStore, MetadataManager per-user SQLite, SearchManager
-   per-user Bleve), then Raft for `server` and `dev` (dev: in-memory transport and snapshots,
+   per-user Bleve), then Raft for `server` and `dev` (in-memory transport, no port, unless the server has peers; dev: in-memory snapshots,
    Pebble-backed log in a temp dir). The `agent` role returns before storage. Before raft
    starts, `NewRaftNode` skips raft's snapshot restore unless Pebble is behind the newest
    snapshot, and rebuilds SQLite and Bleve (mail, contacts and events) from Pebble, after resetting per-user Bleve indexes built with an older mapping, unless the last run left the
@@ -150,7 +150,7 @@ Auth with a lockout limiter instead of cookies.
 
 ### Key Architectural Patterns
 
-**RaftApplier interface**: All writes go through Raft consensus. Handlers never write to Pebble directly — they call `ApplyCommand()` which serializes a `RaftCommand` protobuf (PUT/DELETE) through the Raft log. The FSM applies committed entries to Pebble. Multi-key operations travel as composite commands under synthetic key prefixes (`/__mailbox_{append,assignid,copy,delete,deliver,expunge,move,rename,subscribe,xfer}__/`, `/__queue_move__/`, `/__bayes_train__/`, `/__acl__/`, `/__apppassword_touch__/`, `/__apppassword_ticket__/`, `/__user_usage__/`, `/__group__/`, `/__profile_admin__/`) that the FSM expands.
+**RaftApplier interface**: All writes go through Raft consensus. Handlers never write to Pebble directly — they call `ApplyCommand()` which serializes a `RaftCommand` protobuf (PUT/DELETE) through the Raft log. The FSM applies committed entries to Pebble. Multi-key operations travel as composite commands under synthetic key prefixes (`/__mailbox_{append,assignid,copy,create,delete,deliver,expunge,move,rename,subscribe,update,xfer}__/`, `/__queue_move__/`, `/__bayes_train__/`, `/__acl__/`, `/__apppassword_touch__/`, `/__apppassword_ticket__/`, `/__user_usage__/`, `/__group__/`, `/__profile_admin__/`) that the FSM expands.
 
 **Handler dependency injection via setters**: Handlers receive stores via `SetXXX()` methods, enabling nil-check graceful degradation on edge nodes:
 ```go
@@ -192,9 +192,9 @@ the named composite command: never Put them directly.
 /user/{user_id}/addressbook/{guid}   → AddressBook protobuf (the default book has no key)
 /user/{user_id}/task/{guid}          → Task protobuf (VTODO; ical_raw inline, NOT a blob)
 /user/{user_id}/calendar/{guid}      → calendar metadata, publish state and subscription (publish_token and source_url are secrets)
-/user/{user_id}/mailbox/{name}/meta  → mailbox metadata (uid_next, uid_validity, id)
+/user/{user_id}/mailbox/{name}/meta  → mailbox metadata (uid_next, uid_validity, id) (command only)
 /user/{user_id}/mailboxid/{id}       → mailbox name, raw bytes (command only: /__mailbox_assignid__/, moved by rename and delete)
-/user/{user_id}/mailbox/{name}/msg/{uid} → MailboxMessage (flags, tags, mail guid)
+/user/{user_id}/mailbox/{name}/msg/{uid} → MailboxMessage (flags, tags, mail guid) (command only: flags and tags via /__mailbox_update__/)
 /user/{user_id}/preferences          → user preferences (field 22 self_contact_guid)
 /user/{user_id}/sharedunsub/{owner_id}/{mailbox_id} → empty; user unsubscribed from a shared folder
 /user/{user_id}/rule/{guid}          → FilterRule
@@ -268,6 +268,8 @@ note is and the rule that most often goes wrong.
 - Attachment policy: a byte-span walker, never enmime directly; stripping makes a new blob.
 - Journaling happens at acceptance; a report that cannot be written fails the message with a temporary error.
 - Greylisting is in memory and gossip only, never Raft or Pebble.
+- Outbound: MX hosts are dialled only through `netx.NewMXDialer`; a DNSSEC error is never read as "unsigned"; recipients that have the message are pruned before a retry.
+- IMAP and POP3 reserve memory through `internal/membudget` before they read a message; LIST patterns go through `listMatcher`, never the library matcher.
 - Header views and participants are node-local SQLite; `SetMailHeaders` owns the participants table.
 
 **Authentication** (`docs/design/auth.md`): app passwords, device links, client certificates, LDAP.
@@ -282,7 +284,7 @@ note is and the rule that most often goes wrong.
 
 **Contacts import and export** (`docs/design/contacts.md`): the whole file is validated before the first write; the write phase is not atomic and compensates.
 
-**Calendar subscriptions** (`docs/design/calendar.md`): read-only for everyone; fetched through `internal/netx`.
+**Calendar subscriptions and DAV limits** (`docs/design/calendar.md`): subscriptions are read-only for everyone and fetched through `internal/netx`; every object a DAV backend returns is charged through `internal/davlimit`, and time ranges never go to go-webdav.
 
 **Web-editable settings** (`docs/design/settings.md`): precedence is file, then store, then default, per key; `settingsApplier` is the only writer of the live state; credentials are write-only.
 
@@ -310,8 +312,8 @@ keeps replicas consistent. The rule for any change:
 | Command prefix | What it does | Note |
 |---|---|---|
 | `/__acl__/` | grants and reverse markers in one batch | sharing.md |
-| `/__mailbox_*__/` | append, assignid, copy, delete, deliver, expunge, move, rename, subscribe, xfer | sharing.md (xfer, assignid) |
-| `/__mailbox_expunge_uids__/` | restore's expunge by explicit UID; the flag-based expunge ignores any body | backup-export.md |
+| `/__mailbox_*__/` | append, assignid, copy, create, delete, deliver, expunge, move, rename, subscribe, update, xfer | sharing.md (xfer, assignid, create, update) |
+| `/__mailbox_expunge_uids__/` | expunge by explicit UID, for restore and UID EXPUNGE; the flag-based expunge ignores any body | backup-export.md |
 | `/__group__/` | distribution groups, address record and member index | mail.md |
 | `/__user_usage__/` | per-user usage, conditional on the profile | mail.md |
 | `/__bayes_train__/` | Bayes counts | mail.md |

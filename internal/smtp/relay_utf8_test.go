@@ -7,6 +7,8 @@ import (
 	"time"
 
 	gosmtp "github.com/emersion/go-smtp"
+
+	"github.com/bongo-project/bongo/internal/config"
 )
 
 func TestNeedsSMTPUTF8(t *testing.T) {
@@ -78,9 +80,9 @@ func TestSendToHostSMTPUTF8(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b := newDSNBackend()
 			l := startUTF8Server(t, b, tt.advertise)
-			r := smartRelay(l.Addr().String())
+			r := mxRelay(l, &config.SMTPRelay{})
 
-			perm, _, err := r.sendToHostOpts(context.Background(), l.Addr().String(), tt.from, tt.rcpts, []byte(tt.raw), deliveryTLSPolicy{mxAuthorized: true}, nil)
+			perm, _, err := r.sendToHostOpts(context.Background(), l.Addr().String(), tt.from, tt.rcpts, []byte(tt.raw), deliveryTLSPolicy{mxAuthorized: true, smarthost: true}, nil)
 			if err != nil || len(perm) != 0 {
 				t.Fatalf("sendToHostOpts: perm=%v err=%v", perm, err)
 			}

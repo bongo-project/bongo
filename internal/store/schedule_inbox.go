@@ -1,10 +1,13 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +31,59 @@ import (
 // Writes are single PUT and DELETE commands: an older node applies them
 // correctly, and no composite command is involved.
 
-// MaxScheduleInboxItems is the most items one user keeps; placing one more
-// drops the oldest.
-const MaxScheduleInboxItems = 500
+const (
+	// MaxScheduleInboxItems and MaxScheduleInboxBytes are the most one user
+	// keeps. Placing more drops items (Place says which).
+	MaxScheduleInboxItems = 500
+	MaxScheduleInboxBytes = 8 << 20
+	// MaxScheduleItemBytes is the largest item.
+	MaxScheduleItemBytes = 64 << 10
+)
+
+// ErrScheduleItemTooLarge means an item is over MaxScheduleItemBytes.
+var ErrScheduleItemTooLarge = errors.New("schedule inbox item is too large")
+
+// scheduleGroupLen is the length of the sender group at the end of an id made
+// by ScheduleItemID.
+const scheduleGroupLen = 8
+
+// scheduleVouched ends an id whose item came from its organiser.
+const scheduleVouched = "1"
+
+// ScheduleItemID makes the id of an item from the delivery that produced it and
+// the domain of its verified sender, "" when nothing vouched for the sender.
+// organiser says that the verified sender is the ORGANIZER the item names; ids
+// made before it was recorded do not say so. The same delivery gives the same
+// id, so a retry places the item once.
+func ScheduleItemID(delivery, senderDomain string, organiser bool) string {
+	d := sha256.Sum256([]byte(delivery))
+	group := strings.Repeat("0", scheduleGroupLen)
+	if senderDomain != "" {
+		g := sha256.Sum256([]byte(strings.ToLower(senderDomain)))
+		group = hex.EncodeToString(g[:])[:scheduleGroupLen]
+	}
+	id := hex.EncodeToString(d[:16]) + group
+	if organiser {
+		id += scheduleVouched
+	}
+	return id
+}
+
+// scheduleGroup is the sender group in an item name. Items placed before ids
+// had one form a group of their own.
+func scheduleGroup(name string) string {
+	id := name[21:]
+	if len(id) != 32+scheduleGroupLen && !scheduleFromOrganiser(name) {
+		return ""
+	}
+	return id[32 : 32+scheduleGroupLen]
+}
+
+// scheduleFromOrganiser reports whether an item name says that the verified
+// sender was the organiser.
+func scheduleFromOrganiser(name string) bool {
+	return len(name) == 21+32+scheduleGroupLen+1 && strings.HasSuffix(name, scheduleVouched)
+}
 
 // ErrScheduleItemNotFound means no inbox item has the requested name.
 var ErrScheduleItemNotFound = errors.New("schedule inbox item not found")
@@ -53,8 +106,11 @@ type ScheduleItem struct {
 	Name string
 	// Received is the time the item was placed.
 	Received time.Time
+	// FromOrganiser is set when the item's verified sender is its ORGANIZER.
+	FromOrganiser bool
 	// Data is the iCalendar object.
 	Data []byte
+	size int
 }
 
 // ScheduleInboxStore keeps the schedule inboxes.
@@ -88,11 +144,17 @@ func (s *ScheduleInboxStore) lockFor(userID string) *sync.Mutex {
 }
 
 // Place adds an item to the user's inbox unless an item with this id is
-// already there, then drops the oldest items beyond MaxScheduleInboxItems.
-// A failed trim is reported after the item itself was stored.
+// already there. While the inbox is over MaxScheduleInboxItems or
+// MaxScheduleInboxBytes, the oldest item of the sender group with the most
+// bytes is dropped, so a flood from one domain, or from senders nobody vouched
+// for, removes its own items first. A failed trim is reported after the item
+// itself was stored.
 func (s *ScheduleInboxStore) Place(userID, id string, data []byte) error {
 	if !ValidScheduleItemID(id) {
 		return errors.New("schedule inbox: invalid item id")
+	}
+	if len(data) > MaxScheduleItemBytes {
+		return ErrScheduleItemTooLarge
 	}
 	mu := s.lockFor(userID)
 	mu.Lock()
@@ -112,16 +174,35 @@ func (s *ScheduleInboxStore) Place(userID, id string, data []byte) error {
 	if err := s.applier.ApplyCommand(cmd, 5*time.Second); err != nil {
 		return fmt.Errorf("applying schedule inbox put: %w", err)
 	}
-	items = append(items, ScheduleItem{Name: name})
-	var trimErr error
-	for len(items) > MaxScheduleInboxItems {
-		if err := s.remove(userID, items[0].Name); err != nil {
-			trimErr = err
-			break
-		}
-		items = items[1:]
+	items = append(items, ScheduleItem{Name: name, size: len(data)})
+	total, groups := 0, map[string]int{}
+	for _, it := range items {
+		total += itemWeight(it)
+		groups[scheduleGroup(it.Name)] += itemWeight(it)
 	}
-	return trimErr
+	for len(items) > MaxScheduleInboxItems || total > MaxScheduleInboxBytes {
+		drop, most := 0, -1
+		for i, it := range items {
+			// Items are oldest first, so the first of a group is its oldest.
+			if n := groups[scheduleGroup(it.Name)]; n > most {
+				drop, most = i, n
+			}
+		}
+		it := items[drop]
+		if err := s.remove(userID, it.Name); err != nil {
+			return err
+		}
+		total -= itemWeight(it)
+		groups[scheduleGroup(it.Name)] -= itemWeight(it)
+		items = slices.Delete(items, drop, drop+1)
+	}
+	return nil
+}
+
+// itemWeight is what an item counts for. Small items count the share they take
+// of MaxScheduleInboxItems, so many of them weigh as much as a few large ones.
+func itemWeight(it ScheduleItem) int {
+	return max(it.size, MaxScheduleInboxBytes/MaxScheduleInboxItems)
 }
 
 // List returns the user's items, oldest first.
@@ -142,12 +223,12 @@ func (s *ScheduleInboxStore) list(userID string, withData bool) ([]ScheduleItem,
 		if !ValidScheduleItemName(name) {
 			continue
 		}
-		it := ScheduleItem{Name: name, Received: scheduleItemTime(name)}
+		v, err := iter.Value()
+		if err != nil {
+			return nil, fmt.Errorf("reading schedule inbox item: %w", err)
+		}
+		it := ScheduleItem{Name: name, Received: scheduleItemTime(name), FromOrganiser: scheduleFromOrganiser(name), size: len(v)}
 		if withData {
-			v, err := iter.Value()
-			if err != nil {
-				return nil, fmt.Errorf("reading schedule inbox item: %w", err)
-			}
 			it.Data = append([]byte(nil), v...)
 		}
 		out = append(out, it)
@@ -167,7 +248,7 @@ func (s *ScheduleInboxStore) Get(userID, name string) (*ScheduleItem, error) {
 		}
 		return nil, fmt.Errorf("reading schedule inbox item: %w", err)
 	}
-	return &ScheduleItem{Name: name, Received: scheduleItemTime(name), Data: v}, nil
+	return &ScheduleItem{Name: name, Received: scheduleItemTime(name), FromOrganiser: scheduleFromOrganiser(name), Data: v}, nil
 }
 
 // Delete removes one item. Removing a missing item is not an error.

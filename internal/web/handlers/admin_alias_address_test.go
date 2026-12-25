@@ -104,3 +104,22 @@ func TestAdminAddAddress_Refusals(t *testing.T) {
 		t.Errorf("primary downgraded: %+v", rec)
 	}
 }
+
+// An address is written into links and keys, so only a real one is stored.
+func TestCreateAliasRefusesWhatIsNotAnAddress(t *testing.T) {
+	h, applier, md := newAdminDeleteTestHandler(t)
+	if _, err := auth.CreateUser(applier, md, "boss@target.example", "Boss", "pass12345", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"../../users/1/admin?is_admin=on&x=@target.example", "a b@target.example", "x@", "nobody"} {
+		r := httptest.NewRequest(http.MethodPost, "/admin/aliases", nil)
+		r.Form = map[string][]string{"address": {address}, "target_user": {"boss@target.example"}}
+		ctx := middleware.WithUserContext(r.Context(), "admin", "admin@example.com")
+		ctx = middleware.WithAdminScopeContext(ctx, middleware.AdminScope{Global: true})
+		w := httptest.NewRecorder()
+		h.CreateAlias(w, r.WithContext(ctx))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%q: status %d, want 400", address, w.Code)
+		}
+	}
+}

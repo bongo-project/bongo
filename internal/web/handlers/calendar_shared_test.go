@@ -159,11 +159,17 @@ func sEventForm(calendarID string) url.Values {
 
 func icsUpload(t *testing.T, actor, calendarID string) *http.Request {
 	t.Helper()
+	return icsUploadWith(t, actor, calendarID, "")
+}
+
+// icsUploadWith adds lines, each ending in CRLF, to the uploaded event.
+func icsUploadWith(t *testing.T, actor, calendarID, lines string) *http.Request {
+	t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("ics", "x.ics")
 	_, _ = fw.Write([]byte(importHead +
-		"BEGIN:VEVENT\r\nUID:imp@x\r\nDTSTAMP:20301101T000000Z\r\nDTSTART:20301105T090000Z\r\nSUMMARY:Imported\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		"BEGIN:VEVENT\r\nUID:imp@x\r\nDTSTAMP:20301101T000000Z\r\nDTSTART:20301105T090000Z\r\nSUMMARY:Imported\r\n" + lines + "END:VEVENT\r\nEND:VCALENDAR\r\n"))
 	if calendarID != "" {
 		_ = mw.WriteField("calendar_id", calendarID)
 	}
@@ -771,5 +777,50 @@ func TestOwnCalendarRefusesTasksOnly(t *testing.T) {
 	}
 	if id, res := e.h.ownCalendar(sharedOwner, sharedCalA); res.Status != 0 || id != sharedCalA {
 		t.Errorf("event calendar: id %q status %d", id, res.Status)
+	}
+}
+
+// An import into someone else's calendar keeps the organiser and attendees
+// only when the importing user is the organiser.
+func TestSharedImportDropsForeignScheduling(t *testing.T) {
+	const att = "ATTENDEE:mailto:victim@example.net\r\n"
+	target := "shared:alice:" + sharedCalA
+	for _, tt := range []struct {
+		name, actor, target, lines string
+		keep                       bool
+	}{
+		{"the owner as organiser", actWrite, target, "ORGANIZER:mailto:alice@d.test\r\n" + att, false},
+		{"no organiser", actWrite, target, att, false},
+		{"an override with another organiser", actWrite, target, "ORGANIZER:mailto:" + actWrite + "@d.test\r\n" + att +
+			"END:VEVENT\r\nBEGIN:VEVENT\r\nUID:imp@x\r\nDTSTAMP:20301101T000000Z\r\nRECURRENCE-ID:20301106T090000Z\r\nDTSTART:20301106T090000Z\r\nORGANIZER:mailto:alice@d.test\r\n" + att, false},
+		{"the importer as organiser", actWrite, target, "ORGANIZER:mailto:" + actWrite + "@d.test\r\n" + att, true},
+		{"own calendar", sharedOwner, "", "ORGANIZER:mailto:olive@example.org\r\n" + att, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSharedEnv(t)
+			w := httptest.NewRecorder()
+			e.h.ImportCalendar(w, icsUploadWith(t, tt.actor, tt.target, tt.lines))
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("status %d: %s", w.Code, w.Body)
+			}
+			evs, _, err := e.events.ListAll(sharedOwner, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range evs {
+				if ev.Title != "Imported" {
+					continue
+				}
+				raw := string(ev.IcalRaw)
+				if got := len(ev.Attendees) > 0 && ev.Organizer != ""; got != tt.keep {
+					t.Errorf("organiser %q, %d attendees; keep %v", ev.Organizer, len(ev.Attendees), tt.keep)
+				}
+				if got := strings.Contains(raw, "ORGANIZER") || strings.Contains(raw, "ATTENDEE"); got != tt.keep {
+					t.Errorf("keep %v, ical_raw:\n%s", tt.keep, raw)
+				}
+				return
+			}
+			t.Fatal("the event was not imported")
+		})
 	}
 }

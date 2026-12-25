@@ -23,6 +23,18 @@ const maxAvailabilityAttendees = 20
 // address. nil = unlimited.
 func (h *CalendarHandler) SetFreeBusyLimiter(l shareRateLimiter) { h.freeBusyLimiter = l }
 
+// allowFreeBusy counts one lookup of the user against the limiter. Beyond the
+// limit it answers 429 and reports false.
+func (h *CalendarHandler) allowFreeBusy(w http.ResponseWriter, callerID string) bool {
+	if h.freeBusyLimiter == nil || h.freeBusyLimiter.Allow(callerID) {
+		return true
+	}
+	secs := max(int(math.Ceil(h.freeBusyLimiter.RetryAfter(callerID).Seconds())), 1)
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	http.Error(w, "too many availability requests", http.StatusTooManyRequests)
+	return false
+}
+
 // freeBusyDay answers the event form's availability view: for each attendee
 // address, the busy blocks of that address's account on one day, as an HTML
 // fragment carrying times only. An address that is external, unknown,
@@ -33,10 +45,7 @@ func (h *CalendarHandler) freeBusyDay(w http.ResponseWriter, r *http.Request, da
 	q := r.URL.Query()
 
 	// The budget covers the whole request whatever addresses it names.
-	if h.freeBusyLimiter != nil && !h.freeBusyLimiter.Allow(callerID) {
-		secs := max(int(math.Ceil(h.freeBusyLimiter.RetryAfter(callerID).Seconds())), 1)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		http.Error(w, "too many availability requests", http.StatusTooManyRequests)
+	if !h.allowFreeBusy(w, callerID) {
 		return
 	}
 

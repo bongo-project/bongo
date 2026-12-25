@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,24 +62,14 @@ const archiveMailbox = store.ArchiveMailbox
 // common path: CreateMailbox does an existence check and only writes when the
 // mailbox is missing.
 //
-// The check and the write are separate steps and the FSM has no create-if-
-// absent guard, so two concurrent first creates would both write UidNext=1
-// and the second move could overwrite the first message's key. ensureMailboxMu
-// serialises creation within this process. Two nodes creating the same mailbox
-// at the same instant remain a small residual window.
+// Of two concurrent creates the FSM refuses the second, which is success here.
 func (h *MailHandler) ensureMailbox(userID, name string) error {
-	return ensureMailboxLocked(&h.ensureMailboxMu, h.mailboxes, userID, name)
+	return ensureMailboxExists(h.mailboxes, userID, name)
 }
 
-// ensureMailboxLocked creates a mailbox under mu and treats "already exists"
-// as success. Each handler that creates folders lazily keeps its own mutex, so
-// two handlers can still race on the same first create; that window is as
-// small as the cross-node one described on ensureMailbox.
-func ensureMailboxLocked(mu *sync.Mutex, mailboxes *store.MailboxStore, userID, name string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if err := mailboxes.CreateMailbox(userID, name); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
+// ensureMailboxExists creates a mailbox and treats one that is there as success.
+func ensureMailboxExists(mailboxes *store.MailboxStore, userID, name string) error {
+	if err := mailboxes.CreateMailbox(userID, name); err != nil && !errors.Is(err, store.ErrMailboxExists) {
 		return err
 	}
 	return nil
@@ -114,6 +105,9 @@ type MailHandler struct {
 	smimeVerify func(ctx context.Context, raw []byte, from string, at time.Time) smime.Result
 	logger      *slog.Logger
 	quota       QuotaChecker // nil = unlimited
+	storage     storageGate  // nil = never low
+	importing   sync.Map     // ids of the users whose mbox import is running
+	importLimit int          // 0 = maxImportMessages; set by tests
 	metadata    *store.MetadataManager
 	search      *store.SearchManager
 	// searchResults is the search page handler; select-all re-runs its search.
@@ -138,9 +132,6 @@ type MailHandler struct {
 	// listFolders lists the user's folders for ownMailboxes; nil means
 	// mailboxes.ListMailboxes. Tests set it to make the listing fail.
 	listFolders func(userID string) ([]*bongov1.MailboxMeta, error)
-
-	// ensureMailboxMu serialises lazy mailbox creation (see ensureMailbox).
-	ensureMailboxMu sync.Mutex
 }
 
 // SetThreadStore sets the thread store for conversation grouping.
@@ -215,7 +206,7 @@ func (h *MailHandler) SetTagStore(tags *store.TagStore) {
 
 // ListMessages renders the message list for a mailbox.
 func (h *MailHandler) ListMessages(w http.ResponseWriter, r *http.Request) {
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
@@ -305,7 +296,7 @@ func (h *MailHandler) serveList(w http.ResponseWriter, r *http.Request, mailbox 
 // and preview pipeline as an ordinary mailbox request.
 func (h *MailHandler) LiveMessageRow(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid64, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil || uid64 == 0 {
 		http.Error(w, "Invalid message UID", http.StatusBadRequest)
@@ -334,14 +325,14 @@ func (h *MailHandler) LiveMessageRow(w http.ResponseWriter, r *http.Request) {
 // target is checked against the user's own mailboxes, and the page of such a
 // folder posts here too (the templates know a tag view only by its prefix).
 func (h *MailHandler) BulkTagView(w http.ResponseWriter, r *http.Request) {
-	h.bulkAction(w, r, "tag:"+decodeMailbox(chi.URLParam(r, "name")), true, true)
+	h.bulkAction(w, r, "tag:"+pathParam(r, "name"), true, true)
 }
 
 // ListTagMessages renders the message list for a tag virtual view.
 // GET /mail/tag/{name}
 func (h *MailHandler) ListTagMessages(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	tagName := chi.URLParam(r, "name")
+	tagName := pathParam(r, "name")
 
 	if err := store.ValidateTagName(tagName); err != nil {
 		http.Error(w, "Invalid tag name", http.StatusBadRequest)
@@ -438,6 +429,14 @@ func (h *MailHandler) buildMessageSummaries(userID string, msgs []*bongov1.Mailb
 	summaries := make([]templates.MessageSummary, 0, len(msgs))
 	seenRoots := make(map[string]bool)
 
+	var threads *store.ThreadIndex
+	if h.threads != nil && len(msgs) > 0 {
+		var err error
+		if threads, err = h.threads.Index(userID); err != nil {
+			h.logger.Warn("web: list shown without threads", "user", userID, "error", err)
+		}
+	}
+
 	for i, msg := range msgs {
 		summary := templates.MessageSummary{
 			UID:      msg.Uid,
@@ -459,8 +458,8 @@ func (h *MailHandler) buildMessageSummaries(userID string, msgs []*bongov1.Mailb
 			}
 			summary.SpamScore = meta.SpamScore
 
-			if h.threads != nil && meta.MessageId != "" {
-				rootGUID, _ := h.threads.GetThreadRoot(userID, msg.MailGuid)
+			if threads != nil && meta.MessageId != "" {
+				rootGUID := threads.Root(msg.MailGuid)
 				summary.ThreadRoot = rootGUID
 
 				if seenRoots[rootGUID] {
@@ -468,13 +467,7 @@ func (h *MailHandler) buildMessageSummaries(userID string, msgs []*bongov1.Mailb
 				}
 				seenRoots[rootGUID] = true
 
-				rootMeta := meta
-				if rootGUID != "" && rootGUID != msg.MailGuid {
-					if loadedRoot := h.loadMailMeta(userID, rootGUID); loadedRoot != nil {
-						rootMeta = loadedRoot
-					}
-				}
-				count := h.threads.GetThreadCount(userID, rootMeta.MessageId)
+				count := threads.Count(rootGUID)
 				if count > 1 {
 					summary.ThreadCount = count
 				}
@@ -529,8 +522,11 @@ func paginateMessageSummaries(all []templates.MessageSummary, offset, limit int)
 
 // ShowMessage renders a single message detail view.
 func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
+	if refuseSubresource(w, r) {
+		return
+	}
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -618,7 +614,7 @@ func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
 		detail.Unsubscribe = h.unsubscribeView(env, meta, realMailbox)
 	}
 
-	detail.Thread = h.loadThreadMessageDetails(userID, msg.MailGuid, realMailbox)
+	detail.Thread, detail.ThreadMore = h.loadThreadMessageDetails(userID, msg.MailGuid, realMailbox)
 
 	// Pane mode: return just the message content without layout wrapper.
 	mailboxInfos := h.loadMailboxInfos(userID, mailbox)
@@ -640,60 +636,107 @@ func (h *MailHandler) ShowMessage(w http.ResponseWriter, r *http.Request) {
 	templ.Handler(templates.MessageFullPage(detail, mailboxInfos, sidebarTags, email)).ServeHTTP(w, r)
 }
 
-func (h *MailHandler) loadThreadMessageDetails(userID, currentGUID, currentMailbox string) []templates.MessageDetail {
+// A message view shows at most this many other messages of the thread, the
+// newest, and stops earlier once they add up to maxThreadBytes. Who belongs to a
+// thread is decided by headers the senders write.
+const (
+	maxThreadShown = 100
+	maxThreadBytes = 50 << 20
+)
+
+// loadThreadMessageDetails returns the other messages of the thread, in thread
+// order, and how many were left out.
+func (h *MailHandler) loadThreadMessageDetails(userID, currentGUID, currentMailbox string) (details []templates.MessageDetail, more int) {
 	if h.threads == nil {
-		return nil
+		return nil, 0
 	}
 	summary, err := h.threads.BuildThread(userID, currentGUID)
 	if err != nil || len(summary.AllNodes) <= 1 {
-		return nil
+		return nil, 0
 	}
 
-	details := make([]templates.MessageDetail, 0, len(summary.AllNodes)-1)
+	guids := make([]string, 0, len(summary.AllNodes))
 	for _, node := range summary.AllNodes {
-		if node.GUID == currentGUID {
-			continue
+		if node.GUID != currentGUID {
+			guids = append(guids, node.GUID)
 		}
-		mailbox, msg := h.findMailboxMessageByGUID(userID, currentMailbox, node.GUID)
-		if msg == nil {
-			continue
-		}
-		meta := h.loadMailMeta(userID, msg.MailGuid)
+	}
+	// Messages with no folder entry (expunged, or never filed) do not count.
+	places := h.locateMessages(userID, currentMailbox, guids)
+
+	newest := slices.DeleteFunc(slices.Clone(summary.AllNodes), func(n *store.ThreadNode) bool {
+		_, ok := places[n.GUID]
+		return !ok
+	})
+	slices.SortStableFunc(newest, func(a, b *store.ThreadNode) int { return cmp.Compare(b.ReceivedAt, a.ReceivedAt) })
+	shown := map[string]*bongov1.MailMeta{}
+	var size int64
+	for _, node := range newest {
+		meta := h.loadMailMeta(userID, node.GUID)
 		if meta == nil {
 			continue
 		}
-		details = append(details, h.messageDetailFromMeta(userID, mailbox, msg, meta))
+		size += meta.GetRawMessage().GetSize()
+		if len(shown) == maxThreadShown || size > maxThreadBytes {
+			break
+		}
+		shown[node.GUID] = meta
 	}
-	return details
+
+	for _, guid := range guids {
+		if meta := shown[guid]; meta != nil {
+			at := places[guid]
+			details = append(details, h.messageDetailFromMeta(userID, at.mailbox, at.msg, meta))
+		}
+	}
+	return details, len(newest) - len(shown)
 }
 
-func (h *MailHandler) findMailboxMessageByGUID(userID, preferredMailbox, guid string) (string, *bongov1.MailboxMessage) {
-	if preferredMailbox != "" && !store.VirtualMailboxes[preferredMailbox] {
-		if msgs, err := h.mailboxes.ListMessages(userID, preferredMailbox); err == nil {
-			for _, msg := range msgs {
-				if msg.MailGuid == guid {
-					return preferredMailbox, msg
-				}
-			}
-		}
-	}
+// messagePlace is a mailbox entry of a message.
+type messagePlace struct {
+	mailbox string
+	msg     *bongov1.MailboxMessage
+}
 
-	mbs, err := h.mailboxes.ListMailboxes(userID)
-	if err != nil {
-		return "", nil
+// locateMessages finds a mailbox entry for each GUID, in the preferred mailbox
+// first. Each mailbox is read at most once; a GUID in none is left out.
+func (h *MailHandler) locateMessages(userID, preferredMailbox string, guids []string) map[string]messagePlace {
+	missing := make(map[string]bool, len(guids))
+	for _, guid := range guids {
+		missing[guid] = true
 	}
-	for _, mb := range mbs {
-		msgs, err := h.mailboxes.ListMessages(userID, mb.Name)
+	places := make(map[string]messagePlace, len(guids))
+	look := func(mailbox string) {
+		msgs, err := h.mailboxes.ListMessages(userID, mailbox)
 		if err != nil {
-			continue
+			return
 		}
 		for _, msg := range msgs {
-			if msg.MailGuid == guid {
-				return mb.Name, msg
+			if missing[msg.MailGuid] {
+				delete(missing, msg.MailGuid)
+				places[msg.MailGuid] = messagePlace{mailbox, msg}
 			}
 		}
 	}
-	return "", nil
+	if preferredMailbox != "" && !store.VirtualMailboxes[preferredMailbox] {
+		look(preferredMailbox)
+	}
+	if len(missing) == 0 {
+		return places
+	}
+	boxes, err := h.mailboxes.ListMailboxes(userID)
+	if err != nil {
+		return places
+	}
+	for _, mb := range boxes {
+		if len(missing) == 0 {
+			break
+		}
+		if mb.Name != preferredMailbox {
+			look(mb.Name)
+		}
+	}
+	return places
 }
 
 // applyEnvelopeBody loads the message's raw blob, parses its MIME envelope
@@ -917,7 +960,7 @@ func (h *MailHandler) messageDetailFromMeta(userID, mailbox string, msg *bongov1
 // POST /mail/{mailbox}/bulk takes plain UIDs of that folder; for a virtual
 // mailbox (unread, starred, all-mail) it takes uid:mailbox targets instead.
 func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	h.bulkAction(w, r, mailbox, store.VirtualMailboxes[mailbox], true)
 }
 
@@ -925,7 +968,8 @@ func (h *MailHandler) BulkAction(w http.ResponseWriter, r *http.Request) {
 // header view, a tag view or a virtual mailbox; targetsOnly) a UID alone is
 // ambiguous, so the client names each message by its real mailbox in
 // "targets" and bare "uids" are not read. expandThreads makes a delete take the
-// whole thread of each selected message, which suits a thread-grouped list; a
+// selected message's thread as far as it lies in the same folder, which suits a
+// thread-grouped list; a
 // list with one row per message passes false so only the selected rows go. The
 // mailbox argument is never logged: a folder name is user data.
 func (h *MailHandler) bulkAction(w http.ResponseWriter, r *http.Request, mailbox string, targetsOnly, expandThreads bool) {
@@ -1077,7 +1121,7 @@ func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requ
 				if err := h.mailboxes.AddFlags(userID, targetMailbox, uid, store.FlagDeleted); err != nil {
 					return fail("Bulk delete failed")
 				}
-				if _, err := h.mailboxes.Expunge(userID, targetMailbox); err != nil {
+				if _, err := h.mailboxes.ExpungeDeleted(userID, targetMailbox, func(u uint32) bool { return u == uid }); err != nil {
 					return fail("Bulk delete failed")
 				}
 			} else {
@@ -1215,6 +1259,9 @@ func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarg
 
 	for _, src := range sources {
 		mailbox, uid := src.mailbox, src.uid
+		if seen[fmt.Sprintf("%s:%d", mailbox, uid)] {
+			continue // already added with its thread
+		}
 
 		if action == "archive" || action == "unarchive" {
 			// Resolve the message so an unknown UID is dropped and a
@@ -1241,12 +1288,19 @@ func (h *MailHandler) bulkActionTargets(userID string, sources []bulkMessageTarg
 			addTarget(realMailbox, uid)
 			continue
 		}
-		for _, node := range summary.AllNodes {
-			nodeMailbox, nodeMsg := h.findMailboxMessageByGUID(userID, realMailbox, node.GUID)
-			if nodeMsg == nil {
-				continue
+		guids := make([]string, len(summary.AllNodes))
+		for i, node := range summary.AllNodes {
+			guids[i] = node.GUID
+		}
+		// Only the thread's messages in this folder, which the row stands for.
+		// Threads are built from headers the sender writes, so a forged
+		// In-Reply-To must not reach mail in Sent, an archive or another folder.
+		addTarget(realMailbox, uid)
+		places := h.locateMessages(userID, realMailbox, guids)
+		for _, guid := range guids {
+			if at, ok := places[guid]; ok && at.mailbox == realMailbox {
+				addTarget(at.mailbox, at.msg.Uid)
 			}
-			addTarget(nodeMailbox, nodeMsg.Uid)
 		}
 	}
 	return targets
@@ -1283,7 +1337,7 @@ func (h *MailHandler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
 // ShowThread returns an HTMX partial with child messages for thread expansion.
 func (h *MailHandler) ShowThread(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	rootGUID := chi.URLParam(r, "rootGUID")
 
 	if h.threads == nil {
@@ -1338,6 +1392,28 @@ func (h *MailHandler) SetNamespacePrefixes(otherUsers, shared string) {
 	h.namespaces = store.IMAPNamespaces{OtherUsers: otherUsers, Shared: shared}
 }
 
+// SetStorageGate lets an mbox import stop when the disk fills up.
+func (h *MailHandler) SetStorageGate(g storageGate) { h.storage = g }
+
+const (
+	// maxImportMessages is how many messages one mbox import takes. A message
+	// can be a few bytes long and still costs a file and an index entry, which
+	// the quota does not see.
+	maxImportMessages = 100_000
+	// importRecheckEvery is how many messages apart free space and quota are
+	// checked again.
+	importRecheckEvery = 100
+)
+
+var errImportStopped = errors.New("import stopped")
+
+func (h *MailHandler) maxImport() int {
+	if h.importLimit > 0 {
+		return h.importLimit
+	}
+	return maxImportMessages
+}
+
 // ImportMbox processes an uploaded mbox file and imports messages.
 //
 // The upload is streamed: the multipart form spools anything over
@@ -1348,6 +1424,12 @@ func (h *MailHandler) SetNamespacePrefixes(otherUsers, shared string) {
 // place. The failure is logged and counted in the summary.
 func (h *MailHandler) ImportMbox(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
+
+	if _, running := h.importing.LoadOrStore(userID, true); running {
+		http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "import.errRunning"), http.StatusConflict)
+		return
+	}
+	defer h.importing.Delete(userID)
 
 	r.Body = http.MaxBytesReader(w, r.Body, importMboxMultipartMaxBytes)
 	if err := r.ParseMultipartForm(uploadMaxMemory); err != nil { // #nosec G120 -- request body is capped by MaxBytesReader above
@@ -1404,23 +1486,41 @@ func (h *MailHandler) ImportMbox(w http.ResponseWriter, r *http.Request) {
 
 	imported := 0
 	failed := 0
+	stopped := "" // message id of why the import ended early
 	// A message larger than importMboxMaxMessageBytes is skipped and counted as
 	// failed, so one huge message cannot exhaust memory.
 	scanErr := scanMbox(importMboxReader(file), importMboxMaxMessageBytes, func(rawMsg []byte, oversized bool) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		if n := imported + failed; n >= h.maxImport() {
+			stopped = "import.stoppedLimit"
+		} else if n%importRecheckEvery == 0 {
+			switch {
+			case h.storage != nil && h.storage.Low():
+				stopped = "import.stoppedStorage"
+			case quotaExceeded(h.quota, h.logger, userID, 1):
+				stopped = "import.stoppedQuota"
+			}
+		}
+		if stopped != "" {
+			return errImportStopped
+		}
 		if oversized {
+			failed++
+			return nil
+		}
+
+		// Parse headers for metadata, before the blob is written: a message that
+		// cannot be read leaves nothing behind.
+		env, _, err := mimesafe.ReadEnvelope(rawMsg)
+		if err != nil {
 			failed++
 			return nil
 		}
 
 		// Store raw blob.
 		hash, err := h.blobs.Put(rawMsg)
-		if err != nil {
-			failed++
-			return nil
-		}
-
-		// Parse headers for metadata.
-		env, _, err := mimesafe.ReadEnvelope(rawMsg)
 		if err != nil {
 			failed++
 			return nil
@@ -1463,20 +1563,20 @@ func (h *MailHandler) ImportMbox(w http.ResponseWriter, r *http.Request) {
 		imported++
 		return nil
 	})
-	if scanErr != nil {
+	if scanErr != nil && stopped == "" {
 		failed++
 		h.logger.Error("web: mbox import read failed part-way", "mailbox", targetMailbox, "user", userID, "imported", imported, "error", scanErr)
 	}
 
-	h.logger.Info("web: mbox imported", "mailbox", targetMailbox, "user", userID, "imported", imported, "failed", failed)
+	h.logger.Info("web: mbox imported", "mailbox", targetMailbox, "user", userID, "imported", imported, "failed", failed, "stopped", stopped)
 
-	templ.Handler(templates.ImportResult(imported, failed, targetMailbox, email)).ServeHTTP(w, r)
+	templ.Handler(templates.ImportResult(imported, failed, stopped, targetMailbox, email)).ServeHTTP(w, r)
 }
 
 // ExportEML downloads a message as a .eml file (raw RFC 5322).
 func (h *MailHandler) ExportEML(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1547,7 +1647,7 @@ const messageSourceMaxBytes = 256 << 10
 // for the untruncated message).
 func (h *MailHandler) ViewSource(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1700,7 +1800,9 @@ func (h *MailHandler) ServeBlob(w http.ResponseWriter, r *http.Request) {
 	// text/plain attachment whose bytes look like HTML); serve exactly the
 	// declared type.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	// Not stored by the browser: a copy in its cache would outlive the ownership
+	// check above, logout and a revoked session.
+	w.Header().Set("Cache-Control", "private, no-store")
 
 	switch {
 	case inline && inlineTextTypes[contentType]:
@@ -1748,7 +1850,7 @@ func (h *MailHandler) ServeAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1830,7 +1932,7 @@ func (h *MailHandler) writeAttachmentPart(w http.ResponseWriter, ownerID, guid s
 // ToggleFlags handles flag toggling via HTMX.
 func (h *MailHandler) ToggleFlags(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	action := r.FormValue("action")
@@ -1888,7 +1990,7 @@ func (h *MailHandler) ToggleFlags(w http.ResponseWriter, r *http.Request) {
 // MoveMessage moves a message to another mailbox.
 func (h *MailHandler) MoveMessage(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	dest := r.FormValue("destination")
 	if dest == "" {
@@ -1938,7 +2040,7 @@ func (h *MailHandler) UnarchiveMessage(w http.ResponseWriter, r *http.Request) {
 
 func (h *MailHandler) archiveOrUnarchive(w http.ResponseWriter, r *http.Request, archive bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -1997,7 +2099,7 @@ type messageTagListResponse struct {
 // and Bleve. New tag names are auto-created in the TagStore on "add".
 func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, err := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 	if err != nil {
 		http.Error(w, "Invalid UID", http.StatusBadRequest)
@@ -2005,8 +2107,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req messageTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, maxSmallJSON, &req) {
 		return
 	}
 
@@ -2097,7 +2198,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if err := h.persistMessageTags(userID, realMailbox, uint32(uid), msg.MailGuid, msg, meta); err != nil {
+	if err := h.persistMessageTags(userID, realMailbox, uint32(uid), msg.MailGuid, meta); err != nil {
 		http.Error(w, "Failed to update message", http.StatusInternalServerError)
 		return
 	}
@@ -2118,7 +2219,7 @@ func (h *MailHandler) UpdateMessageTags(w http.ResponseWriter, r *http.Request) 
 // record was read by (the message's MailGuid) and names every key written: a
 // record whose own Guid is empty is written back under it, and one whose Guid
 // names another message is refused before anything is written.
-func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, guid string, msg *bongov1.MailboxMessage, meta *bongov1.MailMeta) error {
+func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, guid string, meta *bongov1.MailMeta) error {
 	if guid == "" {
 		return errors.New("persisting tags: message has no mail guid")
 	}
@@ -2140,14 +2241,7 @@ func (h *MailHandler) persistMessageTags(userID, mailbox string, uid uint32, gui
 
 	// The MailboxMessage tags are a cache of MailMeta, so a failure here is
 	// not fatal.
-	msg.Tags = meta.Tags
-	if msgBytes, merr := proto.Marshal(msg); merr != nil {
-		h.logger.Error("web: marshaling mailbox message", "error", merr)
-	} else if err := h.applier.ApplyCommand(&bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   []byte(fmt.Sprintf("/user/%s/mailbox/%s/msg/%010d", userID, mailbox, uid)),
-		Value: msgBytes,
-	}, 5*time.Second); err != nil {
+	if err := h.mailboxes.WriteMessageTags(userID, mailbox, uid, meta.Tags); err != nil {
 		h.logger.Warn("web: updating mailbox message tags", "error", err)
 	}
 
@@ -2185,7 +2279,7 @@ func (h *MailHandler) AddMessageTags(userID, mailbox string, uid uint32, tags []
 			}
 		}
 	}
-	return h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta)
+	return h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, meta)
 }
 
 // reindexTaggedMail re-indexes a message whose tags changed. Bleve's Index
@@ -2250,8 +2344,11 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
 
 	var req bulkTagRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+	if !decodeJSON(w, r, bulkFormMaxBytes, &req) {
+		return
+	}
+	if len(req.MessageIDs) > maxBulkTargets {
+		http.Error(w, "Too many messages selected", http.StatusBadRequest)
 		return
 	}
 
@@ -2326,7 +2423,7 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if err := h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, msg, meta); err != nil {
+		if err := h.persistMessageTags(userID, mailbox, uid, msg.MailGuid, meta); err != nil {
 			failed++
 			errs = append(errs, fmt.Sprintf("%s/%d: store error", mailbox, uid))
 			continue
@@ -2346,7 +2443,7 @@ func (h *MailHandler) BulkTagAction(w http.ResponseWriter, r *http.Request) {
 // DeleteMessage marks a message as deleted and expunges.
 func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	// A missing message is not found, and so is one under a list mailbox
@@ -2365,7 +2462,7 @@ func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to mark message deleted", http.StatusInternalServerError)
 			return
 		}
-		if _, err := h.mailboxes.Expunge(userID, realMailbox); err != nil {
+		if _, err := h.mailboxes.ExpungeDeleted(userID, realMailbox, func(u uint32) bool { return uint64(u) == uid }); err != nil {
 			http.Error(w, "failed to delete message", http.StatusInternalServerError)
 			return
 		}
@@ -2388,29 +2485,55 @@ func (h *MailHandler) DeleteMessage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// remoteImgRe matches <img ...> tags whose src attribute begins with http:// or https://.
-// It deliberately does not match src="cid:..." or src="data:..." values.
-var remoteImgRe = regexp.MustCompile(`(?i)<img([^>]*?)src\s*=\s*["'](https?://[^"'>\s]*)["']([^>]*)>`)
-
-// blockRemoteImages replaces remote <img> tags with placeholder divs and
-// returns the modified HTML together with a bool indicating whether any
-// remote images were found. Images whose src begins with "cid:" or "data:"
-// are left untouched.
-func blockRemoteImages(html string) (string, bool) {
+// blockRemoteImages replaces http and https <img> tags with placeholder divs
+// and returns the modified HTML together with a bool indicating whether there
+// were any. Images whose src begins with "cid:" or "data:" are left untouched.
+// Any other source is dropped with its tag: in a page of this server a relative
+// one is a request to this server with the reader's session.
+func blockRemoteImages(body string) (string, bool) {
+	var out strings.Builder
 	blocked := false
-	result := remoteImgRe.ReplaceAllStringFunc(html, func(match string) string {
-		sub := remoteImgRe.FindStringSubmatch(match)
-		if len(sub) < 3 {
-			return match
+	z := html.NewTokenizer(strings.NewReader(body))
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return out.String(), blocked
 		}
-		originalURL := sub[2]
-		blocked = true
-		return fmt.Sprintf(
-			`<div class="blocked-image" data-src="%s">[Remote image blocked]</div>`,
-			strings.ReplaceAll(originalURL, `"`, `&quot;`),
-		)
-	})
-	return result, blocked
+		raw := string(z.Raw())
+		if tt == html.StartTagToken || tt == html.SelfClosingTagToken {
+			if t := z.Token(); t.Data == "img" {
+				src := ""
+				for _, a := range t.Attr {
+					if a.Key == "src" {
+						src = strings.TrimSpace(a.Val)
+						break
+					}
+				}
+				scheme, _, _ := strings.Cut(strings.ToLower(src), ":")
+				switch scheme {
+				case "cid", "data":
+				case "http", "https":
+					blocked = true
+					raw = `<div class="blocked-image" data-src="` + html.EscapeString(src) + `">[Remote image blocked]</div>`
+				default:
+					raw = ""
+				}
+			}
+		}
+		out.WriteString(raw)
+	}
+}
+
+// refuseSubresource answers 404 to a request the browser makes for a part of a
+// page, such as an image, and reports whether it did. Opening a message marks
+// it read, so a link to it inside another message must not count as opening.
+func refuseSubresource(w http.ResponseWriter, r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Dest") {
+	case "", "document", "empty", "iframe":
+		return false
+	}
+	http.Error(w, "Message not found", http.StatusNotFound)
+	return true
 }
 
 // styleBlockRe matches <style>...</style> blocks in HTML.
@@ -2533,9 +2656,6 @@ func inlineStyleBlocks(htmlStr string) string {
 	}
 }
 
-// decodeMailbox URL-decodes a mailbox name from a chi URL parameter.
-// Sidebar links encode '/' as %2F so nested mailboxes like INBOX/Important
-// are routed as a single path segment.
 // mailboxRedirect returns the URL of a mailbox with a flash message. The name
 // is path-escaped so a folder such as "INBOX/Important" stays one segment;
 // unescaped, the router reads "Important" as a message UID.
@@ -2543,11 +2663,19 @@ func mailboxRedirect(mailbox string, flash ...flashKey) string {
 	return withFlash("/mail/"+url.PathEscape(mailbox), flash...)
 }
 
-func decodeMailbox(encoded string) string {
-	if decoded, err := url.PathUnescape(encoded); err == nil {
+// pathParam returns a route parameter as it was before the link escaped it. The
+// router matches the escaped path when the request has one that differs from
+// the default encoding (RawPath), and the decoded path otherwise, so decoding
+// without that condition would decode a name such as "%41" twice.
+func pathParam(r *http.Request, name string) string {
+	v := chi.URLParam(r, name)
+	if r.URL.RawPath == "" {
+		return v
+	}
+	if decoded, err := url.PathUnescape(v); err == nil {
 		return decoded
 	}
-	return encoded
+	return v
 }
 
 // resolveMessage returns the mailbox message and the mailbox it lives in. A
@@ -2753,7 +2881,7 @@ func (h *MailHandler) MarkNotSpam(w http.ResponseWriter, r *http.Request) {
 // spam score, and trains the Bayes filter.
 func (h *MailHandler) setSpamStatus(w http.ResponseWriter, r *http.Request, isSpam bool) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	target, score, action, flash := "INBOX", float32(0.0), "marked as not spam", []flashKey{flashMarkedNotSpam}

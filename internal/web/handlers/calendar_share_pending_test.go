@@ -27,7 +27,7 @@ func TestPendingShareAppearsOnlyAfterAccept(t *testing.T) {
 	}
 	e := newSharedEnv(t)
 	fb := func() int {
-		req := withRoute(httptest.NewRequest("GET", "/calendar/freebusy?user=alice&start=0&end=9999999999", nil), actPending, nil)
+		req := withRoute(httptest.NewRequest("GET", "/calendar/freebusy?user=alice&start=0&end=31622400", nil), actPending, nil)
 		rr := httptest.NewRecorder()
 		e.h.FreeBusy(rr, req)
 		return rr.Code

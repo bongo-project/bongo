@@ -228,7 +228,7 @@ func (h *FetchHandler) notFound(w http.ResponseWriter, r *http.Request) {
 // account loads the session user's account named by the URL. A malformed guid,
 // a missing one and another user's are one 404; a store error is a 500.
 func (h *FetchHandler) account(w http.ResponseWriter, r *http.Request, userID string) (*bongov1.FetchAccount, bool) {
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	if !store.ValidFetchGUID(guid) {
 		h.notFound(w, r)
 		return nil, false

@@ -129,6 +129,8 @@ func parseDAVPath(path string) davPath {
 	return davPath{}
 }
 
+const errObjectName = "this object name cannot be used"
+
 func httpErr(code int, msg string) error {
 	return webdav.NewHTTPError(code, errors.New(msg))
 }

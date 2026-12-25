@@ -27,7 +27,9 @@ type journalSend struct {
 	local    []string
 	external []string
 	groups   []string
-	log      *sendLog // nil when the send keeps no send log
+	// groupMembers lists the member copies per group address.
+	groupMembers map[string][]string
+	log          *sendLog // nil when the send keeps no send log
 }
 
 // journalMessage writes the journal reports of a web send. It runs before any
@@ -56,6 +58,7 @@ func (h *ComposeHandler) journalMessage(ctx context.Context, s journalSend) erro
 		Local:          s.local,
 		External:       s.external,
 		Groups:         s.groups,
+		GroupMembers:   s.groupMembers,
 		BlobHash:       hash,
 	}
 	if s.log != nil && s.sendID != "" {

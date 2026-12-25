@@ -1,6 +1,9 @@
 package agent
 
 import (
+	"slices"
+
+	"github.com/bongo-project/bongo/internal/config"
 	"github.com/bongo-project/bongo/internal/i18n"
 	"github.com/bongo-project/bongo/internal/pipeline/attachpolicy"
 	"github.com/bongo-project/bongo/internal/store"
@@ -46,4 +49,12 @@ func (a *Agent) attachmentPolicyDeps(resolver *store.RecipientResolver) attachpo
 // buildAttachmentPolicyStage returns the attachment policy stage.
 func (a *Agent) buildAttachmentPolicyStage(resolver *store.RecipientResolver) *attachpolicy.Processor {
 	return attachpolicy.New(a.attachmentPolicyDeps(resolver))
+}
+
+// attachmentStageConfigured reports whether the pipeline runs the
+// attachment_policy stage.
+func (a *Agent) attachmentStageConfigured() bool {
+	return slices.ContainsFunc(a.Config.Pipeline.Stages, func(s config.StageConfig) bool {
+		return s.Name == "attachment_policy" && s.Enabled
+	})
 }

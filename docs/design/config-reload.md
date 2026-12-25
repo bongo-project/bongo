@@ -34,12 +34,14 @@ either applied or reported as "needs restart"; none is dropped silently.
    `internal/config/config.go:1039`), which:
    - starts from `Defaults()` (`:1040`);
    - runs file discovery (`DiscoverConfigFile`, `:1048`): explicit `--config`,
-     then `BONGO_CONFIG`, then `./bongo.hcl`, then `/etc/bongo/bongo.hcl`;
+     then `BONGO_CONFIG` (a file named by either that is missing is an error), then `./bongo.hcl`, then `/etc/bongo/bongo.hcl`;
    - decodes the file with `hclsimple.DecodeFile` (`LoadFromFile`, `:1021`,
      hcl/v2 v2.24.0). Note `LoadFromFile` decodes ONTO `Defaults()`, so a key
      absent from the file keeps its default;
    - enables `AutomaticEnv` with prefix `BONGO` and `.` replaced by `_`
      (`:1063-1065`);
+   - binds the dev role to `127.0.0.1` when neither the file nor `--bind` nor
+     `BONGO_BIND` sets an address, at startup and on reload alike;
    - applies overrides from viper for `role` (`:1068`), `bind` (`:1071`),
      `join` (`:1074`), `log-level` (`:1078`) and `web.session_secret`
      (`:1083`, reachable as `BONGO_WEB_SESSION_SECRET`).
@@ -243,6 +245,7 @@ TLS as well as raft transport.
 | `smtp.relay.mta_sts_enabled` | `relay.go:41` (`NewRelay`) | ctor, decides whether a cache object exists | RESTART |
 | `smtp.relay.dane_enabled` | `relay.go:44` | ctor, decides whether a resolver exists | RESTART |
 | `smtp.relay.dnssec_resolver` | `relay.go:45` | ctor | RESTART |
+| `smtp.relay.allow_private_networks` | `relay.go` (`NewRelay`) | ctor, builds the MX dialer and the MTA-STS client | RESTART |
 | `smtp.dkim.selector` | `mail/dkim.go:44` (`NewDKIMSigner`), called `agent.go:1213` | ctor | RESTART |
 | `smtp.dkim.domain` | `agent.go:585,1209,1235,1251,2414` | ctor; several derived values | RESTART |
 | `smtp.dkim.private_key_file` | `mail/dkim.go:30,34` | ctor; key read once | RESTART |

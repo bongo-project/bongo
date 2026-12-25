@@ -474,7 +474,7 @@ func TestAddClientCert(t *testing.T) {
 
 type allowAll struct{}
 
-func (allowAll) VerifyAccountPassword(*bongov1.UserProfile, string) bool { return true }
+func (allowAll) VerifyAccountPassword(*bongov1.UserProfile, string) error { return nil }
 
 func TestRemoveClientCertEndsSessions(t *testing.T) {
 	ca := sharedCA(t)

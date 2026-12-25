@@ -36,7 +36,10 @@ func ClientIP(r *http.Request) string {
 		return host
 	}
 
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+	// A proxy may append its entry as a header line of its own, so the last line
+	// counts; Get would return the first, which the client can have sent.
+	if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+		xff := lines[len(lines)-1]
 		// Rightmost entry = appended by the immediate trusted proxy.
 		if i := strings.LastIndexByte(xff, ','); i >= 0 {
 			xff = xff[i+1:]
@@ -73,14 +76,15 @@ func IsHTTPS(r *http.Request) bool {
 // /metrics off the public internet at the code layer instead of relying solely
 // on the reverse proxy's IP allow-list.
 //
-// behindTLSProxy is web.behind_tls_proxy. In that deployment every request
+// behindProxy is set when the configuration says that a proxy is in front:
+// web.behind_tls_proxy or web.plain_http. In that deployment every request
 // reaches us from the proxy's private address, so with no trusted proxy
 // configured ClientIP can only ever see that address and the private-range
 // check would pass public clients. The guard then fails closed with 403.
-func PrivateOnly(behindTLSProxy bool) func(http.Handler) http.Handler {
+func PrivateOnly(behindProxy bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if behindTLSProxy && trustedProxies.Load().Empty() {
+			if behindProxy && trustedProxies.Load().Empty() {
 				http.Error(w, "Forbidden", http.StatusForbidden)
 				return
 			}

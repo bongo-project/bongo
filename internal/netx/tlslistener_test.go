@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"net"
 	"runtime"
@@ -271,3 +272,33 @@ func TestNewTLSListenerNilGateIsStandard(t *testing.T) {
 		t.Fatalf("Accept returned %T, want *tls.Conn", c)
 	}
 }
+
+// The addresses of one IPv6 /64 share one part of the handshake slots.
+func TestTLSListenerGroupsIPv6(t *testing.T) {
+	gate := NewHandshakeGate(4, 20*time.Millisecond) // one slot for each source
+	l := &tlsListener{gate: gate, cfg: &tls.Config{MinVersion: tls.VersionTLS12}, ctx: t.Context(), protocol: "test", ready: make(chan *tls.Conn)}
+	if !gate.acquire(t.Context(), ClientKey("2001:db8::1")) {
+		t.Fatal("first slot refused")
+	}
+	srv, cli := net.Pipe()
+	defer func() { _ = cli.Close() }()
+	l.wg.Add(1)
+	go l.handshake(addrConn{srv, &net.TCPAddr{IP: net.ParseIP("2001:db8::2"), Port: 1}})
+	// An empty ClientHello: a connection that got a slot answers it with an
+	// alert, one refused by the gate is closed silently.
+	if _, err := cli.Write([]byte{0x16, 3, 1, 0, 4, 1, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	_ = cli.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := cli.Read(make([]byte, 16)); n != 0 || err != io.EOF {
+		t.Fatalf("read %d bytes, %v: want a silent close, because the /64 has used its slot", n, err)
+	}
+	l.wg.Wait()
+}
+
+type addrConn struct {
+	net.Conn
+	addr net.Addr
+}
+
+func (c addrConn) RemoteAddr() net.Addr { return c.addr }

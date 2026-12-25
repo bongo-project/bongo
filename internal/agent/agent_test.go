@@ -44,6 +44,11 @@ func testLogger() *slog.Logger {
 // role, so a test that never calls Run still needs it.
 func isolatePorts(t *testing.T, cfg *config.Config) {
 	t.Helper()
+	// A test must never reach a real mail server: outbound mail goes to a port
+	// where nothing listens, unless the test has a relay of its own.
+	if !cfg.SMTP.Relay.Enabled {
+		cfg.SMTP.Relay.Enabled, cfg.SMTP.Relay.Host = true, "127.0.0.1:1"
+	}
 	isolatePortsExtra(t, cfg, 0)
 }
 

@@ -71,11 +71,9 @@ func (e *GroupRecipientError) Is(target error) bool {
 //     non-leader followers and edge nodes; Pebble reads (tiers 1 and 2a) are
 //     always current.
 //
-//     2c. A Verified identity record routes after accounts and aliases, so a
-//     verified claim can never outrank a real account or alias. An unverified
-//     identity never routes. Verified identities keep routing (today's
-//     behaviour): admin-added extra addresses that GrantSend marked verified
-//     depend on it.
+//     2c. Identity records never route, verified or not. Verification proves
+//     that the user could read one message at an address hosted elsewhere, not
+//     that mail for it is theirs: it goes out to the address's own server.
 //
 //     2d. postmaster@ and abuse@ on a hosted domain (RFC 5321 section 4.5.1).
 //     Matches the exact local parts only, after the explicit tiers and before
@@ -246,7 +244,7 @@ func (r *RecipientResolver) ResolveRecipient(email string) (string, error) {
 // ResolveAccount maps an address to the user ID of an existing, enabled
 // account for authorisation decisions such as sharing. It uses the same
 // normalisation and the primary/alias, legacy alias and users-table tiers as
-// ResolveRecipient, but never routes through a verified send-as identity or the
+// ResolveRecipient, but never routes through the
 // domain catch-all (an arbitrary unknown@domain must not name the catch-all
 // owner), and fails closed when a profile cannot be read.
 func (r *RecipientResolver) ResolveAccount(email string) (string, error) {
@@ -301,7 +299,6 @@ func (r *RecipientResolver) resolveOnce(email string, strict, allowRewrite bool)
 
 	// Tier 1: AddressStore.Get reads Pebble (source of truth, all nodes).
 	// Covers primary addresses and aliases in the global address index.
-	var identityOwner string
 	if r.addresses != nil {
 		rec, ok, err := r.addresses.Get(email)
 		if err != nil {
@@ -316,11 +313,8 @@ func (r *RecipientResolver) resolveOnce(email string, strict, allowRewrite bool)
 			return "", &GroupRecipientError{Email: email, GroupID: rec.GroupId}
 		}
 		if err == nil && ok && rec.UserId != "" {
-			switch {
-			case rec.Kind == "primary" || rec.Kind == "alias":
+			if rec.Kind == "primary" || rec.Kind == "alias" {
 				return r.live(email, rec.UserId, strict)
-			case rec.Kind == "identity" && rec.Verified:
-				identityOwner = rec.UserId // tier 2c, after accounts and aliases
 			}
 		}
 		// A miss falls through to the legacy tier.
@@ -370,11 +364,6 @@ func (r *RecipientResolver) resolveOnce(email string, strict, allowRewrite bool)
 		if userID, enabled, ok := r.usersRow(email); ok {
 			return r.liveEnabled(email, userID, enabled, strict)
 		}
-	}
-
-	// Tier 2c: verified identity (see type comment).
-	if identityOwner != "" && !strict {
-		return r.live(email, identityOwner, strict)
 	}
 
 	// Tier 2d: postmaster@ and abuse@ (see type comment). On an alias domain

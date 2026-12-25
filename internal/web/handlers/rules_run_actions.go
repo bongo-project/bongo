@@ -346,7 +346,7 @@ func (r *ruleRunState) ensure(target string) error {
 	if r.created[target] {
 		return nil
 	}
-	if err := ensureMailboxLocked(&r.h.ensureMu, r.h.mailboxes, r.userID, target); err != nil {
+	if err := ensureMailboxExists(r.h.mailboxes, r.userID, target); err != nil {
 		return fmt.Errorf("rules run: creating target: %w", err)
 	}
 	r.created[target] = true

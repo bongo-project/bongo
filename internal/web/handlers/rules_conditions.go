@@ -65,6 +65,9 @@ func parseRuleConditions(form url.Values) ([]*bongov1.Condition, string) {
 		if len(values[i]) > maxConditionValue {
 			return nil, "rules.errConditionLimit"
 		}
+		if operators[i] == "matches" && !rules.ValidPattern(values[i]) {
+			return nil, "rules.errPattern"
+		}
 		if field == "has_attachment" && values[i] != "true" && values[i] != "false" {
 			return nil, "rules.errConditionField"
 		}

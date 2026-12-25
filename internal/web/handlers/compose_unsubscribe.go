@@ -33,7 +33,7 @@ func (h *ComposeHandler) SetSpamThreshold(fn func() float64) { h.spamTag = fn }
 // no usable mailto URI, redirects to a blank composer.
 func (h *ComposeHandler) UnsubscribeMailto(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))

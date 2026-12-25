@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"net"
 	"strconv"
 )
@@ -68,6 +69,42 @@ func (l Listener) HostPort() string {
 	return net.JoinHostPort(l.Addr, strconv.Itoa(l.Port))
 }
 
+// WebCertSource says where the certificate of the web listener comes from.
+// CertNone and CertProxy mean that it speaks plain HTTP, which happens only
+// when web.plain_http or web.behind_tls_proxy asks for it. Without a
+// certificate the listener makes its own, as IMAP and POP3 do, so a missing
+// setting never sends passwords in the clear.
+func (c *Config) WebCertSource() string {
+	switch {
+	case c.Web.PlainHTTP && c.Web.BehindTLSProxy:
+		return CertProxy
+	case c.Web.PlainHTTP:
+		return CertNone
+	case c.Web.TLS.ACMEEnabled():
+		return CertACME
+	case c.Web.TLS.CertFile != "" && c.Web.TLS.KeyFile != "":
+		return CertFile
+	case c.Web.BehindTLSProxy:
+		return CertProxy
+	}
+	return CertSelfSigned
+}
+
+// WebServesTLS reports whether the web listener itself speaks HTTPS.
+func (c *Config) WebServesTLS() bool {
+	src := c.WebCertSource()
+	return src != CertNone && src != CertProxy
+}
+
+// validateWebTLS refuses half a certificate pair: it is a mistake, and the
+// listener would otherwise start as if neither key had been set.
+func (c *Config) validateWebTLS() error {
+	if c.Web.PlainHTTP || (c.Web.TLS.CertFile == "") == (c.Web.TLS.KeyFile == "") {
+		return nil
+	}
+	return errors.New("web.tls: cert_file and key_file must be set together")
+}
+
 // Listeners describes every protocol listener of this node, for the admin
 // overview. It builds on the same port helpers the runtime and Validate use,
 // so dev substitutions are not duplicated. Enabled follows the runtime: mail
@@ -133,18 +170,9 @@ func (c *Config) Listeners() []Listener {
 		return with("ldap_directory.enabled", "ldap_directory."+port, "cluster.tls.cert_file", "cluster.tls.key_file")
 	}
 
-	webTLS, webCert := TLSNone, CertNone
-	switch {
-	case c.Web.PlainHTTP:
-		if c.Web.BehindTLSProxy {
-			webCert = CertProxy
-		}
-	case acme:
-		webTLS, webCert = TLSImplicit, CertACME
-	case c.Web.TLS.CertFile != "" && c.Web.TLS.KeyFile != "":
-		webTLS, webCert = TLSImplicit, CertFile
-	case dev:
-		webTLS, webCert = TLSImplicit, CertSelfSigned
+	webTLS, webCert := TLSNone, c.WebCertSource()
+	if c.WebServesTLS() {
+		webTLS = TLSImplicit
 	}
 	webPort := c.Web.ListenPort(dev)
 	webKeys := with("web.port", "web.plain_http", "web.tls.cert_file", "web.tls.key_file", "web.behind_tls_proxy", "web.client_ca")

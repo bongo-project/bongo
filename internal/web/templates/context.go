@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ var jsMessageIDs = []string{
 	"js.shortcutNextMessage", "js.shortcutPrevMessage", "js.shortcutOpenMessage", "js.shortcutReply",
 	"js.shortcutDelete", "js.shortcutArchive", "js.shortcutToggleStar", "js.shortcutToggleRead", "js.shortcutFocusSearch", "js.shortcutFocusSearchK", "js.shortcutCompose",
 	"js.shortcutCloseModal", "js.shortcutShowHelp", "js.close", "js.contentLoaded", "js.logConnecting",
-	"js.logConnected", "js.logConnectionLost",
+	"js.logConnected", "js.logConnectionLost", "js.actionFailed",
 }
 
 // i18nJSON returns a JSON object mapping each bongo.js message key to its
@@ -97,7 +98,7 @@ func t(ctx context.Context, messageID string) string {
 // encMailbox encodes a mailbox name for use in URL paths by replacing
 // '/' with %2F so chi routes it as a single path segment.
 func encMailbox(name string) string {
-	return strings.ReplaceAll(name, "/", "%2F")
+	return url.PathEscape(name)
 }
 
 // mailboxURL returns a URL path for a mailbox with the name properly encoded.

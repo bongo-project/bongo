@@ -2,6 +2,7 @@ package imap
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/jhillyerd/enmime/v2"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bongo-project/bongo/internal/auth"
 	"github.com/bongo-project/bongo/internal/authlimit"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/mimesafe"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/store"
@@ -56,6 +59,9 @@ type session struct {
 
 	// quota gates APPEND. Nil means unlimited (dev, tests, edge).
 	quota quotaChecker
+
+	// memory bounds the message data held at once. Nil means no bound (tests).
+	memory *membudget.Budget
 
 	// storage gates APPEND on free disk space. Nil means never refuse.
 	storage storageGate
@@ -399,10 +405,16 @@ func (s *session) Login(username, password string) error {
 		ip = s.remoteIP.String()
 	}
 
-	if s.authLimiter.Blocked(ip) {
+	release, err := s.authLimiter.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
 		s.logger.Warn("imap: login throttled after repeated failures", "username", auth.LogUsername(username), "ip", s.remoteIP)
 		return errAuthRateLimited
 	}
+	if err != nil {
+		s.logger.Debug("imap: login refused, too many at once from this address", "ip", s.remoteIP)
+		return errAuthBusy
+	}
+	defer release()
 
 	userID, profile, appPassword, err := s.auth.AuthenticateProtocol(store.FeatureIMAP, username, password)
 	if errors.Is(err, auth.ErrBusy) {
@@ -539,10 +551,21 @@ func (s *session) Create(mailbox string, options *imap.CreateOptions) error {
 	}
 	if err := s.mailboxes.CreateMailbox(s.userID, mailbox); err != nil {
 		s.logger.Warn("imap: create mailbox failed", "mailbox", mailbox, "user", s.userID, "error", err)
-		return err
+		return mapCreateError(err)
 	}
 	s.logger.Info("imap: mailbox created", "mailbox", mailbox, "user", s.userID)
 	return nil
+}
+
+// mapCreateError gives a taken name and the mailbox limit their response codes.
+func mapCreateError(err error) error {
+	if errors.Is(err, store.ErrMailboxExists) {
+		return errAlreadyExists
+	}
+	if errors.Is(err, store.ErrTooManyMailboxes) {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "Too many mailboxes"}
+	}
+	return err
 }
 
 // Namespace reports the personal, other-users and shared namespaces (RFC 2342).
@@ -692,21 +715,18 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 	if err := s.checkAccount(); err != nil {
 		return err
 	}
+	if len(patterns) > maxListPatterns {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "Too many patterns"}
+	}
 	mailboxes, err := s.mailboxes.ListMailboxes(s.userID)
 	if err != nil {
 		return fmt.Errorf("listing mailboxes: %w", err)
 	}
+	matcher := newListMatcher(ref, patterns)
+	parents := parentNames(mailboxes, (*bongov1.MailboxMeta).GetName)
 
 	for _, mb := range mailboxes {
-		// Check if the mailbox name matches any pattern.
-		matched := false
-		for _, pattern := range patterns {
-			if imapserver.MatchList(mb.Name, '/', ref, pattern) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		if !matcher.match(mb.Name) {
 			continue
 		}
 
@@ -727,15 +747,8 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 		}
 
 		// Determine hierarchy attribute.
-		hasChildren := false
-		for _, other := range mailboxes {
-			if strings.HasPrefix(other.Name, mb.Name+"/") {
-				hasChildren = true
-				break
-			}
-		}
 		var attrs []imap.MailboxAttr
-		if hasChildren {
+		if parents[mb.Name] {
 			attrs = append(attrs, imap.MailboxAttrHasChildren)
 		} else {
 			attrs = append(attrs, imap.MailboxAttrHasNoChildren)
@@ -780,14 +793,7 @@ func (s *session) List(w *imapserver.ListWriter, ref string, patterns []string, 
 		}
 	}
 
-	return s.listShared(w.WriteList, func(name string) bool {
-		for _, pattern := range patterns {
-			if imapserver.MatchList(name, '/', ref, pattern) {
-				return true
-			}
-		}
-		return false
-	}, options)
+	return s.listShared(w.WriteList, matcher.match, options)
 }
 
 // Status returns mailbox status data.
@@ -917,6 +923,13 @@ func (s *session) Append(mailbox string, r imap.LiteralReader, options *imap.App
 			}
 		}
 	}
+
+	// The message is read back whole and parsed below.
+	release, err := s.holdMessage(r.Size(), true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	// Store raw message as a blob.
 	hash, size, err := s.blobs.PutReader(r)
@@ -1429,7 +1442,15 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 		return errNoPermission
 	}
 	owner, name := s.sel()
-	expunged, err := s.mailboxes.Expunge(owner, name)
+	var expunged []uint32
+	var err error
+	if uids == nil {
+		expunged, err = s.mailboxes.Expunge(owner, name)
+	} else {
+		// UID EXPUNGE (RFC 4315): only what the client names. Others may have
+		// marked messages in a shared folder.
+		expunged, err = s.mailboxes.ExpungeDeleted(owner, name, func(uid uint32) bool { return uids.Contains(imap.UID(uid)) })
+	}
 	if err != nil {
 		return err
 	}
@@ -1482,8 +1503,9 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	// Use Bleve for text/header/body criteria if available.
 	var bleveGUIDs map[string]struct{}
 	usedBleve := false
-	if s.search != nil && hasTextCriteria(criteria) {
-		bleveGUIDs, err = searchBleve(s.search, owner, criteria)
+	indexed, headers, nested := splitUnindexedHeaders(criteria)
+	if s.search != nil && !nested && hasTextCriteria(indexed) {
+		bleveGUIDs, err = searchBleve(s.search, owner, indexed)
 		if err != nil {
 			s.logger.Warn("imap: bleve search failed, falling back to in-memory", "error", err)
 		} else {
@@ -1493,20 +1515,22 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 
 	var matchedUIDs []imap.UID
 	for _, msg := range msgs {
-		// If Bleve was used, filter by Bleve results first.
+		// Flag criteria first: they cost nothing.
+		if !matchesFlagCriteria(msg.Flags, msg.InternalDate, criteria) {
+			continue
+		}
+
 		if usedBleve {
 			if _, ok := bleveGUIDs[msg.MailGuid]; !ok {
 				continue
 			}
-		} else if hasTextCriteria(criteria) {
-			// Fallback: use in-memory matching for text criteria.
+		} else if nested || hasTextCriteria(indexed) {
+			// The index cannot answer: check the message itself.
 			if !s.matchesCriteria(msg, criteria) {
 				continue
 			}
 		}
-
-		// Always apply flag criteria as post-filter.
-		if !matchesFlagCriteria(msg.Flags, msg.InternalDate, criteria) {
+		if len(headers) > 0 && !s.matchesHeaders(msg, headers) {
 			continue
 		}
 
@@ -1572,6 +1596,32 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 }
 
 func (s *session) fetchMessage(w *imapserver.FetchWriter, seqNum uint32, msg *bongov1.MailboxMessage, options *imap.FetchOptions) error {
+	// Load what the answer needs before it is begun, so that a refusal can
+	// still be one.
+	var mailMeta *bongov1.MailMeta
+	var content *messageContent
+	needContent := options.Envelope || options.BodyStructure != nil || len(options.BodySection) > 0
+	if needContent || options.RFC822Size {
+		owner, _ := s.sel()
+		var err error
+		if mailMeta, err = s.loadMailMeta(owner, msg.MailGuid); err == nil && (needContent || mailMeta.GetRawMessage().GetSize() <= 0) {
+			parts := options.BodyStructure != nil || slices.ContainsFunc(options.BodySection, func(sec *imap.FetchItemBodySection) bool { return len(sec.Part) > 0 })
+			release, busy := s.holdMessage(mailMeta.GetRawMessage().GetSize(), parts)
+			if busy != nil {
+				return busy
+			}
+			defer release()
+			var raw []byte
+			if raw, err = s.loadRawMessage(mailMeta); err == nil && raw != nil {
+				content = &messageContent{raw: raw}
+			}
+		}
+		if err != nil {
+			s.logger.Warn("imap: failed to load mail content", "guid", msg.MailGuid, "error", err)
+			mailMeta = nil
+		}
+	}
+
 	respW := w.CreateMessage(seqNum)
 
 	if options.UID {
@@ -1586,34 +1636,26 @@ func (s *session) fetchMessage(w *imapserver.FetchWriter, seqNum uint32, msg *bo
 		respW.WriteInternalDate(time.Unix(msg.InternalDate, 0))
 	}
 
-	// Load mail metadata and raw message if needed.
-	var mailMeta *bongov1.MailMeta
-	var rawMsg []byte
+	if (needContent || options.RFC822Size) && mailMeta == nil {
+		return respW.Close()
+	}
 
-	needContent := options.Envelope || options.RFC822Size ||
-		options.BodyStructure != nil || len(options.BodySection) > 0
-
-	if needContent {
-		var err error
-		owner, _ := s.sel()
-		mailMeta, rawMsg, err = s.loadMailContent(owner, msg.MailGuid)
-		if err != nil {
-			s.logger.Warn("imap: failed to load mail content", "guid", msg.MailGuid, "error", err)
-			return respW.Close()
+	if options.RFC822Size {
+		switch {
+		case content != nil:
+			respW.WriteRFC822Size(int64(len(content.raw)))
+		case !needContent && mailMeta.GetRawMessage().GetSize() > 0:
+			respW.WriteRFC822Size(mailMeta.RawMessage.Size)
 		}
 	}
 
-	if options.RFC822Size && rawMsg != nil {
-		respW.WriteRFC822Size(int64(len(rawMsg)))
-	}
-
-	if options.Envelope && rawMsg != nil {
-		envelope := s.buildEnvelope(mailMeta, rawMsg)
+	if options.Envelope && content != nil {
+		envelope := s.buildEnvelope(mailMeta, content.raw)
 		respW.WriteEnvelope(envelope)
 	}
 
-	if options.BodyStructure != nil && rawMsg != nil {
-		bodyStructure := s.buildBodyStructure(rawMsg)
+	if options.BodyStructure != nil && content != nil {
+		bodyStructure := s.buildBodyStructure(content)
 		if bodyStructure != nil {
 			// A client requesting the extended BODYSTRUCTURE (as opposed to the
 			// non-extended BODY) requires every part to carry a non-nil Extended
@@ -1625,10 +1667,10 @@ func (s *session) fetchMessage(w *imapserver.FetchWriter, seqNum uint32, msg *bo
 
 	// Handle BODY[] sections.
 	for _, section := range options.BodySection {
-		if rawMsg == nil {
+		if content == nil {
 			continue
 		}
-		if err := s.writeBodySection(respW, section, rawMsg); err != nil {
+		if err := s.writeBodySection(respW, section, content); err != nil {
 			return err
 		}
 
@@ -1645,32 +1687,65 @@ func (s *session) fetchMessage(w *imapserver.FetchWriter, seqNum uint32, msg *bo
 	return respW.Close()
 }
 
-func (s *session) loadMailContent(owner, guid string) (*bongov1.MailMeta, []byte, error) {
-	// Read mail metadata from Pebble, from the namespace that owns the message.
-	key := fmt.Sprintf("/user/%s/mail/%s", owner, guid)
-	data, err := s.pebble.Get([]byte(key))
-	if err != nil {
-		return nil, nil, fmt.Errorf("mail meta not found: %w", err)
-	}
+// messageContent is a message held for one command. It is MIME-parsed at most
+// once, however many parts the client asks for.
+type messageContent struct {
+	raw    []byte
+	parsed bool
+	env    *enmime.Envelope
+	err    error
+}
 
+func (c *messageContent) envelope() (*enmime.Envelope, error) {
+	if !c.parsed {
+		c.env, _, c.err = mimesafe.ReadEnvelope(c.raw)
+		c.parsed = true
+	}
+	return c.env, c.err
+}
+
+// holdMessage waits until a message of size bytes may be held in memory for
+// this user, and three times that when it is parsed too.
+func (s *session) holdMessage(size int64, parsed bool) (release func(), err error) {
+	if s.memory == nil {
+		return func() {}, nil
+	}
+	if parsed {
+		size *= 3
+	}
+	release, err = s.memory.Acquire(context.Background(), s.userID, size)
+	if err != nil {
+		s.logger.Warn("imap: refused, too much message data in memory", "user", s.userID)
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "Too much message data in transfer, try again later"}
+	}
+	return release, nil
+}
+
+// loadMailMeta reads a message's metadata from the namespace that owns it.
+func (s *session) loadMailMeta(owner, guid string) (*bongov1.MailMeta, error) {
+	data, err := s.pebble.Get([]byte(fmt.Sprintf("/user/%s/mail/%s", owner, guid)))
+	if err != nil {
+		return nil, fmt.Errorf("mail meta not found: %w", err)
+	}
 	var meta bongov1.MailMeta
 	if err := proto.Unmarshal(data, &meta); err != nil {
-		return nil, nil, fmt.Errorf("parsing mail meta: %w", err)
+		return nil, fmt.Errorf("parsing mail meta: %w", err)
 	}
+	return &meta, nil
+}
 
-	// Read raw message from blob store.
+// loadRawMessage returns the full message (splits are rebuilt byte-exact;
+// legacy whole-raw records pass through unchanged), or nil when the record
+// names none. Call holdMessage first.
+func (s *session) loadRawMessage(meta *bongov1.MailMeta) ([]byte, error) {
 	if meta.RawMessage == nil || meta.RawMessage.Hash == "" {
-		return &meta, nil, nil
+		return nil, nil
 	}
-
-	// Reconstruct the full message (splits are rebuilt byte-exact; legacy
-	// whole-raw records pass through unchanged).
-	rawMsg, err := store.RawMessageBytes(s.blobs, &meta)
+	raw, err := store.RawMessageBytes(s.blobs, meta)
 	if err != nil {
-		return &meta, nil, fmt.Errorf("reading raw message: %w", err)
+		return nil, fmt.Errorf("reading raw message: %w", err)
 	}
-
-	return &meta, rawMsg, nil
+	return raw, nil
 }
 
 func (s *session) buildEnvelope(meta *bongov1.MailMeta, rawMsg []byte) *imap.Envelope {
@@ -1784,8 +1859,9 @@ func unescapeQuoted(s string) string {
 	return b.String()
 }
 
-func (s *session) buildBodyStructure(rawMsg []byte) imap.BodyStructure {
-	env, _, err := mimesafe.ReadEnvelope(rawMsg)
+func (s *session) buildBodyStructure(content *messageContent) imap.BodyStructure {
+	rawMsg := content.raw
+	env, err := content.envelope()
 	if err != nil {
 		return &imap.BodyStructureSinglePart{
 			Type:    "text",
@@ -1889,7 +1965,8 @@ func clampUint32(n int) uint32 {
 	return uint32(n)
 }
 
-func (s *session) writeBodySection(respW *imapserver.FetchResponseWriter, section *imap.FetchItemBodySection, rawMsg []byte) error {
+func (s *session) writeBodySection(respW *imapserver.FetchResponseWriter, section *imap.FetchItemBodySection, msg *messageContent) error {
+	rawMsg := msg.raw
 	var content []byte
 
 	switch section.Specifier {
@@ -1911,7 +1988,7 @@ func (s *session) writeBodySection(respW *imapserver.FetchResponseWriter, sectio
 			content = rawMsg
 		} else {
 			// For specific MIME parts, use enmime to extract.
-			content = s.extractMIMEPart(rawMsg, section.Part)
+			content = s.extractMIMEPart(msg, section.Part)
 		}
 	}
 
@@ -1944,8 +2021,8 @@ func (s *session) writeBodySection(respW *imapserver.FetchResponseWriter, sectio
 	return nil
 }
 
-func (s *session) extractMIMEPart(rawMsg []byte, partPath []int) []byte {
-	env, _, err := mimesafe.ReadEnvelope(rawMsg)
+func (s *session) extractMIMEPart(msg *messageContent, partPath []int) []byte {
+	env, err := msg.envelope()
 	if err != nil {
 		return nil
 	}
@@ -2001,8 +2078,19 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 	// keywords (tags): \Seen needs s, \Deleted needs t, every other flag and
 	// any keyword change needs w, and new keywords answer to the owner's tag
 	// limits.
+	settable := ^uint32(0)
+	var copyOnly map[string]bool
 	if s.selShared {
 		if err := s.checkSharedStore(owner, msgs, numSet, flags.Op, flagBits, keywords); err != nil {
+			return err
+		}
+		settable = store.FlagRecent
+		for _, bit := range []uint32{store.FlagSeen, store.FlagAnswered, store.FlagFlagged, store.FlagDeleted, store.FlagDraft} {
+			if s.selHas(storeNeeds(bit)) {
+				settable |= bit
+			}
+		}
+		if copyOnly, err = s.sharedKeywordScope(owner, msgs, numSet, flags.Op, keywords); err != nil {
 			return err
 		}
 	}
@@ -2023,7 +2111,9 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		if flagBits != 0 || flags.Op == imap.StoreFlagsSet {
 			switch flags.Op {
 			case imap.StoreFlagsSet:
-				err = s.mailboxes.SetFlags(owner, name, msg.Uid, flagBits)
+				// Only flags the user may change: another user's change since
+				// the check above is not undone.
+				err = s.mailboxes.UpdateFlags(owner, name, msg.Uid, settable, flagBits&settable)
 			case imap.StoreFlagsAdd:
 				err = s.mailboxes.AddFlags(owner, name, msg.Uid, flagBits)
 			case imap.StoreFlagsDel:
@@ -2039,7 +2129,12 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 		// a message's keywords as they are writes nothing, so a user without w
 		// can still change flags with FLAGS.
 		if s.selShared {
-			if keywordChanges(flags.Op, keywords, msg) {
+			if keywordChanges(flags.Op, keywords, msg) && copyOnly[msg.MailGuid] {
+				if err := s.applyCopyKeywords(owner, name, msg, flags.Op, keywords); err != nil {
+					s.logger.Warn("imap: shared keyword update failed", "guid", msg.MailGuid, "user", s.userID, "error", err)
+					return err
+				}
+			} else if keywordChanges(flags.Op, keywords, msg) {
 				if err := s.applyKeywords(owner, name, msg.MailGuid, msg.Uid, flags.Op, keywords); err != nil {
 					s.logger.Warn("imap: shared keyword update failed", "guid", msg.MailGuid, "user", s.userID, "error", err)
 					return err
@@ -2223,8 +2318,22 @@ func (s *session) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) 
 		return &imap.CopyData{UIDValidity: s.destValidity(dst), SourceUIDs: srcUIDs, DestUIDs: dstUIDs}, nil
 	}
 
+	n := 0
+	for i, msg := range msgs {
+		if numSetContains(numSet, uint32(i+1), imap.UID(msg.Uid)) {
+			n++
+		}
+	}
+	if ok, err := s.mailboxes.CanCopy(srcOwner, n); err != nil {
+		return nil, err
+	} else if !ok {
+		s.logger.Warn("imap: copy refused, too many messages in the account", "dest", dest, "user", s.userID, "count", n)
+		return nil, &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeLimit, Text: "Too many messages in this account to copy more"}
+	}
+
 	var srcUIDs, dstUIDs imap.UIDSet
 	var copyCount int
+	dropFlags, dropTags := transferDrops(dst)
 
 	// A copy into or out of Junk is a spam report, made on the COPY itself:
 	// the STORE \Deleted and EXPUNGE that complete a client's "move" may never
@@ -2243,7 +2352,7 @@ func (s *session) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) 
 			continue
 		}
 
-		if err := s.mailboxes.CopyMessage(srcOwner, srcName, msg.Uid, dst.name); err != nil {
+		if err := s.mailboxes.TransferMessage(srcOwner, srcName, msg.Uid, dst.name, false, dropFlags, dropTags); err != nil {
 			return nil, err
 		}
 
@@ -2314,6 +2423,7 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string
 	var srcUIDs, dstUIDs imap.UIDSet
 	var expungeSeqNums []uint32
 	var movedUIDs []uint32
+	dropFlags, dropTags := transferDrops(dst)
 
 	// Moves within the user's own account into or out of Junk are spam
 	// reports; a cross-owner transfer (the branch below) never is.
@@ -2346,7 +2456,7 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string
 			continue
 		}
 
-		if err := s.mailboxes.MoveMessage(srcOwner, srcName, msg.Uid, dst.name); err != nil {
+		if err := s.mailboxes.TransferMessage(srcOwner, srcName, msg.Uid, dst.name, true, dropFlags, dropTags); err != nil {
 			return err
 		}
 
@@ -2425,18 +2535,25 @@ func (s *session) matchesCriteria(msg *bongov1.MailboxMessage, criteria *imap.Se
 	// Header/body text search requires loading the message content.
 	if len(criteria.Header) > 0 || len(criteria.Body) > 0 || len(criteria.Text) > 0 {
 		owner, _ := s.sel()
-		_, rawMsg, err := s.loadMailContent(owner, msg.MailGuid)
+		meta, err := s.loadMailMeta(owner, msg.MailGuid)
+		if err != nil {
+			return false
+		}
+		// Searched as a lower-case copy: about three times the message.
+		release, err := s.holdMessage(meta.GetRawMessage().GetSize(), true)
+		if err != nil {
+			return false
+		}
+		defer release()
+		rawMsg, err := s.loadRawMessage(meta)
 		if err != nil || rawMsg == nil {
 			return false
 		}
 
 		rawStr := strings.ToLower(string(rawMsg))
 
-		for _, h := range criteria.Header {
-			target := strings.ToLower(h.Value)
-			if !strings.Contains(rawStr, target) {
-				return false
-			}
+		if len(criteria.Header) > 0 && !rawHasHeaders(rawMsg, criteria.Header) {
+			return false
 		}
 
 		for _, body := range criteria.Body {

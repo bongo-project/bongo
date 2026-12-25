@@ -20,9 +20,9 @@ server {
   # peers, so it only ever talks to itself. Set this to the node's routable IP
   # if you later form a multi-node cluster.
   #
-  # While advertise_addr is loopback, raft (8300) and gossip (8301) listen on
-  # loopback only, whatever bind_addr says, so other containers on the compose
-  # network cannot reach them. A routable advertise_addr makes them listen on
+  # While advertise_addr is loopback, raft opens no port and gossip (8301)
+  # listens on loopback only, whatever bind_addr says, so other containers on the
+  # compose network cannot reach it. A routable advertise_addr makes them listen on
   # that address (or on cluster.bind_addr), never on bind_addr.
   bind_addr      = "0.0.0.0"
   advertise_addr = "127.0.0.1"
@@ -276,6 +276,12 @@ pipeline {
   stage "antispam" {
     enabled = true
     backend = "builtin"
+  }
+
+  # Per-domain attachment policy (web admin, Domains). A file that lists its
+  # own stages must name it, or the policies set there have no effect.
+  stage "attachment_policy" {
+    enabled = true
   }
 
   stage "rules" {

@@ -129,7 +129,7 @@ func (r *Reloader) loadMerged() (fileCfg, merged *config.Config, stamp config.Fi
 		return nil, nil, stamp, nil, err
 	}
 	merged = config.Clone(fileCfg)
-	config.ApplyOverrides(r.v, merged)
+	config.ApplyOverrides(r.v, merged, fileKeys)
 	if r.plainHTTP {
 		merged.Web.PlainHTTP = true
 	}

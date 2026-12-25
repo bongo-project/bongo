@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -593,7 +594,7 @@ func buildAgenda(from time.Time, days int, events []*bongov1.Event, tasks []*bon
 // RescheduleEvent handles POST to update only start/end times (drag-and-drop).
 func (h *CalendarHandler) RescheduleEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, event, _, status := h.resolveEventTarget(r, userID, guid, needWrite)
 	if status != 0 {
@@ -893,6 +894,15 @@ func (h *CalendarHandler) FreeBusy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid end", http.StatusBadRequest)
 		return
 	}
+	// The CalDAV outbox takes the same period (internal/caldav). The bounds on
+	// start keep the difference from overflowing.
+	if start < 0 || end <= start || end-start > maxFreeBusySeconds {
+		http.Error(w, "end must be after start, by at most 366 days", http.StatusBadRequest)
+		return
+	}
+	if !h.allowFreeBusy(w, callerID) {
+		return
+	}
 
 	events, err := h.events.ListByDateRange(targetUser, start, end, "")
 	if err != nil {
@@ -919,6 +929,9 @@ func (h *CalendarHandler) FreeBusy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 }
+
+// maxFreeBusySeconds is the longest period one lookup may ask about.
+const maxFreeBusySeconds = 366 * 24 * 3600
 
 // mayReadFreeBusy reports whether callerID may read targetUser's free/busy:
 // their own, that of a user who shared a calendar with them, or that of a
@@ -1017,7 +1030,7 @@ func (h *CalendarHandler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 // ShowEvent renders an event detail/edit view.
 func (h *CalendarHandler) ShowEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, event, level, status := h.resolveEventTarget(r, userID, guid, needRead)
 	if status != 0 {
@@ -1139,7 +1152,7 @@ func (h *CalendarHandler) eventZoneName(userID string, allDay bool) string {
 // UpdateEvent handles PUT to update an event.
 func (h *CalendarHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	owner, existing, _, status := h.resolveEventTarget(r, userID, guid, needWrite)
 	if status != 0 {
@@ -1241,7 +1254,7 @@ func (h *CalendarHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 // DeleteEvent handles DELETE to remove an event.
 func (h *CalendarHandler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 
 	// Deleting an event that is already gone stays a success for the owner's
 	// own calendar; for someone else's it is the same 404 as no access.
@@ -1336,8 +1349,12 @@ func exportZoneSpans(events []*bongov1.Event) map[string]zoneSpan {
 }
 
 // ImportCalendar imports events from an .ics file.
+//
+// An event for someone else's calendar loses its organiser and attendees unless
+// the importing user is the organiser. The owner's next edit would otherwise
+// send invitations in the owner's name to addresses the file chose.
 func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserFromContext(r.Context())
+	userID, email := middleware.UserFromContext(r.Context())
 
 	if !parseUploadForm(w, r, calendarImportMaxBytes, "/calendar") {
 		return
@@ -1377,11 +1394,22 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 
 	for {
 		cal, err := dec.Decode()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
+			// The rest of the file cannot be read.
+			failed++
 			break
 		}
 
 		for _, group := range icalevent.GroupByUID(cal) {
+			// Some programs leave out DTSTAMP, which the encoder insists on.
+			for _, ve := range group {
+				if ve.Props.Get(ical.PropDateTimeStamp) == nil {
+					ve.Props.SetDateTime(ical.PropDateTimeStamp, time.Now().UTC())
+				}
+			}
 			raw, err := icalevent.EncodeGroup(cal, group)
 			if err != nil {
 				failed++
@@ -1391,6 +1419,14 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 			if err != nil {
 				failed++
 				continue
+			}
+			if owner != userID && icalevent.StripScheduling(rawCal, func(addr string) bool {
+				return h.mayOrganiseAs(userID, email, addr)
+			}) {
+				if raw, err = encodeCalendar(rawCal); err != nil {
+					failed++
+					continue
+				}
 			}
 			event, fallback := icalevent.ToEvent(rawCal)
 			if fallback {
@@ -1408,7 +1444,10 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 	}
 
 	flash := flashEventsImported
-	if failed > 0 {
+	switch {
+	case imported == 0:
+		flash = flashFileReadFailed
+	case failed > 0:
 		flash = flashEventsImportedSomeFailed
 	}
 

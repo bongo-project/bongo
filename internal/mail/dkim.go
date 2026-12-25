@@ -12,6 +12,7 @@ import (
 	netmail "net/mail"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-msgauth/dkim"
 
@@ -152,6 +153,11 @@ func StrictFromDomain(rawMsg []byte) (string, error) {
 // Sign adds a DKIM-Signature header to the message.
 // If the signer is nil, the message is returned unchanged.
 func (ds *DKIMSigner) Sign(rawMsg []byte) ([]byte, error) {
+	return ds.signUntil(rawMsg, time.Time{})
+}
+
+// signUntil is Sign with an expiry (x=); the zero time means none.
+func (ds *DKIMSigner) signUntil(rawMsg []byte, expires time.Time) ([]byte, error) {
 	if ds == nil {
 		return rawMsg, nil
 	}
@@ -163,6 +169,7 @@ func (ds *DKIMSigner) Sign(rawMsg []byte) ([]byte, error) {
 		HeaderCanonicalization: dkim.CanonicalizationRelaxed,
 		BodyCanonicalization:   dkim.CanonicalizationRelaxed,
 		HeaderKeys:             []string{"from", "to", "subject", "date", "message-id", "content-type"},
+		Expiration:             expires,
 	}
 
 	var signed bytes.Buffer

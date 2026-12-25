@@ -70,20 +70,22 @@ type RelayQueuer interface {
 
 // Backend implements gosmtp.Backend.
 type Backend struct {
-	auth          profileAuthenticator
-	deliverer     Deliverer
-	spfChecker    *mail.SPFChecker
-	resolver      RecipientResolver
-	quotaChecker  QuotaChecker
-	storage       atomic.Pointer[StorageGate]
-	backlog       atomic.Pointer[BacklogGate]
-	relayQueue    RelayQueuer
-	senderPolicy  SenderPolicy
-	srs           SRSVerifier
-	srsAllDomains bool // agent mode: verify SRS on every domain, no hosted-domain test
-	hostedDomain  func(domain string) bool
-	subPort       int
-	logger        *slog.Logger
+	auth         profileAuthenticator
+	deliverer    Deliverer
+	spfChecker   *mail.SPFChecker
+	resolver     RecipientResolver
+	quotaChecker QuotaChecker
+	// maxMessageBytes is the listeners' size limit; see Session.quotaWeight.
+	maxMessageBytes int64
+	storage         atomic.Pointer[StorageGate]
+	backlog         atomic.Pointer[BacklogGate]
+	relayQueue      RelayQueuer
+	senderPolicy    SenderPolicy
+	srs             SRSVerifier
+	srsAllDomains   bool // agent mode: verify SRS on every domain, no hosted-domain test
+	hostedDomain    func(domain string) bool
+	subPort         int
+	logger          *slog.Logger
 
 	hostname string // public hostname, used in the Received header
 	// outboundRL is the per-user submission messages-per-minute limiter, shared
@@ -384,22 +386,14 @@ func (b implicitTLSBackend) NewSession(c *gosmtp.Conn) (gosmtp.Session, error) {
 	return b.newSession(c, true)
 }
 
-// newSession builds a session. The per-IP connection slot taken here is
-// released by Session.Logout.
+// newSession builds a session. The per-IP connection cap was applied by the
+// listener (Server.Listen).
 func (b *Backend) newSession(c *gosmtp.Conn, submission bool) (gosmtp.Session, error) {
 	var remoteIP net.IP
 	if addr := c.Conn().RemoteAddr(); addr != nil {
 		if tcpAddr, ok := addr.(*net.TCPAddr); ok {
 			remoteIP = tcpAddr.IP
 		}
-	}
-
-	// Per-IP concurrent-connection cap.
-	// NOTE: behind a TCP-proxying reverse proxy without PROXY protocol, all
-	// inbound connections share the proxy's IP, so this is a coarse safety net.
-	if !b.connLimit.Acquire(remoteIP) {
-		b.logger.Warn("smtp: too many connections from source, rejecting", "ip", remoteIP.String())
-		return nil, &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many connections from your address"}
 	}
 
 	return &Session{
@@ -581,7 +575,15 @@ func (s *Session) AuthPlain(username, password string) error {
 	// source IP has accumulated too many failures. Returning a temporary (4xx)
 	// error keeps well-behaved clients backing off without permanently locking
 	// out a user who later provides the right password.
-	if s.authFailures >= maxAuthFailures || s.backend.authFail.Blocked(ip) {
+	release, err := s.backend.authFail.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBusy) {
+		s.logger.Debug("smtp: auth refused, too many at once from this address", "ip", s.remoteIP)
+		return errAuthBusy
+	}
+	if err == nil {
+		defer release()
+	}
+	if err != nil || s.authFailures >= maxAuthFailures {
 		s.logger.Warn("smtp: auth throttled after repeated failures", "username", auth.LogUsername(username), "ip", s.remoteIP)
 		return &gosmtp.SMTPError{Code: 454, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many authentication failures; try again later"}
 	}
@@ -713,6 +715,11 @@ func (l *loginServer) Next(response []byte) (challenge []byte, done bool, err er
 // Mail is called with the MAIL FROM command.
 func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 	defer observability.SMTPMail.Since(time.Now())
+	// go-smtp passes a second MAIL on. It would replace the SIZE the accepted
+	// recipients were checked for.
+	if len(s.localRcpts)+len(s.externalRcpts)+len(s.groupState.groups) > 0 {
+		return &gosmtp.SMTPError{Code: 503, EnhancedCode: gosmtp.EnhancedCode{5, 5, 1}, Message: "Sender already specified"}
+	}
 	s.declaredSize = 0
 	s.dsnRet, s.dsnEnvID = "", ""
 	if opts != nil && opts.Size > 0 {
@@ -870,13 +877,13 @@ func (s *Session) rcpt(to string, opts *gosmtp.RcptOptions) error {
 		// do not re-scan. Nil checker (dev/agent/edge) = unlimited.
 		//
 		// The declared SIZE (RFC 1870) is weighed against the domain's
-		// headroom. Without SIZE the weight is 0, so only a domain already at
-		// or over quota is refused; that gap remains. A declared SIZE is
+		// headroom, and without SIZE the largest message the server takes
+		// (quotaWeight). A declared SIZE is
 		// enforced in DATA (an overrun gets 552 5.3.4), but the stored message
 		// is still one Received header larger than the declared SIZE, and each
 		// RCPT is weighed alone.
 		if s.backend.quotaChecker != nil {
-			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(userID, s.declaredSize)
+			over, qErr := s.backend.quotaChecker.RecipientWouldExceedQuota(userID, s.quotaWeight())
 			if qErr != nil {
 				// Transient store error: fail open to avoid blocking legitimate mail.
 				s.logger.Warn("smtp: quota check error (fail open)", "to", to, "user", userID, "error", qErr)
@@ -1150,7 +1157,7 @@ func (s *Session) Data(r io.Reader) error {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("submission header check", malformedFrom("unparseable message header"))
 			}
-			if err := s.checkSubmissionHeaderFrom(parsed); err != nil {
+			if err := s.checkSubmissionHeaderFrom(hdr, parsed); err != nil {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("submission header check", err)
 			}
@@ -1194,7 +1201,7 @@ func (s *Session) Data(r io.Reader) error {
 	// check only peeked. A refusal here has already spent the units above, which
 	// errs on the strict side as for the recipient budget.
 	if n := s.fanoutCount(); n > 0 && s.backend.groupFanout != nil {
-		if !s.backend.groupFanout.AllowN(s.fanoutKey(), n) {
+		if !s.fanoutAllow(n) {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			s.logger.Warn("groups: fan-out limit exceeded", "key", s.fanoutKey(), "members", n)
 			return &gosmtp.SMTPError{Code: 452, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many group recipients, try again later"}
@@ -1229,43 +1236,42 @@ func (s *Session) Data(r io.Reader) error {
 
 	// Server-role split delivery: store once, route local vs. external.
 	if sd, ok := s.backend.deliverer.(splitDeliverer); ok {
-		// The loop header goes only into the copy local recipients receive. The
+		// The loop header goes only into the copies group members receive. The
 		// blob for the relay queue must not carry group ids out to outside
 		// recipients, so a message with both stores the original once and then
-		// a stamped blob; the members still share exactly one blob.
-		groupHdr := s.groupHeaderBlock()
+		// a stamped blob; members reached through the same groups share one.
+		groupHdrs := s.groupHeaders()
 		if plan != nil {
-			return s.dataDisclaimer(sd, plan, r, prefix.String(), groupHdr, sourceIP)
+			return s.dataDisclaimer(sd, plan, r, prefix.String(), groupHdrs, sourceIP)
 		}
 		// With a journaler the original is stored without the loop header even
 		// when nobody is relayed, so the journal copy never carries an
 		// internal header.
-		stampApart := groupHdr != "" && (len(s.externalRcpts) > 0 || s.backend.journaler != nil)
-		if groupHdr != "" && !stampApart {
-			reader = io.MultiReader(strings.NewReader(groupHdr), reader)
+		if hdr := sameHeaders(groupHdrs); hdr != "" && len(s.externalRcpts) == 0 && s.backend.journaler == nil {
+			reader = io.MultiReader(strings.NewReader(hdr), reader)
+			groupHdrs = nil
 		}
 		blobHash, err := sd.StoreBlob(reader)
 		if err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("store blob", err)
 		}
-		localHash := blobHash
-		if stampApart {
+		localHashes, err := stampLocal(groupHdrs, blobHash, func(hdr string) (string, error) {
 			st, ok := s.backend.deliverer.(blobStamper)
 			if !ok {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("stamp blob", errors.New("deliverer cannot stamp a group header"))
+				return "", errors.New("deliverer cannot stamp a group header")
 			}
-			if localHash, err = st.StampBlob(blobHash, groupHdr); err != nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("stamp blob", err)
-			}
+			return st.StampBlob(blobHash, hdr)
+		})
+		if err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return s.dataFailure("stamp blob", err)
 		}
 		if err := s.journalMessage(blobHash); err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return err
 		}
-		if err := s.finishSplit(sd, blobHash, localHash, sourceIP); err != nil {
+		if err := s.finishSplit(sd, blobHash, blobHash, localHashes, sourceIP); err != nil {
 			return err
 		}
 		observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()
@@ -1293,10 +1299,13 @@ func (s *Session) Data(r io.Reader) error {
 }
 
 // finishSplit hands a stored message to its recipients: one envelope per local
-// recipient for localHash and one outbound relay entry for relayHash.
-func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash, sourceIP string) error {
+// recipient, for its blob in localHashes or for localHash when that is nil, and
+// one outbound relay entry for relayHash.
+func (s *Session) finishSplit(sd splitDeliverer, relayHash, localHash string, localHashes []string, sourceIP string) error {
 	if len(s.localRcpts) > 0 {
-		ids, err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, s.inboundMeta(sourceIP))
+		meta := s.inboundMeta(sourceIP)
+		meta.LocalBlobs = localHashes
+		ids, err := sd.EnqueueLocal(s.from, s.localRcpts, localHash, meta)
 		if err != nil {
 			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 			return s.dataFailure("local delivery", err)
@@ -1394,6 +1403,17 @@ func (s *Session) logAccepted(blobHash string) {
 	)
 }
 
+// quotaWeight is the size a recipient's quota is checked for: the declared
+// SIZE, or the size limit when the client declared none and so may send that
+// much. Senders that leave SIZE out are rare, and only a mailbox with less room
+// than one message of the largest size refuses them.
+func (s *Session) quotaWeight() int64 {
+	if s.declaredSize > 0 {
+		return s.declaredSize
+	}
+	return s.backend.maxMessageBytes
+}
+
 // declaredSizeAllowance is how many bytes a message that declared SIZE may
 // carry. SIZE is the client's estimate (RFC 1870 section 5), and some MTAs
 // count line endings as LF or estimate before adding headers, so a strict
@@ -1472,6 +1492,7 @@ func (s *Session) journalMessage(blobHash string) error {
 		Local:          s.localRcpts,
 		External:       s.externalRcpts,
 		Groups:         groups,
+		GroupMembers:   s.groupMembers(),
 		BlobHash:       blobHash,
 	})
 	if err != nil {
@@ -1547,10 +1568,12 @@ func parseHeaderBlock(hdr []byte) (netmail.Header, error) {
 }
 
 // checkSubmissionHeaderFrom requires exactly one parseable From field whose
-// every address the user may send as.
-func (s *Session) checkSubmissionHeaderFrom(h netmail.Header) error {
+// every address the user may send as. hdr is the block h was parsed from: the
+// parser files a field written "From :" under another name, while the DKIM
+// signature and many mail clients take it for the From field.
+func (s *Session) checkSubmissionHeaderFrom(hdr []byte, h netmail.Header) error {
 	froms := h["From"]
-	if len(froms) != 1 {
+	if len(froms) != 1 || len(mail.FromFields(hdr)) != 1 {
 		return malformedFrom("exactly one From header is required")
 	}
 	addrs, err := netmail.ParseAddressList(froms[0])
@@ -1628,7 +1651,6 @@ func extractDomain(email string) string {
 
 // Logout is called when the connection is closed.
 func (s *Session) Logout() error {
-	s.backend.connLimit.Release(s.remoteIP)
 	return nil
 }
 
@@ -1723,6 +1745,7 @@ func NewServer(cfg *config.SMTPConfig, bindAddr string, backend *Backend, isDev 
 	mx.ReadTimeout = 60 * time.Second
 	mx.WriteTimeout = 60 * time.Second
 	mx.MaxMessageBytes = cfg.Limits.MaxMessageSizeBytes()
+	backend.maxMessageBytes = mx.MaxMessageBytes
 	mx.MaxRecipients = cfg.Limits.MaxRecipients
 	if mx.MaxRecipients <= 0 {
 		mx.MaxRecipients = 100
@@ -1873,8 +1896,11 @@ func (s *Server) SetTLSHandshakeGate(g *netx.HandshakeGate) { s.handshakes = g }
 // global concurrent-connection cap to bound goroutine/memory use under a
 // connection flood. If any bind fails, the listeners already bound are closed.
 //
-// The per-IP cap is not a listener wrapper: it is enforced per session in
-// Backend.NewSession, after PROXY protocol has supplied the real client IP.
+// The per-IP cap sits after the PROXY protocol, which supplies the real client
+// IP, and before TLS. It counts a connection from its first byte, not from its
+// EHLO: a client that never greets holds a slot of the global cap too. Behind a
+// TCP proxy without PROXY protocol all clients share the proxy's IP, so there it
+// is only a coarse safety net.
 func (s *Server) Listen() error {
 	if s.submissionsErr != nil {
 		return s.submissionsErr
@@ -1918,17 +1944,22 @@ func (s *Server) Listen() error {
 	mxl = netx.MaybeProxyProtocol(mxl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
 	subl = netx.MaybeProxyProtocol(subl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
 	// Counting goes after the PROXY layer so only connections that got through
-	// it are counted. SMTP has no per-IP limiter.
+	// it are counted.
 	mxConns := observability.ProtocolConns(observability.ProtocolSMTP)
 	subConns := observability.ProtocolConns(observability.ProtocolSubmission)
-	mxl = netx.CountConns(mxl, mxConns.Open, mxConns.Accepted)
-	subl = netx.CountConns(subl, subConns.Open, subConns.Accepted)
+	refused := func(ip net.IP) {
+		s.logger.Warn("smtp: too many connections from source, rejecting", "ip", ip.String())
+	}
+	refusal := netx.WithRefusal("421 4.7.0 Too many connections from your address\r\n", refused)
+	mxl = netx.LimitPerIP(mxl, s.backend.connLimit, refusal, netx.WithConnMetrics(mxConns.Open, mxConns.Accepted))
+	subl = netx.LimitPerIP(subl, s.backend.connLimit, refusal, netx.WithConnMetrics(subConns.Open, subConns.Accepted))
 	s.mxListener = mxl
 	s.subListener = subl
 	if tlsl != nil {
 		// PROXY goes before TLS: the header is plaintext ahead of the handshake.
 		tlsl = netx.MaybeProxyProtocol(tlsl, s.proxyProtocol, s.trustedProxies, netx.WithRejectLogger(s.logger))
-		tlsl = netx.CountConns(tlsl, subConns.Open, subConns.Accepted)
+		// No refusal text there: the client expects a handshake.
+		tlsl = netx.LimitPerIP(tlsl, s.backend.connLimit, netx.WithRefusal("", refused), netx.WithConnMetrics(subConns.Open, subConns.Accepted))
 		s.submissionsListener = netx.NewTLSListener(tlsl, s.submissionsTLS, s.handshakes, observability.ProtocolSubmission)
 		s.logger.Info("smtp: listening", "mx", s.mxListener.Addr(), "submission", s.subListener.Addr(),
 			"submissions", s.submissionsListener.Addr(), "max_conn", s.maxConn, "proxy_protocol", s.proxyProtocol)

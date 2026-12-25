@@ -172,7 +172,7 @@ func (h *AdminHandler) CancelResourceBooking(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "calendars are not available", http.StatusServiceUnavailable)
 		return
 	}
-	guid := chi.URLParam(r, "guid")
+	guid := pathParam(r, "guid")
 	if err := rb.CancelBooking(userID, guid); err != nil {
 		if errors.Is(err, store.ErrEventNotFound) {
 			http.Error(w, "booking not found", http.StatusNotFound)

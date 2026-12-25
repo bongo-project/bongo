@@ -65,8 +65,8 @@ server {
   # Address Raft/gossip advertise to peers. For a SINGLE node this only ever
   # talks to itself, so loopback is correct. Set to the node's routable IP only
   # if you later form a multi-node cluster. While this is loopback (or
-  # "localhost"), raft and gossip listen on loopback only regardless of
-  # bind_addr. A routable value makes them listen on that address (or on
+  # "localhost"), raft opens no port and gossip listens on loopback only
+  # regardless of bind_addr. A routable value makes them listen on that address (or on
   # cluster.bind_addr), never on bind_addr. It must be an IP literal. A server
   # with cluster.join set is refused if this is loopback.
   advertise_addr = "127.0.0.1"
@@ -466,14 +466,17 @@ pop3 {
 
 # -----------------------------------------------------------------------------
 # web — HTMX web UI and admin. Also serves /metrics on this port, answered only
-# to loopback, private and link-local clients.
+# to loopback, private and link-local clients. Behind a proxy (plain_http or
+# behind_tls_proxy) that needs server.trusted_proxies; without it nobody is answered.
 # -----------------------------------------------------------------------------
 web {
   enabled = true   # currently unused: nothing reads it; the web UI always runs
   port    = 443
 
   # Serve the UI over HTTPS directly using these certs. Omit both if you set
-  # plain_http = true behind a TLS-terminating proxy.
+  # plain_http = true behind a TLS-terminating proxy. With neither, the server
+  # makes its own certificate at every start, which browsers do not trust. Setting
+  # only one of the two files is refused.
   tls {
     # cert_file = "/etc/bongo/certs/mail.example.com/fullchain.pem"
     # key_file  = "/etc/bongo/certs/mail.example.com/privkey.pem"

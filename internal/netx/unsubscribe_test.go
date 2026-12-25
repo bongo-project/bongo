@@ -125,6 +125,13 @@ func TestPostOneClickRefusals(t *testing.T) {
 	defer srv.Close()
 	port := mustPort(t, srv.URL)
 
+	t.Run("address zone", func(t *testing.T) {
+		c, _ := tlsOneClickClient(t, srv)
+		err := c.PostOneClick(context.Background(), &url.URL{Scheme: "https", Host: "[::1%1]:" + port, Path: "/"})
+		if !errors.Is(err, ErrInvalidURL) {
+			t.Fatalf("err = %v, want ErrInvalidURL", err)
+		}
+	})
 	t.Run("http scheme", func(t *testing.T) {
 		c, _ := tlsOneClickClient(t, srv)
 		err := c.PostOneClick(context.Background(), &url.URL{Scheme: "http", Host: "127.0.0.1:" + port, Path: "/"})

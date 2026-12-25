@@ -99,7 +99,7 @@ func (c *Client) checkOneClickURL(u *url.URL) error {
 	if u.User != nil {
 		return fmt.Errorf("%w: user information is not allowed", ErrInvalidURL)
 	}
-	if u.Hostname() == "" || strings.IndexFunc(u.Host, unicode.IsControl) >= 0 {
+	if u.Hostname() == "" || strings.Contains(u.Hostname(), "%") || strings.IndexFunc(u.Host, unicode.IsControl) >= 0 {
 		return fmt.Errorf("%w: no host", ErrInvalidURL)
 	}
 	switch p := u.Port(); p {

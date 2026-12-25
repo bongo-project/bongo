@@ -113,16 +113,15 @@ func TestLocalSenderReportStillDeliveredLocallyAndSigned(t *testing.T) {
 	}
 }
 
-// A send-as identity on an external domain resolves to a local user, so
-// isLocal says local and its reports must reach the local inbox rather than be
-// mailed to that domain.
-func TestSendAsExternalAddressReportDeliveredLocally(t *testing.T) {
+// isLocal decides, not the domain: a report to an address it calls local is
+// never mailed out.
+func TestLocalAddressOnExternalDomainReportDeliveredLocally(t *testing.T) {
 	f := newExternalFixture(t, 5, 10, "me@gmail.test")
 	if err := f.bounce("me@gmail.test"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.q.msgs) != 0 {
-		t.Fatalf("report for a local user's send-as identity was relayed: %+v", f.q.msgs)
+		t.Fatalf("report for a local address was relayed: %+v", f.q.msgs)
 	}
 	if len(f.d.calls) != 1 || f.d.calls[0].recipients[0] != "me@gmail.test" {
 		t.Fatalf("not delivered locally: %+v", f.d.calls)
@@ -253,5 +252,42 @@ func TestRelayedReportWording(t *testing.T) {
 		if strings.Contains(raw, banned) {
 			t.Errorf("relayed report carries %q", banned)
 		}
+	}
+}
+
+// Anyone can cause a report to an external address and this server signs it, so
+// it quotes only what identifies the message. A local sender gets the whole.
+func TestExternalReportQuotesOnlyIdentifyingHeaders(t *testing.T) {
+	const evil = "http://phish.test/"
+	f := newExternalFixture(t, 5, 10, "alice@example.test")
+	hash, err := f.blobs.Put([]byte("From: \"Pay at " + evil + "\" <x@elsewhere.test>\r\nX-Text: " + evil + "\r\nSubject: Lunch\r\n " + evil + "\r\n" +
+		"Subject: " + evil + "\r\nMessage-ID: <m1@elsewhere.test>\r\nDate: " + strings.Repeat("9", 300) + evil + "\r\n\r\nBody " + evil + "\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(sender string) {
+		t.Helper()
+		if err := f.gen.GenerateDeliveredReport(&bongov1.OutboundMessage{SenderEmail: sender, BlobHash: hash, DsnRet: "FULL"}, []string{"bob@example.test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("x@elsewhere.test")
+	rc, err := f.blobs.Get(f.q.msgs[0].BlobHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	body, _ := io.ReadAll(rc)
+	if strings.Contains(string(body), evil) {
+		t.Errorf("the report repeats text the sender chose:\n%s", body)
+	}
+	for _, want := range []string{"Subject: Lunch\r\n", "Message-ID: <m1@elsewhere.test>\r\n", "text/rfc822-headers"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("the report lacks %q:\n%s", want, body)
+		}
+	}
+	report("alice@example.test")
+	if got := string(f.d.calls[0].data); !strings.Contains(got, "Body "+evil) {
+		t.Errorf("a local sender's RET=FULL report lacks the message:\n%s", got)
 	}
 }

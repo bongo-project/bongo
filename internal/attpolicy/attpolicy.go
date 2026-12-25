@@ -117,8 +117,7 @@ func Evaluate(raw []byte, p *Policy, strip bool, notice NoticeFunc) Result {
 	if p.Empty() {
 		return Result{}
 	}
-	w := &walker{raw: raw, pol: p, eol: detectEOL(raw)}
-	w.entity(0, len(raw), 1, true)
+	w := p.walk(raw, detectEOL(raw))
 	if w.complex {
 		return Result{Quarantine: true, Reason: ReasonComplex}
 	}
@@ -141,14 +140,33 @@ func Evaluate(raw []byte, p *Policy, strip bool, notice NoticeFunc) Result {
 	}
 	out := w.rewrite(notice)
 	// The rewrite must hold up under both parsers.
-	w2 := &walker{raw: out, pol: p, eol: w.eol}
-	w2.entity(0, len(out), 1, true)
+	w2 := p.walk(out, w.eol)
 	if w2.complex || w2.ambiguous || len(w2.spans) > 0 || p.parserFinds(out, w2.structured) {
 		res.Quarantine, res.Reason = true, ReasonUnchecked
 		return res
 	}
 	res.Out = out
 	return res
+}
+
+// walk examines raw. A line that starts with a boundary but goes on, or is
+// spelled in another letter case, separates parts for some readers and is text
+// for others. When there is one, the message is walked a second time taking
+// every such line for a delimiter, and is ambiguous if that reading holds a
+// blocked part the exact one does not.
+func (p *Policy) walk(raw []byte, eol string) *walker {
+	w := &walker{raw: raw, pol: p, eol: eol}
+	w.entity(0, len(raw), 1, true)
+	if !w.nearDelim || w.complex || w.ambiguous {
+		return w
+	}
+	loose := &walker{raw: raw, pol: p, eol: eol, loose: true}
+	loose.entity(0, len(raw), 1, true)
+	w.complex = loose.complex
+	w.ambiguous = loose.ambiguous || slices.ContainsFunc(loose.spans, func(s span) bool {
+		return !slices.ContainsFunc(w.spans, func(found span) bool { return s.start >= found.start && s.start < found.end })
+	})
+	return w
 }
 
 func detectEOL(raw []byte) string {
@@ -186,6 +204,10 @@ type walker struct {
 	// structure.
 	structured bool
 	hdrBytes   int
+	// nearDelim is set when a line starts with a boundary without being that
+	// delimiter; loose takes such lines for delimiters (see Policy.walk).
+	nearDelim bool
+	loose     bool
 }
 
 func (w *walker) rules() []string {
@@ -413,13 +435,18 @@ func (w *walker) multipart(bs, be int, boundary string, depth int) {
 			next = pos + nl + 1
 			line = w.raw[pos : pos+nl]
 		}
-		if bytes.HasPrefix(line, prefix) {
+		if len(line) >= len(prefix) && bytes.EqualFold(line[:len(prefix)], prefix) {
+			exact := bytes.HasPrefix(line, prefix)
 			rest := bytes.Trim(line[len(prefix):], " \t\r")
 			switch {
-			case len(rest) == 0:
+			case exact && len(rest) == 0:
 				ds = append(ds, delim{pos, next, false})
-			case bytes.Equal(rest, []byte("--")):
+			case exact && bytes.Equal(rest, []byte("--")):
 				ds = append(ds, delim{pos, next, true})
+			case w.loose:
+				ds = append(ds, delim{pos, next, false})
+			default:
+				w.nearDelim = true
 			}
 			if len(ds) > mimesafe.MaxParts {
 				w.complex = true

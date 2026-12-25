@@ -120,6 +120,12 @@ func resolveSlot(existing *bongov1.Event, rid string) (canonical string, slot ti
 	if !ok {
 		return "", time.Time{}, newInstanceError(http.StatusNotFound, "event not found")
 	}
+	return occurrenceSlot(occ)
+}
+
+// occurrenceSlot returns the canonical RECURRENCE-ID of an occurrence and the
+// instant it names.
+func occurrenceSlot(occ *bongov1.Event) (canonical string, slot time.Time, err error) {
 	canonical = occ.RecurrenceId
 	if len(canonical) == len("20060102") {
 		slot, err = time.ParseInLocation("20060102", canonical, time.UTC)

@@ -614,7 +614,7 @@ func TestTOTPChangesKeepTheCallingDeviceSignedIn(t *testing.T) {
 
 		rec := httptest.NewRecorder()
 		const b32 = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
-		e.h.setTOTPPendingCookie(rec, b32)
+		e.h.setTOTPPendingCookie(rec, b32, secUserA, profileEpoch(e.profile(t, secUserA)))
 		raw, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(b32)
 		r := httptest.NewRequest(http.MethodPost, "/settings/security/totp/confirm", strings.NewReader(url.Values{"code": {totpFor(t, raw)}}.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")

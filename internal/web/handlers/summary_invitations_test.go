@@ -7,6 +7,8 @@ import (
 	"time"
 
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
+
+	"github.com/bongo-project/bongo/internal/store"
 )
 
 // invitations is the HTML of the invitations section.
@@ -212,5 +214,48 @@ func TestSummaryUpcomingKeepsTheWeekAndOpenTasksOnly(t *testing.T) {
 		if strings.Contains(got, not) {
 			t.Errorf("lists %q", not)
 		}
+	}
+}
+
+// Anybody can mail an item with a known UID. It must not hide or replace the
+// invitation the organiser sent.
+func TestSummaryInvitationIsNotReplacedByAForgedOne(t *testing.T) {
+	const uid = "real@example.org"
+	real := icsOpts{uid: uid, summary: "Real title"}.build("REQUEST")
+	past := icsOpts{uid: uid, summary: "Forged", seq: 1000, start: "20200506T090000Z", end: "20200506T100000Z"}
+	retitled := icsOpts{uid: uid, summary: "Forged", seq: 1000}
+	otherOrg := icsOpts{uid: uid, summary: "Forged", seq: 1000, organiser: "mallory@evil.example"}
+	place := func(e *summaryEnv, ics string, organiser bool) {
+		t.Helper()
+		e.n++
+		if err := e.inbox.Place(quotaUser, store.ScheduleItemID(fmt.Sprint(e.n), "example.org", organiser), []byte(ics)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name     string
+		vouched  bool // the real one
+		ics      string
+		byOrg    bool // the later one
+		wantReal bool
+	}{
+		{"ended", true, past.build("REQUEST"), false, true},
+		{"ended, neither vouched for", false, past.build("REQUEST"), false, true},
+		{"other title", true, retitled.build("REQUEST"), false, true},
+		{"cancel by another organiser", true, otherOrg.build("CANCEL"), true, true},
+		{"cancel by the organiser", true, icsOpts{uid: uid, seq: 1}.build("CANCEL"), true, false},
+		{"moved into the past by the organiser", true, past.build("REQUEST"), true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSummaryEnv(t)
+			place(e, real, tt.vouched)
+			place(e, tt.ics, tt.byOrg)
+			if got := e.listed(t, "Real title"); got != tt.wantReal {
+				t.Errorf("real invitation listed = %v, want %v", got, tt.wantReal)
+			}
+			if e.listed(t, "Forged") {
+				t.Error("the forged one is listed")
+			}
+		})
 	}
 }

@@ -93,13 +93,14 @@ func (a *LocalAuth) verifyPassword(profile *bongov1.UserProfile, password string
 	return &entry, nil
 }
 
-// VerifyAccountPassword reports whether password is the account password of
-// profile: the stored hash for a local account, a directory bind for a
-// directory account. Re-authentication (enrolling 2FA, creating an app
-// password) uses it so directory users can do both.
-func (a *LocalAuth) VerifyAccountPassword(profile *bongov1.UserProfile, password string) bool {
+// VerifyAccountPassword returns nil when password is the account password of
+// profile, and ErrBusy when the node could not check it now: the stored hash for
+// a local account, a directory bind for a directory account. Re-authentication
+// (enrolling 2FA, creating an app password) uses it so directory users can do
+// both.
+func (a *LocalAuth) VerifyAccountPassword(profile *bongov1.UserProfile, password string) error {
 	_, err := a.verifyPassword(profile, password)
-	return err == nil
+	return err
 }
 
 // DirectoryState is the directory's current view of a directory account.

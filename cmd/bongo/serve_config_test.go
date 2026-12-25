@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+
+	"github.com/bongo-project/bongo/internal/config"
 )
 
 func TestLoadServeConfig(t *testing.T) {
@@ -106,5 +108,26 @@ func TestLoadServeConfigReturnsFileStamp(t *testing.T) {
 	}
 	if stamp.Size != st.Size() || stamp.Size == 0 {
 		t.Errorf("stamp size = %d, want %d", stamp.Size, st.Size())
+	}
+}
+
+func TestCheckDevExposure(t *testing.T) {
+	for _, tt := range []struct {
+		role, bind, password string
+		ok                   bool
+	}{
+		{"dev", "127.0.0.1", "", true},
+		{"dev", "::1", "", true},
+		{"dev", "0.0.0.0", "", false},
+		{"dev", "", "", false},
+		{"dev", "192.0.2.1", "", false},
+		{"dev", "0.0.0.0", "my own", true},
+		{"server", "0.0.0.0", "", true},
+	} {
+		cfg := config.Defaults()
+		cfg.Server.Role, cfg.Server.BindAddr = tt.role, tt.bind
+		if err := checkDevExposure(cfg, tt.password); (err == nil) != tt.ok {
+			t.Errorf("role %s on %q, own password %v: %v, want accepted: %v", tt.role, tt.bind, tt.password != "", err, tt.ok)
+		}
 	}
 }

@@ -29,6 +29,10 @@ const (
 // AddressKindGroup is the AddressRecord kind of a distribution group.
 const AddressKindGroup = "group"
 
+// AddressKindIdentity is the AddressRecord kind of a send-as identity: an
+// address on a domain hosted elsewhere that a user proved they can read.
+const AddressKindIdentity = "identity"
+
 // Group posting policies.
 const (
 	GroupPolicyAnyone  = "anyone"

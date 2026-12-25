@@ -349,7 +349,7 @@ func (h *ComposeHandler) ReplyList(w http.ResponseWriter, r *http.Request) {
 // and its envelope once, works out the recipients and renders the composer.
 func (h *ComposeHandler) serveReply(w http.ResponseWriter, r *http.Request, toList bool) {
 	userID, replyEmail := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))
@@ -508,7 +508,7 @@ func (h *ComposeHandler) isOwnAddress(userID, primary, addr string) bool {
 // Forward renders the forward form.
 func (h *ComposeHandler) Forward(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))
@@ -819,7 +819,6 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// log steps to read; the quota pass below narrows it.
 	directUsers := h.localUserSet(localRecipients)
 	members, _ := pickMembers(expanded, directUsers, nil)
-	groupIDs := groupIDsOf(expanded)
 
 	// Serialise submissions of this send ID in this process, then read which
 	// steps are already recorded. A record made for different content (the
@@ -1050,7 +1049,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	if err := h.journalMessage(r.Context(), journalSend{
 		userID: userID, sendID: sendID, from: fromAddr, raw: deliveredMsg, rawHash: rawHash, split: len(layout) > 0,
 		local: append(slices.Clone(localRecipients), memberAddrs(members)...), external: externalRecipients,
-		groups: groupAddrs(groupRecipients), log: lg,
+		groups: groupAddrs(groupRecipients), groupMembers: journalMembers(expanded, members), log: lg,
 	}); err != nil {
 		h.logger.Error("web: journaling failed, send refused", "user", userID, "error", err)
 		composeError(w, r, "compose.errTryLater", http.StatusServiceUnavailable)
@@ -1122,11 +1121,11 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Member copies of a group. They name a second blob, the message with the
-	// loop header in front, shared by every member; the Sent copy and the
+	// loop header in front (see stampMembers); the Sent copy and the
 	// external relay keep the original. Spool writes and markers are as for a
 	// direct recipient: at-least-once, not atomic, up to the group size.
 	if pendingMembers && len(members) > 0 {
-		memberHash, err := h.putStamped(localMsg, groupIDs)
+		memberHashes, err := h.stampMembers(localMsg, expanded, members)
 		if err != nil {
 			composeError(w, r, "compose.errStoreMessage", http.StatusInternalServerError)
 			return
@@ -1136,7 +1135,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 			if stepDone[step] {
 				continue
 			}
-			env := localEnvelope(memberEnvID(userID, sendID, m.addr), userID, fromAddr, m.addr, memberHash)
+			env := localEnvelope(memberEnvID(userID, sendID, m.addr), userID, fromAddr, m.addr, memberHashes[m.userID])
 			if err := h.spool.Enqueue(env); err != nil {
 				h.logger.Warn("groups: failed to spool member copy", "user", m.userID, "guid", guid, "error", err)
 				composeError(w, r, "compose.errLocalCopy", http.StatusInternalServerError)
@@ -1431,7 +1430,7 @@ func (h *ComposeHandler) SaveDraft(w http.ResponseWriter, r *http.Request) {
 // GET /compose/draft/{mailbox}/{uid}.
 func (h *ComposeHandler) EditDraft(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
-	mailbox := decodeMailbox(chi.URLParam(r, "mailbox"))
+	mailbox := pathParam(r, "mailbox")
 	uid, _ := strconv.ParseUint(chi.URLParam(r, "uid"), 10, 32)
 
 	msg, _ := h.mailboxes.GetMessage(userID, mailbox, uint32(uid))

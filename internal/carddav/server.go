@@ -15,6 +15,7 @@ import (
 	"github.com/emersion/go-webdav/carddav"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/store"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
@@ -306,6 +307,8 @@ func defaultAddressBook(userID string) carddav.AddressBook {
 		Path:        bookPath(userID, store.DefaultAddressBookID),
 		Name:        "Contacts",
 		Description: "Personal contacts",
+
+		MaxResourceSize: davlimit.MaxObjectBytes,
 	}
 }
 
@@ -314,6 +317,8 @@ func toDAVAddressBook(userID string, ab *bongov1.AddressBook) carddav.AddressBoo
 		Path:        bookPath(userID, ab.Id),
 		Name:        ab.Name,
 		Description: ab.Description,
+
+		MaxResourceSize: davlimit.MaxObjectBytes,
 	}
 }
 
@@ -470,6 +475,9 @@ func (b *Backend) GetAddressObject(ctx context.Context, path string, req *cardda
 		return nil, webdav.NewHTTPError(http.StatusNotFound, errors.New("contact not found"))
 	}
 
+	if err := davlimit.Charge(ctx, davlimit.Cost(contact.VcardRaw)); err != nil {
+		return nil, err
+	}
 	return contactToAddressObject(t.user, t.seg, contact)
 }
 
@@ -486,29 +494,80 @@ func (b *Backend) ListAddressObjects(ctx context.Context, path string, req *card
 		return b.directoryObjects(ctx, t)
 	}
 
-	contacts, _, err := b.contacts.ListByBook(t.keyOwner, t.bookID, 0, 0)
-	if err != nil {
-		return nil, fmt.Errorf("listing contacts: %w", err)
-	}
+	return b.collect(ctx, t, nil)
+}
 
+// collect returns the contacts of the book t names that match query, or all of
+// them for a nil query. It holds one stored record at a time, and an object
+// keeps its card only when the answer carries it. Every object returned is
+// charged to the request (internal/davlimit).
+func (b *Backend) collect(ctx context.Context, t *bookTarget, query *carddav.AddressBookQuery) ([]carddav.AddressObject, error) {
+	wantData := davlimit.WantsData(ctx)
 	var objects []carddav.AddressObject
-	for _, c := range contacts {
-		obj, err := contactToAddressObject(t.user, t.seg, c)
-		if err != nil {
-			continue
+	err := b.contacts.EachInBook(ctx, t.keyOwner, t.bookID, func(c *bongov1.Contact) error {
+		if query != nil && query.Limit > 0 && len(objects) >= query.Limit {
+			return errEnough
+		}
+		var obj *carddav.AddressObject
+		if wantData || query != nil {
+			var err error
+			if obj, err = contactToAddressObject(t.user, t.seg, c); err != nil {
+				return nil
+			}
+		} else {
+			obj = addressObject(t.user, t.seg, c, nil)
+		}
+		if query != nil {
+			// The limit is applied above, over the matches.
+			one := *query
+			one.Limit = 0
+			match, err := carddav.Filter(&one, []carddav.AddressObject{*obj})
+			if err != nil {
+				return err
+			}
+			if len(match) == 0 {
+				return nil
+			}
+			obj = &match[0]
+		}
+		var cost int64
+		if wantData {
+			cost = davlimit.Cost(c.VcardRaw)
+		} else {
+			obj.Card = nil
+		}
+		if err := davlimit.Charge(ctx, cost); err != nil {
+			return err
 		}
 		objects = append(objects, *obj)
+		return nil
+	})
+	if err != nil && !errors.Is(err, errEnough) {
+		return nil, fmt.Errorf("listing contacts: %w", err)
 	}
 	return objects, nil
 }
 
+// errEnough ends a listing at the limit of its query.
+var errEnough = errors.New("enough")
+
 // QueryAddressObjects handles search queries against contacts.
 func (b *Backend) QueryAddressObjects(ctx context.Context, path string, query *carddav.AddressBookQuery) ([]carddav.AddressObject, error) {
-	objects, err := b.ListAddressObjects(ctx, path, &query.DataRequest)
+	t, err := b.resolveBook(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	return carddav.Filter(query, objects)
+	if t.object != "" {
+		return nil, notFound("not found")
+	}
+	if t.directory {
+		objects, err := b.directoryObjects(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		return carddav.Filter(query, objects)
+	}
+	return b.collect(ctx, t, query)
 }
 
 // PutAddressObject creates or updates a contact from a vCard. The book is
@@ -558,6 +617,9 @@ func (b *Backend) PutAddressObject(ctx context.Context, path string, card vcard.
 
 	// Check if contact exists (update vs create).
 	existing, _ := b.contacts.Get(userID, guid)
+	if existing == nil && !store.ValidObjectName(guid) {
+		return nil, webdav.NewHTTPError(http.StatusBadRequest, errors.New("this object name cannot be used"))
+	}
 	if existing != nil && store.ContactBook(existing) != bookID {
 		if t.shared {
 			// The same answer a read share gets: a recipient learns nothing
@@ -673,17 +735,22 @@ func contactToAddressObject(userID, seg string, c *bongov1.Contact) (*carddav.Ad
 		}
 	}
 
+	return addressObject(userID, seg, c, card), nil
+}
+
+// addressObject describes a contact; card is nil when only its path, time and
+// ETag are needed.
+func addressObject(userID, seg string, c *bongov1.Contact, card vcard.Card) *carddav.AddressObject {
 	modTime := time.Unix(c.UpdatedAt, 0)
 	if c.UpdatedAt == 0 {
 		modTime = time.Unix(c.CreatedAt, 0)
 	}
-
 	return &carddav.AddressObject{
 		Path:    objectPath(userID, seg, c.Guid),
 		Card:    card,
 		ModTime: modTime,
 		ETag:    store.ContentETagValue(c.VcardRaw, c.UpdatedAt),
-	}, nil
+	}
 }
 
 // guidFromPath extracts the GUID from a CardDAV path.

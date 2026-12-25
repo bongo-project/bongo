@@ -274,3 +274,38 @@ func TestCanSendAsOwnExcludesSharedMembership(t *testing.T) {
 		t.Errorf("CanSendAs(support@) = %v, %v; want true", ok, err)
 	}
 }
+
+// A claim on an address ends when its domain is hosted here, for the holder
+// and for the members of a shared inbox that holds it.
+func TestIdentityEndsWhenItsDomainIsHosted(t *testing.T) {
+	as := newAddressTestEnv(t)
+	seedSendAsRecords(t, as)
+	seedSendAsProfiles(t, as)
+	if err := as.Put("desk@gmail.com", &bongov1.AddressRecord{UserId: "u-support", Kind: AddressKindIdentity, CanSend: true, Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Put("granted@gmail.com", &bongov1.AddressRecord{UserId: testutil.SendAsUserID, Kind: "alias", CanSend: true, Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want map[string]bool) {
+		t.Helper()
+		for addr, w := range want {
+			if got, err := CanSendAs(as, testutil.SendAsUserID, testutil.SendAsPrimary, addr); err != nil || got != w {
+				t.Errorf("CanSendAs(%s) = %v, %v; want %v", addr, got, err, w)
+			}
+		}
+	}
+	check(map[string]bool{"verified@gmail.com": true, "desk@gmail.com": true, "granted@gmail.com": true})
+	if err := as.pebble.Set([]byte("/system/domain/gmail.com"), []byte("enabled")); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]bool{"verified@gmail.com": false, "desk@gmail.com": false, "granted@gmail.com": true})
+
+	n, err := DeleteDomainIdentities(as.pebble, as, "Gmail.com")
+	if err != nil || n != 4 {
+		t.Errorf("DeleteDomainIdentities = %d, %v; want 4", n, err)
+	}
+	if _, ok, _ := as.Get("granted@gmail.com"); !ok {
+		t.Error("an alias was deleted with the identities")
+	}
+}

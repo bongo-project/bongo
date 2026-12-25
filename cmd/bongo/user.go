@@ -3,20 +3,21 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 
 	"github.com/spf13/cobra"
 
-	"github.com/bongo-project/bongo/internal/security"
+	"github.com/bongo-project/bongo/internal/secretinput"
 	"github.com/bongo-project/bongo/internal/store"
 )
 
 var (
 	userEmail         string
 	userPassword      string
+	userPasswordFile  string
 	userHTTPAddr      string
 	userSessionSecret string
 	userAdmin         bool
@@ -61,14 +62,13 @@ func init() {
 	userCmd.AddCommand(userListCmd)
 
 	userCreateCmd.Flags().StringVar(&userEmail, "email", "", "User email address (required)")
-	userCreateCmd.Flags().StringVar(&userPassword, "password", "", "User password (required)")
+	userCreateCmd.Flags().StringVar(&userPasswordFile, "password-file", "", "File with the password of the new user, or - for standard input (default: ask for it)")
+	userCreateCmd.Flags().StringVar(&userPassword, "password", "", "User password")
+	deprecateSecretFlag(userCreateCmd.Flags(), "password", "leave it out to be asked, or use --password-file")
 	userCreateCmd.Flags().StringVar(&userHTTPAddr, "http-addr", "http://127.0.0.1:8081", "URL of the running node's control listener (server.control_addr)")
-	userCreateCmd.Flags().StringVar(&userSessionSecret, "session-secret", "", "web.session_secret of the node, required to authenticate the internal request (falls back to BONGO_WEB_SESSION_SECRET)")
+	addSessionSecretFlags(userCreateCmd.Flags(), &userSessionSecret)
 	userCreateCmd.Flags().BoolVar(&userAdmin, "admin", false, "Grant the new user administrator privileges")
 	if err := userCreateCmd.MarkFlagRequired("email"); err != nil {
-		panic(err)
-	}
-	if err := userCreateCmd.MarkFlagRequired("password"); err != nil {
 		panic(err)
 	}
 
@@ -76,7 +76,7 @@ func init() {
 
 	userReset2FACmd.Flags().StringVar(&userEmail, "email", "", "Primary address of the account (required)")
 	userReset2FACmd.Flags().StringVar(&userHTTPAddr, "http-addr", "http://127.0.0.1:8081", "URL of the running node's control listener (server.control_addr)")
-	userReset2FACmd.Flags().StringVar(&userSessionSecret, "session-secret", "", "web.session_secret of the node, required to authenticate the internal request (falls back to BONGO_WEB_SESSION_SECRET)")
+	addSessionSecretFlags(userReset2FACmd.Flags(), &userSessionSecret)
 	if err := userReset2FACmd.MarkFlagRequired("email"); err != nil {
 		panic(err)
 	}
@@ -86,9 +86,19 @@ func init() {
 }
 
 func runUserCreate(cmd *cobra.Command, args []string) error {
+	password, err := secretinput.Source{
+		Name: "password", Value: userPassword, File: userPasswordFile,
+		Prompt: "Password for " + userEmail, Confirm: true,
+	}.Read()
+	if err != nil {
+		return err
+	}
+	if password == "" {
+		return errors.New("no password given: use --password-file, or run the command in a terminal to be asked")
+	}
 	status, respBody, err := postControl("/internal/user/create", map[string]any{
 		"email":    userEmail,
-		"password": userPassword,
+		"password": password,
 		"admin":    userAdmin,
 	})
 	if err != nil {
@@ -151,18 +161,13 @@ func postControl(path string, payload any) (int, []byte, error) {
 		return 0, nil, fmt.Errorf("encoding request: %w", err)
 	}
 
-	secret := userSessionSecret
-	if secret == "" {
-		secret = os.Getenv("BONGO_WEB_SESSION_SECRET")
-	}
-
 	req, err := http.NewRequest(http.MethodPost, userHTTPAddr+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, fmt.Errorf("building request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if secret != "" {
-		security.SignInternalRequest(req, []byte(secret))
+	if err := signControl(req, userSessionSecret); err != nil {
+		return 0, nil, err
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -172,7 +177,7 @@ func postControl(path string, payload any) (int, []byte, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return 0, nil, fmt.Errorf("server returned 401 Unauthorized: pass --session-secret (or set BONGO_WEB_SESSION_SECRET) matching the node's web.session_secret")
+		return 0, nil, errControlUnauthorized
 	}
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {

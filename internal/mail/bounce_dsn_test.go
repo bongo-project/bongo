@@ -17,7 +17,7 @@ func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard
 // messageOfLen returns a message of exactly n bytes: a short header block, the
 // marker, then padding lines far below the 998-octet limit.
 func messageOfLen(n int) string {
-	head := "From: alice@example.test\r\nTo: bob@external.com\r\nSubject: sized\r\n\r\n" + copyBodyMarker + "\r\n"
+	head := "From: alice@example.test\r\nTo: bob@external.example\r\nSubject: sized\r\n\r\n" + copyBodyMarker + "\r\n"
 	rest := n - len(head)
 	var b strings.Builder
 	b.WriteString(head)
@@ -89,7 +89,7 @@ func TestReturnContentByRET(t *testing.T) {
 			bs, hash := putBlob(t, messageOfLen(tt.size))
 			msg := &bongov1.OutboundMessage{
 				SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: tt.ret,
-				Recipients: []string{"bob@external.com"},
+				Recipients: []string{"bob@external.example"},
 			}
 			out, d := reportFor(t, bs, msg, reportFailed, "550 5.1.1 user unknown")
 			full := strings.Contains(out, "Content-Type: message/rfc822")
@@ -123,7 +123,7 @@ func TestReturnContentByRET(t *testing.T) {
 }
 
 func TestReturnFullFallsBackToHeaders(t *testing.T) {
-	head := "From: alice@example.test\r\nTo: bob@external.com\r\nSubject: sized\r\n\r\n"
+	head := "From: alice@example.test\r\nTo: bob@external.example\r\nSubject: sized\r\n\r\n"
 	tests := []struct {
 		name string
 		body string
@@ -134,7 +134,7 @@ func TestReturnFullFallsBackToHeaders(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			bs, hash := putBlob(t, head+tt.body)
-			msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.com"}}
+			msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.example"}}
 			out, _ := reportFor(t, bs, msg, reportFailed, "550 5.1.1 no")
 			if strings.Contains(out, "message/rfc822") || strings.Contains(out, copyBodyMarker) {
 				t.Error("unsafe original was attached")
@@ -147,7 +147,7 @@ func TestReturnFullFallsBackToHeaders(t *testing.T) {
 
 	// A line of exactly 998 octets is fine.
 	bs, hash := putBlob(t, head+strings.Repeat("y", 998)+"\r\n"+copyBodyMarker+"\r\n")
-	msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.com"}}
+	msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.example"}}
 	if out, _ := reportFor(t, bs, msg, reportFailed, "550 5.1.1 no"); !strings.Contains(out, "message/rfc822") {
 		t.Error("998-octet line should still be attached")
 	}
@@ -167,7 +167,7 @@ func TestAttachableOriginalRefusesBoundaryLine(t *testing.T) {
 
 func TestReturnFullNonASCIIUses8bit(t *testing.T) {
 	bs, hash := putBlob(t, "From: a@example.test\r\nSubject: s\r\n\r\ncafé "+copyBodyMarker+"\r\n")
-	msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.com"}}
+	msg := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, DsnRet: "FULL", Recipients: []string{"bob@external.example"}}
 	out, _ := reportFor(t, bs, msg, reportFailed, "550 5.1.1 no")
 	i := strings.Index(out, "Content-Type: message/rfc822")
 	if i < 0 {
@@ -233,7 +233,7 @@ func TestReturnFullSplitRecordSize(t *testing.T) {
 				t.Fatal(err)
 			}
 			msg := &bongov1.OutboundMessage{
-				SenderEmail: "alice@example.test", BlobHash: skel, DsnRet: "FULL", Recipients: []string{"bob@external.com"},
+				SenderEmail: "alice@example.test", BlobHash: skel, DsnRet: "FULL", Recipients: []string{"bob@external.example"},
 				Attachments: []*bongov1.BlobRef{{Hash: attHash, Size: int64(len(att))}},
 				Layout: []*bongov1.MessageSegment{
 					{Kind: bongov1.MessageSegment_LITERAL, Length: int64(len(head))},
@@ -256,21 +256,21 @@ func TestReportOriginalFields(t *testing.T) {
 	bs, hash := putBlob(t, messageOfLen(600))
 	msg := &bongov1.OutboundMessage{
 		SenderEmail: "alice@example.test", BlobHash: hash,
-		Recipients: []string{"bob@external.com", "Carol@External.com", "dave@external.com"},
+		Recipients: []string{"bob@external.example", "Carol@External.example", "dave@external.example"},
 		DsnEnvid:   "envelope id+1",
 		RecipientDsn: []*bongov1.RecipientDSN{
-			{Address: "bob@external.com", OrcptType: "rfc822", Orcpt: "bob.original@else.example"},
-			{Address: "carol@external.com", OrcptType: "utf-8", Orcpt: "jürgen+x@else.example"},
+			{Address: "bob@external.example", OrcptType: "rfc822", Orcpt: "bob.original@else.example"},
+			{Address: "carol@external.example", OrcptType: "utf-8", Orcpt: "jürgen+x@else.example"},
 		},
 	}
 	out, _ := reportFor(t, bs, msg, reportFailed, "550 5.1.1 no")
 	for _, want := range []string{
 		"Reporting-MTA: dns; example.test\r\nOriginal-Envelope-Id: envelope id+1\r\n\r\n",
-		"Original-Recipient: rfc822; bob.original@else.example\r\nFinal-Recipient: rfc822; bob@external.com\r\n",
+		"Original-Recipient: rfc822; bob.original@else.example\r\nFinal-Recipient: rfc822; bob@external.example\r\n",
 		// The ASCII letters of the UTF-8 address are written literally; only
 		// the non-ASCII character and the reserved '+' are escaped. Carol's
 		// record is found although the recipient list has a different case.
-		"Original-Recipient: utf-8; j\\x{FC}rgen\\x{2B}x@else.example\r\nFinal-Recipient: rfc822; Carol@External.com\r\n",
+		"Original-Recipient: utf-8; j\\x{FC}rgen\\x{2B}x@else.example\r\nFinal-Recipient: rfc822; Carol@External.example\r\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
@@ -290,7 +290,7 @@ func TestReportOriginalFields(t *testing.T) {
 	}
 
 	// No parameters: neither field appears (the pre-DSN report).
-	plain := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, Recipients: []string{"bob@external.com"}}
+	plain := &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, Recipients: []string{"bob@external.example"}}
 	out, _ = reportFor(t, bs, plain, reportFailed, "550 5.1.1 no")
 	if strings.Contains(out, "Original-Envelope-Id") || strings.Contains(out, "Original-Recipient") {
 		t.Error("Original-* fields without DSN parameters")
@@ -300,7 +300,7 @@ func TestReportOriginalFields(t *testing.T) {
 func TestReportKinds(t *testing.T) {
 	bs, hash := putBlob(t, messageOfLen(600))
 	base := func() *bongov1.OutboundMessage {
-		return &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, Recipients: []string{"bob@external.com"}}
+		return &bongov1.OutboundMessage{SenderEmail: "alice@example.test", BlobHash: hash, Recipients: []string{"bob@external.example"}}
 	}
 	tests := []struct {
 		name         string
@@ -392,5 +392,58 @@ func TestAttachableOriginalLimitAfterCRLF(t *testing.T) {
 	small := []byte("Subject: x\n\nhello\n")
 	if _, ok := attachableOriginal(small, "b"); !ok {
 		t.Error("a small original was refused")
+	}
+}
+
+// The sender of a forwarded message is not told where it was forwarded to.
+func TestReportForAForwardHidesTheTarget(t *testing.T) {
+	const target = "private@elsewhere.example"
+	bs, err := store.NewBlobStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bs.Put([]byte("From: out@remote.example\r\nTo: alice@example.test\r\nSubject: hi\r\nMessage-ID: <1@remote.example>\r\nX-Loop: " + target + "\r\n\r\nbody text\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "550 5.7.1 <" + target + ">: rejected"
+	for _, recorded := range []bool{true, false} {
+		msg := &bongov1.OutboundMessage{
+			Id: "f", SenderEmail: "srs0=x@example.test", Recipients: []string{target}, BlobHash: hash, DsnRet: "FULL",
+			Origin: bongov1.OutboundOrigin_OUTBOUND_ORIGIN_FORWARD, SenderAuthenticated: true,
+		}
+		want := "undisclosed-recipient@example.test"
+		if recorded {
+			want = "alice@example.test"
+			msg.RecipientDsn = []*bongov1.RecipientDSN{{Address: target, OrcptType: "rfc822", Orcpt: want}}
+		}
+		d := &recordingDeliverer{}
+		gen := NewBounceGenerator(d, bs, quietLogger(), "example.test", nil)
+		for name, send := range map[string]func() error{
+			"failed":  func() error { return gen.GenerateAndDeliver(msg, []string{target}, reason) },
+			"delayed": func() error { return gen.GenerateDelayReport(msg, []string{target}, reason, time.Now()) },
+			"relayed": func() error { return gen.GenerateRelayedReport(msg, []string{target}) },
+		} {
+			d.calls = nil
+			if err := send(); err != nil {
+				t.Fatal(err)
+			}
+			got := string(d.calls[0].data)
+			if strings.Contains(got, "elsewhere") || strings.Contains(got, "body text") || !strings.Contains(got, "Final-Recipient: rfc822; "+want) {
+				t.Errorf("%s, recorded %v:\n%s", name, recorded, got)
+			}
+			if name == "failed" && !strings.Contains(got, "Status: 5.7.1") {
+				t.Errorf("the status is lost:\n%s", got)
+			}
+		}
+	}
+	// Any other sender chose the recipient and gets the server's words.
+	d := &recordingDeliverer{}
+	msg := &bongov1.OutboundMessage{Id: "l", SenderEmail: "alice@example.test", Recipients: []string{target}, BlobHash: hash}
+	if err := NewBounceGenerator(d, bs, quietLogger(), "example.test", nil).GenerateAndDeliver(msg, []string{target}, reason); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(d.calls[0].data), "Final-Recipient: rfc822; "+target) {
+		t.Error("a local sender's report does not name the recipient")
 	}
 }

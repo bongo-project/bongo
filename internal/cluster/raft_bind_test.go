@@ -74,22 +74,6 @@ func startRaftWith(t *testing.T, cfg *config.Config) (*RaftNode, error) {
 	return NewRaftNode(cfg, ps, bs, mm, logger)
 }
 
-func TestNewRaftNodeServerLoopbackAdvertiseBindsLoopback(t *testing.T) {
-	ext := nonLoopbackIPv4()
-	if ext == "" {
-		t.Skip("no non-loopback IPv4 interface")
-	}
-	port := freePort(t)
-	startServerRaft(t, "127.0.0.1", port)
-
-	if !dialable(net.JoinHostPort("127.0.0.1", strconv.Itoa(port))) {
-		t.Fatal("raft not reachable on loopback")
-	}
-	if dialable(net.JoinHostPort(ext, strconv.Itoa(port))) {
-		t.Errorf("raft transport reachable on %s although advertise address is loopback", ext)
-	}
-}
-
 // server.bind_addr is 0.0.0.0 here; raft must still listen on the advertise
 // address only, so loopback must not answer.
 func TestNewRaftNodeServerRoutableAdvertiseIgnoresServerBind(t *testing.T) {
@@ -132,33 +116,39 @@ func TestNewRaftNodeClusterBindAddrOverridesAdvertise(t *testing.T) {
 	}
 }
 
-// Production shape: one node, loopback advertise, a mail certificate in
-// cluster.tls and no CA file. It must keep starting, over TLS.
-func TestNewRaftNodeSingleNodeCertWithoutCAStarts(t *testing.T) {
+// A single node opens no raft port, whatever cluster.tls holds: any program on
+// the computer could write to the store through it. The mail certificate that
+// production has in cluster.tls, without a CA file or not there yet, must not
+// stop the start.
+func TestNewRaftNodeSingleNodeOpensNoPort(t *testing.T) {
 	ca := newTestCA(t, "Mail CA")
-	port := freePort(t)
-	cfg := peeredConfig(t, "127.0.0.1", port)
-	cfg.Cluster.TLS.CertFile, cfg.Cluster.TLS.KeyFile, _ = ca.writeNodeFiles(t, "127.0.0.1")
-	node, err := startRaftWith(t, cfg)
-	if err != nil {
-		t.Fatalf("single node with cert and no ca_file must start: %v", err)
+	cert, key, _ := ca.writeNodeFiles(t, "127.0.0.1")
+	for _, tt := range []struct{ name, cert, key string }{
+		{"no certificate", "", ""},
+		{"certificate without a CA file", cert, key},
+		{"certificate not there yet", filepath.Join(t.TempDir(), "absent.pem"), filepath.Join(t.TempDir(), "absent.key")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port := freePort(t)
+			cfg := peeredConfig(t, "127.0.0.1", port)
+			cfg.Cluster.TLS.CertFile, cfg.Cluster.TLS.KeyFile = tt.cert, tt.key
+			node, err := startRaftWith(t, cfg)
+			if err != nil {
+				t.Fatalf("NewRaftNode: %v", err)
+			}
+			defer node.Shutdown()
+			if _, err := node.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("no leader: %v", err)
+			}
+			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+			if dialable(addr) {
+				t.Error("a single node opened its raft port")
+			}
+			// The address is part of the persisted configuration, which an
+			// upgraded node reads back.
+			if got := string(node.Transport.LocalAddr()); got != addr {
+				t.Errorf("raft address = %q, want %q", got, addr)
+			}
+		})
 	}
-	defer node.Shutdown()
-	if !dialable(net.JoinHostPort("127.0.0.1", strconv.Itoa(port))) {
-		t.Fatal("raft not reachable on loopback")
-	}
-}
-
-// A single node with a not-yet-provisioned cert keeps today's loopback-only
-// plaintext fallback.
-func TestNewRaftNodeSingleNodeMissingCertFallsBack(t *testing.T) {
-	port := freePort(t)
-	cfg := peeredConfig(t, "127.0.0.1", port)
-	cfg.Cluster.TLS.CertFile = filepath.Join(t.TempDir(), "absent.pem")
-	cfg.Cluster.TLS.KeyFile = filepath.Join(t.TempDir(), "absent.key")
-	node, err := startRaftWith(t, cfg)
-	if err != nil {
-		t.Fatalf("single node with missing cert must still start: %v", err)
-	}
-	defer node.Shutdown()
 }

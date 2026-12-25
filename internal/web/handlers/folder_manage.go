@@ -108,7 +108,10 @@ func (h *FolderShareHandler) CreateFolder(w http.ResponseWriter, r *http.Request
 		folderError(w, r, "folders.errExists", http.StatusConflict)
 		return
 	}
-	if err := h.mailboxes.CreateMailbox(userID, name); err != nil {
+	if err := h.mailboxes.CreateMailbox(userID, name); errors.Is(err, store.ErrTooManyMailboxes) {
+		folderError(w, r, "folders.errTooMany", http.StatusConflict)
+		return
+	} else if err != nil {
 		slog.Warn("folders: create failed", "user", userID, "folder", name, "error", err)
 		folderError(w, r, "folders.errCreateFailed", http.StatusInternalServerError)
 		return

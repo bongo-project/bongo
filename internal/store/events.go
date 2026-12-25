@@ -167,6 +167,7 @@ func (s *EventStore) ListByDateRangeChecked(userID string, start, end int64, cal
 	}
 	defer iter.Close()
 
+	left := listCloneCap
 	for iter.Next() {
 		val, err := iter.Value()
 		if err != nil {
@@ -193,7 +194,7 @@ func (s *EventStore) ListByDateRangeChecked(userID string, start, end int64, cal
 		// better failure. A series over the expander's limits is shown the
 		// same way.
 		if event.Rrule != "" {
-			expanded, err := ExpandRecurrence(&event, start, end)
+			expanded, err := expandWithin(&event, start, end, &left)
 			if err == nil {
 				events = append(events, expanded...)
 				continue

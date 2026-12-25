@@ -38,6 +38,9 @@ type Rcpt struct {
 	Address string
 	UserID  string
 	Domain  string
+	// GroupDomains are the domains of the groups the recipient is reached
+	// through, empty for one the sender addressed.
+	GroupDomains []string
 }
 
 // Report is one journal report to write: the domain it belongs to, its
@@ -94,7 +97,7 @@ func Plan(sender Identity, rcpts []Rcpt, settings func(domain string) (*bongov1.
 
 		var listed []string
 		seen := map[string]bool{}
-		allInside := true
+		allInside, hidden := true, false
 		for _, r := range rcpts {
 			if set.UserId != "" && r.UserID == set.UserId {
 				continue
@@ -108,6 +111,12 @@ func Plan(sender Identity, rcpts []Rcpt, settings func(domain string) (*bongov1.
 				if !senderInside {
 					continue
 				}
+				// The members of another domain's group are that domain's
+				// business. The report names the group.
+				if len(r.GroupDomains) > 0 && !slices.Contains(r.GroupDomains, d) {
+					hidden = true
+					continue
+				}
 			}
 			key := strings.ToLower(r.Address)
 			if seen[key] {
@@ -116,7 +125,7 @@ func Plan(sender Identity, rcpts []Rcpt, settings func(domain string) (*bongov1.
 			seen[key] = true
 			listed = append(listed, r.Address)
 		}
-		if len(listed) == 0 {
+		if len(listed) == 0 && !hidden {
 			continue
 		}
 		dir := DirectionInbound

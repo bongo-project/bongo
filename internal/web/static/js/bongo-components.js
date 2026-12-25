@@ -833,6 +833,8 @@ document.addEventListener('alpine:init', () => {
     bulkTagInput: '',
     // Folder chosen in a search's bulk Move select.
     bulkMoveTo: '',
+    // moving is set while a move request is under way.
+    moving: false,
     bulkTagTrigger: null,
 
     // allResults is set when the user chose every search result across all
@@ -981,25 +983,50 @@ document.addEventListener('alpine:init', () => {
 
     // bulkMove moves the selection to the folder chosen in the bulk Move select.
     // The select is reset either way, so choosing the same folder again fires.
-    async bulkMove(mailbox) {
+    bulkMove(mailbox) {
       const destination = this.bulkMoveTo;
       this.bulkMoveTo = '';
       if (!destination || this.count === 0) return;
       const params = new URLSearchParams();
+      this._addBulkTargets(params);
+      return this._move(mailbox, destination, params, this.allResults);
+    },
+
+    // moveDragged moves a row dropped on a folder: with the whole selection
+    // when the row is part of it, alone otherwise.
+    moveDragged(row, destination) {
+      const mailbox = this.$root.dataset.mailbox;
+      const key = selectionKey(row);
+      const selected = !!this.selected[key];
+      if (actionMailbox(row, mailbox) === destination && (!selected || this.count === 1)) return;
+      const params = new URLSearchParams();
+      if (selected) {
+        this._addBulkTargets(params);
+      } else {
+        addSelectionToParams(params, key);
+      }
+      return this._move(mailbox, destination, params, selected && this.allResults);
+    },
+
+    // _move sends one move request at a time. A move stops at the first
+    // message that fails, so the list is reloaded after a failure too: it then
+    // shows what was moved. The message about the failure comes from the
+    // shared fetch wrapper.
+    async _move(mailbox, destination, params, all) {
+      if (this.moving) return;
+      this.moving = true;
       params.set('action', 'move');
       params.set('destination', destination);
-      this._addBulkTargets(params);
-      const url = bulkURL(mailbox);
       try {
-        const resp = await fetch(url, {
-          method: 'POST',
-          body: params
-        });
-        if (resp.ok) {
+        const resp = await fetch(bulkURL(mailbox), { method: 'POST', body: params });
+        if (resp.ok || !all) {
           await this._bulkDone(resp, mailbox);
+          if (window.refreshUnreadCounts) window.refreshUnreadCounts();
         }
       } catch (e) {
-        console.error('Bulk move failed:', e);
+        console.error('Move failed:', e);
+      } finally {
+        this.moving = false;
       }
     },
 

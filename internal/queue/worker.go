@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,13 @@ const (
 	defaultConcurrency      = 5
 	defaultDelayWarning     = 4 * time.Hour
 	maxConcurrency          = 64
+
+	// deliveryTimeout bounds one attempt for one message, every recipient domain
+	// and mail server included. What is left is tried again later.
+	deliveryTimeout = 30 * time.Minute
+	// shutdownGrace is how long deliveries may go on after a stop was asked for.
+	// Cutting one off after its last byte would send that message twice.
+	shutdownGrace = 10 * time.Second
 )
 
 // LeaderChecker returns whether this node is the Raft leader.
@@ -118,6 +126,13 @@ type messageRelay interface {
 	Deliver(ctx context.Context, from string, recipients []string, rawMsg []byte) (permanentFails []string, err error)
 }
 
+// partialDelivery is the error of an attempt that reached some recipients. They
+// must not be sent the message again. *smtp.PartialError satisfies it.
+type partialDelivery interface {
+	error
+	DeliveredRecipients() []string
+}
+
 // dsnRelay is the optional richer surface of the relay: it passes the
 // message's DSN parameters to the remote and reports the recipients that asked
 // for a success notice but went to a remote that cannot send one. The worker
@@ -160,25 +175,99 @@ func NewWorker(
 	return w
 }
 
-// Run starts the queue worker loop. Blocks until ctx is cancelled.
+// Run starts the queue worker loop. Blocks until ctx is cancelled and the
+// deliveries in progress have ended, which they get shutdownGrace for.
+//
+// Deliveries are independent of each other: a slow one keeps its own slot and
+// nothing else, so new messages are started while older ones still run.
 func (w *Worker) Run(ctx context.Context) {
 	w.logger.Info("queue worker started")
 	defer w.logger.Info("queue worker stopped")
 
+	deliveries, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(shutdownGrace, cancel) })()
+
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 
+	d := newDispatcher(w)
+	defer d.wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.poll(ctx)
+			d.refresh()
+		case <-d.done:
+		}
+		if ctx.Err() == nil {
+			d.start(deliveries)
 		}
 	}
 }
 
-func (w *Worker) poll(ctx context.Context) {
+// dispatcher starts deliveries while there are free slots. Its methods are
+// called from one goroutine only; the deliveries report back through done.
+type dispatcher struct {
+	w       *Worker
+	ready   []*bongov1.OutboundMessage // read from the store, not started yet
+	running map[string]bool            // message ids
+	load    map[string]int             // deliveries running, by sender and by recipient domain
+	done    chan struct{}
+
+	mu       sync.Mutex
+	finished []delivery
+	wg       sync.WaitGroup
+}
+
+// delivery is a slot in use: the message and what it counts against.
+type delivery struct {
+	id   string
+	keys []string
+}
+
+func newDispatcher(w *Worker) *dispatcher {
+	return &dispatcher{w: w, running: map[string]bool{}, load: map[string]int{}, done: make(chan struct{}, 1)}
+}
+
+// share is how many slots one sender, or one recipient domain, may hold. The
+// rest stays free for others however slow those deliveries are.
+func (d *dispatcher) share() int { return (d.w.concurrency + 1) / 2 }
+
+// loadKeys returns what a message counts against: its sender and the domains it
+// goes to. The addresses are kept apart from the reports the server sends, which
+// have no sender and count as one.
+func loadKeys(msg *bongov1.OutboundMessage) []string {
+	sender := msg.GetSenderId()
+	if sender == "" {
+		sender = strings.ToLower(msg.GetSenderEmail())
+	}
+	keys := []string{"from " + sender}
+	for _, r := range msg.GetRecipients() {
+		if _, domain, ok := strings.Cut(r, "@"); ok {
+			if k := "to " + strings.ToLower(domain); !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys
+}
+
+// startable reports whether msg may take a slot now.
+func (d *dispatcher) startable(msg *bongov1.OutboundMessage) bool {
+	if d.running[msg.Id] {
+		return false
+	}
+	return !slices.ContainsFunc(loadKeys(msg), func(k string) bool { return d.load[k] >= d.share() })
+}
+
+// refresh reads the next messages that are due. Those that could not start now
+// are passed over, so that they do not hide the ones behind them.
+func (d *dispatcher) refresh() {
+	d.collect()
+	d.ready = nil
+	w := d.w
 	if !w.leader.IsLeader() {
 		return
 	}
@@ -189,39 +278,69 @@ func (w *Worker) poll(ctx context.Context) {
 		observability.QueueOldestPendingSeconds.Set(float64(stats.OldestPendingSeconds))
 	}
 
-	msgs, err := w.store.GetReady(w.now(), batchSize)
+	msgs, err := w.store.GetReadyFunc(w.now(), batchSize, d.startable)
 	if err != nil {
 		w.logger.Error("queue: failed to get ready messages", "error", err)
 		return
 	}
-
-	if len(msgs) == 0 {
-		return
+	if len(msgs) > 0 {
+		w.logger.Debug("queue: processing messages", "count", len(msgs))
 	}
-
-	w.logger.Debug("queue: processing messages", "count", len(msgs))
-
-	sem := make(chan struct{}, w.concurrency)
-	var wg sync.WaitGroup
-
-	for _, msg := range msgs {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			return
-		case sem <- struct{}{}:
-		}
-
-		wg.Add(1)
-		go func(m *bongov1.OutboundMessage) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			w.processMessage(ctx, m)
-		}(msg)
-	}
-
-	wg.Wait()
+	d.ready = msgs
 }
+
+// start gives the free slots to the messages read last, oldest first.
+func (d *dispatcher) start(ctx context.Context) {
+	d.collect()
+	waiting := d.ready[:0]
+	for _, msg := range d.ready {
+		if len(d.running) >= d.w.concurrency || !d.startable(msg) {
+			waiting = append(waiting, msg)
+			continue
+		}
+		slot := delivery{id: msg.Id, keys: loadKeys(msg)}
+		d.running[slot.id] = true
+		for _, k := range slot.keys {
+			d.load[k]++
+		}
+		d.wg.Go(func() {
+			defer d.finish(slot)
+			mctx, cancel := context.WithTimeout(ctx, deliveryTimeout)
+			defer cancel()
+			d.w.processMessage(mctx, msg)
+		})
+	}
+	d.ready = waiting
+}
+
+// finish hands a delivery back and wakes the loop.
+func (d *dispatcher) finish(slot delivery) {
+	d.mu.Lock()
+	d.finished = append(d.finished, slot)
+	d.mu.Unlock()
+	select {
+	case d.done <- struct{}{}:
+	default:
+	}
+}
+
+// collect frees the slots of the deliveries that have ended.
+func (d *dispatcher) collect() {
+	d.mu.Lock()
+	finished := d.finished
+	d.finished = nil
+	d.mu.Unlock()
+	for _, slot := range finished {
+		delete(d.running, slot.id)
+		for _, k := range slot.keys {
+			if d.load[k]--; d.load[k] <= 0 {
+				delete(d.load, k)
+			}
+		}
+	}
+}
+
+func (d *dispatcher) wait() { d.wg.Wait() }
 
 func (w *Worker) processMessage(ctx context.Context, msg *bongov1.OutboundMessage) {
 	// Read the full raw message. A split record stores a skeleton +
@@ -284,7 +403,12 @@ func (w *Worker) processMessage(ctx context.Context, msg *bongov1.OutboundMessag
 	signed := rawMsg
 	if shouldSign(msg) {
 		var err error
-		signed, err = w.registry.Sign(rawMsg, w.logger)
+		var expires time.Time
+		if msg.SenderEmail == "" {
+			// A delivery report: it quotes the message it is about.
+			expires = time.Now().Add(reportSignatureLifetime)
+		}
+		signed, err = w.registry.SignUntil(rawMsg, expires, w.logger)
 		if err != nil {
 			// Sign only returns a non-nil error on unexpected internal failures;
 			// "no key for domain" is a silent skip handled inside Sign.
@@ -325,6 +449,16 @@ func (w *Worker) processMessage(ctx context.Context, msg *bongov1.OutboundMessag
 		}
 		msg.FailedRecipients = append(msg.FailedRecipients, permanentFails...)
 		msg.Recipients = pruneRecipients(msg.Recipients, permanentFails)
+	}
+
+	// Some recipient domains may have taken the message although others failed.
+	// Their recipients are done: a retry would send them another copy.
+	var partial partialDelivery
+	if errors.As(deliveryErr, &partial) {
+		done := partial.DeliveredRecipients()
+		msg.Recipients = pruneRecipients(msg.Recipients, done)
+		w.logger.Info("queue: message delivered to some recipients", "id", msg.Id, "recipients", done)
+		defer w.reportRelayed(msg, relayedNoDSN)
 	}
 
 	if deliveryErr != nil {
@@ -568,6 +702,10 @@ func pruneRecipients(all, remove []string) []string {
 	}
 	return out
 }
+
+// reportSignatureLifetime is how long the DKIM signature of a delivery report
+// is valid. Every attempt signs again, so it only has to outlast one delivery.
+const reportSignatureLifetime = 3 * 24 * time.Hour
 
 // shouldSign reports whether the worker may DKIM-sign msg with a hosted-domain
 // key. Forwarded inbound mail is relayed byte-for-byte: signing it by header

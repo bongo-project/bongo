@@ -271,3 +271,28 @@ func TestImportStripsOwnNeutralisation(t *testing.T) {
 		t.Errorf("NOTE = %q, want the user's apostrophe kept", got)
 	}
 }
+
+func TestTooManyColumns(t *testing.T) {
+	const head = "First Name,Last Name"
+	pad := func(n int) string { return strings.Repeat(",", n) }
+	tests := []struct {
+		name, in string
+		ok       bool
+	}{
+		{"padded header", head + pad(maxCSVColumns-2) + "\nA,B\n", true},
+		{"wide header", head + pad(maxCSVColumns-1) + "\nA,B\n", false},
+		{"wide row", head + "\nA,B" + pad(maxCSVColumns) + "\n", false},
+		{"commas inside quotes", head + "\nA,\"" + pad(5000) + "\"\n", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseCSV([]byte(tc.in), 10)
+			if tc.ok != (err == nil) {
+				t.Errorf("err = %v, want ok = %v", err, tc.ok)
+			}
+			if !tc.ok && !errors.Is(err, ErrFormat) {
+				t.Errorf("err = %v, want ErrFormat", err)
+			}
+		})
+	}
+}

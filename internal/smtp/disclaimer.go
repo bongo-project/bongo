@@ -3,6 +3,7 @@ package smtp
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/bongo-project/bongo/internal/observability"
@@ -38,7 +39,7 @@ func (s *Session) disclaimerPlan() (*store.DisclaimerPlan, error) {
 // differ, and the group loop header goes only into the local one. The queue
 // worker and delivery split attachments and the worker signs DKIM after this,
 // so the bytes stored and sent are the bytes that were changed here.
-func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, r io.Reader, prefix, groupHdr, sourceIP string) error {
+func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, r io.Reader, prefix string, groupHdrs []string, sourceIP string) error {
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
@@ -48,7 +49,11 @@ func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, 
 	c := plan.Apply(raw, hasExternal)
 	plan.Record(s.logger, s.userID, c.Result)
 
+	storeLocal := func(hdr string) (string, error) {
+		return sd.StoreBlob(io.MultiReader(strings.NewReader(hdr+prefix), bytes.NewReader(c.Local)))
+	}
 	var relayHash, localHash string
+	var localHashes []string
 	if hasExternal {
 		relayHash, err = sd.StoreBlob(io.MultiReader(strings.NewReader(prefix), bytes.NewReader(c.Relay)))
 		if err != nil {
@@ -57,25 +62,31 @@ func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, 
 		}
 	}
 	if len(s.localRcpts) > 0 {
-		if hasExternal && groupHdr == "" && bytes.Equal(c.Local, c.Relay) {
-			localHash = relayHash
-		} else {
-			localHash, err = sd.StoreBlob(io.MultiReader(strings.NewReader(groupHdr+prefix), bytes.NewReader(c.Local)))
-			if err != nil {
-				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
-				return s.dataFailure("store blob", err)
+		// The copy without a loop header is stored when a recipient gets it.
+		if groupHdrs == nil || slices.Contains(groupHdrs, "") {
+			if hasExternal && bytes.Equal(c.Local, c.Relay) {
+				localHash = relayHash
+			} else {
+				localHash, err = storeLocal("")
 			}
+		}
+		if err == nil {
+			localHashes, err = stampLocal(groupHdrs, localHash, storeLocal)
+		}
+		if err != nil {
+			observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
+			return s.dataFailure("store blob", err)
 		}
 	}
 	// The journal copy is the message as sent: the relay copy when there is
 	// one, else the local copy without the group loop header.
 	if s.backend.journaler != nil {
 		journalHash := relayHash
-		if journalHash == "" && groupHdr == "" {
+		if journalHash == "" {
 			journalHash = localHash
 		}
 		if journalHash == "" {
-			journalHash, err = sd.StoreBlob(io.MultiReader(strings.NewReader(prefix), bytes.NewReader(c.Local)))
+			journalHash, err = storeLocal("")
 			if err != nil {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("store blob", err)
@@ -86,7 +97,10 @@ func (s *Session) dataDisclaimer(sd splitDeliverer, plan *store.DisclaimerPlan, 
 			return err
 		}
 	}
-	if err := s.finishSplit(sd, relayHash, localHash, sourceIP); err != nil {
+	if localHash == "" && len(localHashes) > 0 {
+		localHash = localHashes[0]
+	}
+	if err := s.finishSplit(sd, relayHash, localHash, localHashes, sourceIP); err != nil {
 		return err
 	}
 	observability.SMTPMessagesTotal.WithLabelValues("accepted").Inc()

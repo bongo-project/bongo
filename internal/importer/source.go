@@ -3,7 +3,6 @@ package importer
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -49,29 +48,16 @@ type IMAPSource struct {
 	cachedFolders []string // cached result from first Folders() call
 }
 
-// NewIMAPSource connects to an IMAP server and logs in.
-func NewIMAPSource(host string, port int, useTLS bool, user, pass string, logger *slog.Logger) (*IMAPSource, error) {
-	addr := net.JoinHostPort(host, fmt.Sprint(port))
-
-	var conn net.Conn
-	var err error
-
-	if useTLS {
-		conn, err = tls.Dial("tcp", addr, &tls.Config{
-			NextProtos: []string{"imap"},
-		})
-	} else {
-		conn, err = net.Dial("tcp", addr)
-	}
+// NewIMAPSource connects to an IMAP server and logs in. The password is sent
+// only as connectIMAP allows; insecure accepts an unencrypted connection.
+func NewIMAPSource(host string, port int, useTLS, insecure bool, user, pass string, logger *slog.Logger) (*IMAPSource, error) {
+	c, conn, err := connectIMAP(host, port, useTLS, insecure, logger)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to %s: %w", addr, err)
+		return nil, err
 	}
 
-	c := imapclient.New(conn, nil)
-
-	loginCmd := c.Login(user, pass)
-	if err := loginCmd.Wait(); err != nil {
-		return nil, fmt.Errorf("login failed: %w", errors.Join(err, conn.Close()))
+	if err := c.Login(user, pass).Wait(); err != nil {
+		return nil, fmt.Errorf("login failed: %w", errors.Join(err, c.Close()))
 	}
 
 	return &IMAPSource{
@@ -289,7 +275,7 @@ func (s *MboxSource) Messages(ctx context.Context, folder string) (<-chan Messag
 		defer close(errCh)
 
 		for _, path := range s.files {
-			f, err := os.Open(path) // #nosec G304 -- import source files are operator supplied
+			f, err := OpenRegular(path)
 			if err != nil {
 				errCh <- fmt.Errorf("opening %s: %w", path, err)
 				return
@@ -431,6 +417,9 @@ func (s *MaildirSource) Messages(ctx context.Context, folder string) (<-chan Mes
 
 		for _, subdir := range []string{"cur", "new"} {
 			path := filepath.Join(dir, subdir)
+			if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+				continue // a link to a directory is not part of this Maildir
+			}
 			entries, err := os.ReadDir(path)
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -441,11 +430,11 @@ func (s *MaildirSource) Messages(ctx context.Context, folder string) (<-chan Mes
 			}
 
 			for _, entry := range entries {
-				if entry.IsDir() {
+				if !entry.Type().IsRegular() {
 					continue
 				}
 
-				raw, err := os.ReadFile(filepath.Join(path, entry.Name())) // #nosec G304 -- EML import directory is operator supplied
+				raw, err := readRegular(filepath.Join(path, entry.Name()))
 				if err != nil {
 					errCh <- fmt.Errorf("reading %s: %w", entry.Name(), err)
 					return
@@ -546,7 +535,7 @@ func (s *EMLSource) Messages(ctx context.Context, folder string) (<-chan Message
 		defer close(errCh)
 
 		for _, path := range s.files {
-			raw, err := os.ReadFile(path) // #nosec G304 -- import source files are operator supplied
+			raw, err := readRegular(path)
 			if err != nil {
 				errCh <- fmt.Errorf("reading %s: %w", path, err)
 				return

@@ -268,6 +268,10 @@ type inviteState struct {
 	// known is the event with this UID in the user's own calendars.
 	known            *bongov1.Event
 	organiserMatches bool
+	// senderVouched: this server verified the From address of the message and
+	// it is the organiser. Without it the message may add to the calendar but
+	// not change what is there.
+	senderVouched bool
 	// instanceOnly: known is itself a single override stored without a master.
 	instanceOnly bool
 	// readOnly: known lives in a subscribed calendar, which a refresh
@@ -288,6 +292,9 @@ func (h *CalendarHandler) assess(msg inviteMessage) (*inviteState, error) {
 	st := &inviteState{inv: inv, mine: h.myAddresses(msg.UserID, msg.Email)}
 	st.me, st.noReplyAddress = h.replyAttendee(msg.UserID, msg.Email, inv.Event.Attendees, st.mine)
 	st.self = st.mine[store.NormaliseAddress(inv.Organizer)]
+
+	st.senderVouched = msg.From != "" && strings.EqualFold(msg.From, inv.Organizer) &&
+		imip.SenderVerified(msg.AuthResults, h.authservID, msg.From)
 
 	if st.known, err = h.findKnown(msg.UserID, inv.UID); err != nil {
 		return nil, err
@@ -382,6 +389,9 @@ func (st *inviteState) decide() {
 			st.notes = append(st.notes, "invite.noteOutdated")
 		case cancelled && inv.Sequence == int(known.Sequence):
 			// The original request, resent after a cancellation.
+		case !st.senderVouched && (inv.Sequence > int(known.Sequence) || !seriesLevel):
+			// Any answer here would store the content of this message.
+			st.notes = append(st.notes, "invite.noteSenderUnverified")
 		default:
 			st.canAnswer = true
 			if inv.Sequence > int(known.Sequence) && seriesLevel {
@@ -401,6 +411,8 @@ func (st *inviteState) decide() {
 		case seriesLevel && cancelled:
 		case !seriesLevel && overrideCancelled(known, inv.RecurrenceID):
 			st.notes = append(st.notes, "invite.noteAlreadyCancelled")
+		case !st.senderVouched:
+			st.notes = append(st.notes, "invite.noteSenderUnverified")
 		default:
 			st.canCancel = true
 			st.notes = append(st.notes, "invite.noteCancelPending")
@@ -652,6 +664,9 @@ func overridePartstat(e *bongov1.Event, rid string, me *bongov1.Attendee, mine m
 	return ""
 }
 
+// maxConflictSeconds is how much of an invitation the conflict check covers.
+const maxConflictSeconds = 31 * 24 * 3600
+
 // inviteConflicts lists the user's events that overlap the first instance of
 // the invitation (or the instance it is about). The event itself, cancelled
 // events and events the user declined do not count.
@@ -661,6 +676,8 @@ func (h *CalendarHandler) inviteConflicts(userID string, st *inviteState, loc *t
 	if end <= start {
 		end = start + 3600
 	}
+	// The sender chose the times: only the first days are looked at.
+	end = min(end, start+maxConflictSeconds)
 	events, err := h.events.ListByDateRange(userID, start, end, "")
 	if err != nil {
 		slog.Warn("calendar: conflict check failed", "user", userID, "error", err)

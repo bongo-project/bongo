@@ -26,3 +26,50 @@ for this note; read the note before changing the code it describes.
   bare `FormValue` also parses multipart bodies and leaves their temporary files behind.
 - `authlimit` keys hold a hash of the typed account name, and one limiter holds at most
   100,000 keys. When it is full, blocked keys are the last to go.
+
+## Limits per client and per account
+
+- **A client is a network, not an address.** `netx.ClientKey` is the IPv4 address or the
+  IPv6 /64; `netx.SiteKey` is the IPv6 /48, which gets `netx.SiteAllowance` (8) times the
+  limit. `authlimit`, the per-IP connection cap, the TLS handshake gate, the SMTP message
+  rate and the group fan-out cap all use them. New per-client limits must too: one IPv6
+  host can use every address of its /64.
+- **Reserve before the check.** `Limiter.Blocked` followed by a password check and `Fail`
+  lets parallel attempts all pass. `Limiter.Reserve` counts the running attempts too, so
+  failures plus running attempts never exceed the budget. An attempt that only running
+  ones hold up waits (5 s at most) instead of being refused: a mail client opens several
+  connections at once with the right password. After the wait the answer is the protocol's
+  "busy", which is never counted as a failure. Record the outcome first, then release.
+- One address therefore runs at most five password checks at once. Behind a TCP proxy
+  without PROXY protocol that is the whole site.
+- **Wrong second-factor codes also count per account** (`consumeSecondFactor`, 10 in 15
+  minutes, from any address): whoever sends a code already has the password. The count is
+  in memory, per node, and separate for sign-in and for the settings pages. Someone with
+  the password can use it to keep the owner from signing in for that time; sessions that
+  are open stay open. Passwords have no such count, because anyone could then lock out
+  any account. Guessing from many IPv4 addresses is bounded only by the password gate.
+- **Everything that costs a bcrypt goes through the gate**, recovery codes, feed passwords
+  and new password hashes included. A code without the form of a recovery code is not
+  compared, and a new password is hashed only after the current one was proved.
+- The SMTP per-IP cap counts a connection from its first byte (`netx.LimitPerIP`), not
+  from EHLO. An LDAP directory connection has three request timeouts to bind in all.
+
+## Web sessions
+
+- **An epoch never comes back.** The session epoch is a hash of the password hash, the TOTP
+  secret and flag, and `SessionGeneration`. Every change that must end sessions bumps the
+  generation in the same profile write, also when the hash changes anyway: turning 2FA on and off
+  again would otherwise restore the epoch from before, and the cookies with it.
+- **2FA setup needs the account password**, and the setup cookie carries the user id and the epoch
+  it was issued under; `ConfirmTOTP` refuses it for another user or after any credential change.
+- **A request that keeps running keeps checking.** `RequireAuth` decides once, at the start.
+  A long-lived response must watch `streamContext`, which asks `middleware.SessionStillValid` every
+  30 seconds and ends the stream when the session, or the admin right it started with, is gone.
+- **An unanswering directory hides only the admin right** (`LiveSessionState.AdminUnknown`): the
+  profile's disabled flag, web switch and epoch still apply. An unreadable profile keeps the
+  session without admin rights (SECURITY.md).
+- **Every writer of a profile holds `lockUser`** from the read to the write, and `DeleteUser` holds
+  it until the profile is deleted, which it does first. Writes run only on the leader, so the lock
+  covers all of them except a request that spans a change of leader.
+- `/mail/blob/{hash}` answers `no-store`, as every other route that serves mail does: a cached copy
+  would outlive the ownership check and the session.

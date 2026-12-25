@@ -76,6 +76,23 @@ Accepted limitation: any other label whose bytes all decode is trusted even when
   exactly one From field, in any spelling, with exactly one address.
 - The envelope sender is never stored as `MailMeta.from`. The web shows "(no sender)".
 
+## Whose name mail is sent in
+
+- **Send-as identities** (`AddressRecord.kind` `identity`) are addresses on a domain hosted
+  elsewhere. A user proves once that they can read mail there. That allows sending and
+  nothing more: `RecipientResolver` never routes to an identity, so local mail to the address
+  goes out to its own server, and so do delivery reports about mail sent as it.
+- An identity ends when its domain is hosted here (`AddressStore.sendable`). `CreateDomain`
+  deletes the records; the leader's startup pass deletes those whose holder has an account on
+  another domain and reports the rest. `GrantSend` by an administrator turns an identity on a
+  hosted domain into an alias, which receives and sends.
+- **Submission** refuses a message unless it has one From field in every spelling
+  (`mail.FromFields`): net/mail files "From :" under another name, while the DKIM signature
+  covers it as From.
+- **Reports to outside senders** are signed by this server and anyone can cause one. They
+  quote only Date, Message-ID and the first line of Subject, never the body, and their DKIM
+  signature expires after three days (`DKIMRegistry.SignUntil`).
+
 ## Limits on stored headers (`internal/store/mailmeta_limits.go`)
 
 - `MailMeta` is written through the Raft log once for every recipient and copy, so
@@ -85,3 +102,95 @@ Accepted limitation: any other label whose bytes all decode is trusted even when
   not trust them: reply headers go through `mail.CleanMsgID` and `mail.CleanReferences`.
 - Threads (`internal/store/threads.go`) follow ids the senders chose. Loops and shared
   message ids are normal input there: each message appears once and the depth is bounded.
+
+## Outbound delivery (`internal/queue/worker.go`, `internal/smtp/relay.go`)
+
+The recipient's domain chooses the hosts, the certificates and how fast they answer. Rules
+every change keeps:
+
+- **Deliveries are independent.** The dispatcher never waits for a batch. One sender (all
+  server reports together count as one) and one recipient domain hold at most half of
+  `queue.concurrency`. Messages that cannot start are passed over when the queue is read,
+  so they do not hide the ones behind them.
+- **Every exchange has an end.** Up to DATA a host has 3 minutes plus 5 seconds per
+  recipient (10 minutes at most), the message 15 minutes, an attempt 30 minutes and 5
+  hosts per domain. The library's own limits only bound the silence between two replies.
+- **A recipient domain that took the message is done.** The relay tries every domain, and
+  `smtp.PartialError` names the recipients that have the message; the worker removes them
+  before the retry. An error after the reply to the final dot (QUIT) is not a failure.
+- **MX hosts are dialled through `netx.NewMXDialer`**: public addresses only, checked after
+  DNS, unless `smtp.relay.allow_private_networks` is set. A refused address defers the
+  message and is logged with the name of the setting. The smarthost is the operator's own
+  choice and is exempt. An empty host name is refused, because Go dials this machine for
+  it. A null MX (RFC 7505) fails the recipients at once.
+- **AUTH goes to the smarthost only** (`deliveryTLSPolicy.smarthost`).
+
+An older binary refuses to start with `allow_private_networks` in its configuration, as
+with every unknown key.
+
+### DANE and MTA-STS (both off by default)
+
+- **`dnssec.Validator.Lookup` has three outcomes**: secure (also for "there is none"),
+  proven unsigned, and an error. Only the second means that DANE does not apply. An error
+  defers the domain (MX) or skips the host (TLSA), so removing signatures never leads to
+  delivery without DANE. The configured resolver must pass DNSSEC records on.
+- The validator walks from the root to the zone that signed the answer. Records count only
+  under the name that was asked for, and names in a response are never followed except
+  signed aliases. One lookup has 30 seconds, 40 queries and 100 signature checks. Cached
+  zones end with their TTL and signatures, after an hour at the latest; failures are not
+  cached.
+- For an unsigned domain the MX records come from the system resolver, never from the
+  unvalidated answer.
+- A DANE-TA record (usage 2) needs a certificate chain to the pinned issuer and the name of
+  the MX host or the recipient domain.
+- **A cached MTA-STS policy stays in force until its `max_age` ends** when the TXT record is
+  gone or a newer policy cannot be fetched. It is fetched again after 7 days, and a failed
+  fetch is remembered for 5 minutes. The cache is in memory: a restart forgets it. The
+  policy host is reached under the same address rule as an MX host.
+
+## Filter rule limits (`internal/rules/limits.go`)
+
+- A user has at most 100 rules; a rule has at most 20 conditions, 10 actions, 20 tags per tag
+  action and a 255-byte name. The save path refuses more. Rules stored before these limits
+  still run.
+- A `matches` pattern is checked when it is saved: valid, and at most 5,000 instructions,
+  estimated from the parsed expression before anything is compiled. A stored pattern beyond
+  that never matches. Patterns see the first 8 KiB of a value.
+- All rules of a user share a fixed amount of work per message. It counts steps, not time, so
+  the answer does not depend on how busy the server is. When it is used up no condition is
+  true, that rule and those after it do not run, and a warning names the rule.
+
+## Limits per account: messages, folders, conversations
+
+**Memory (`internal/membudget`).** IMAP and POP3 hold whole messages. A session reserves the
+size of a message before it reads it, three times the size when it is parsed or searched
+too, and gives it back when the command is done with it. One account holds at most 128 MiB
+over IMAP (512 MiB for all accounts) and 64 MiB over POP3 (256 MiB), whatever the number of
+connections. A command waits up to 30 seconds for room and is then refused with a temporary
+error (`NO [UNAVAILABLE]`, `-ERR [SYS/TEMP]`); an IMAP SEARCH in message text skips the
+message. Never hold two reservations at once: two sessions could wait for each other. A POP3
+client must take 64 KiB a minute. `RFC822.SIZE` alone comes from `MailMeta` and reads no
+message, so `RawMessage.Size` must be the size of the full message, also for a split record.
+
+**Folders.** 5,000 per account (`store.MaxMailboxes`, `NO [LIMIT]`), counted in
+`CreateMailbox`, so folders others create in a shared tree count too. LIST patterns go
+through `listMatcher`, never `imapserver.MatchList`, whose time grows exponentially with the
+wildcards.
+
+**Copies.** An IMAP COPY within an account stores no message and no quota counts it, so it is
+refused once the account holds 1,000,000 folder entries (`store.MaxCopiedEntries`). Delivery,
+APPEND and MOVE are never refused for this.
+
+**Arrivals.** The number of messages an arrival announces is counted in the Raft apply, so
+only for a mailbox somebody watches (`Watching`), and once per command.
+
+**Conversations.** A list view reads the user's mail once (`ThreadStore.Index`). A message
+view shows the 100 newest messages of the conversation, up to 50 MiB together, and says how
+many are left out.
+
+**Mbox import.** One at a time per user and 100,000 messages per file. Free space and quota
+are checked again every 100 messages; an import that stops keeps what it has imported and
+says why.
+
+**SMTP SIZE.** Without a declared SIZE a recipient's quota is checked for the largest message
+the server takes (`Session.quotaWeight`). A second MAIL after a RCPT gets 503.

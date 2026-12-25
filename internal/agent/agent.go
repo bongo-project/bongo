@@ -42,6 +42,7 @@ import (
 	bongocarddav "github.com/bongo-project/bongo/internal/carddav"
 	"github.com/bongo-project/bongo/internal/cluster"
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/davlimit"
 	"github.com/bongo-project/bongo/internal/diskspace"
 	"github.com/bongo-project/bongo/internal/diskusage"
 	"github.com/bongo-project/bongo/internal/export"
@@ -55,6 +56,7 @@ import (
 	"github.com/bongo-project/bongo/internal/ldapd"
 	"github.com/bongo-project/bongo/internal/logfilter"
 	"github.com/bongo-project/bongo/internal/mail"
+	"github.com/bongo-project/bongo/internal/membudget"
 	"github.com/bongo-project/bongo/internal/netx"
 	"github.com/bongo-project/bongo/internal/observability"
 	"github.com/bongo-project/bongo/internal/pipeline"
@@ -403,6 +405,9 @@ type Agent struct {
 	dataDir string
 	// tmpDir is set in dev mode so we can clean up on shutdown.
 	tmpDir string
+	// devPassword is the password of the dev mode administrator; empty means
+	// the documented one. Never logged.
+	devPassword string
 }
 
 // IsLeader returns whether this node is the Raft leader.
@@ -454,7 +459,8 @@ func sessionStateFromProfile(get func([]byte) ([]byte, error), logger *slog.Logg
 // sessionStateWithDirectory is sessionStateFromProfile that also consults the
 // directory for a directory account: removed or filtered out there ends the
 // session (Missing, as for a deleted profile), an unknown directory state
-// keeps it without admin rights (the existing state-unavailable path), and
+// keeps it without admin rights (AdminUnknown) while the profile's disabled
+// flag, web switch and session epoch still apply, and
 // with an admin group the live admin right is the stored flag AND the cached
 // group membership, so removal from the group bites without any write.
 func sessionStateWithDirectory(get func([]byte) ([]byte, error), logger *slog.Logger, userID string, dir directoryStater) middleware.LiveSessionState {
@@ -479,31 +485,35 @@ func sessionStateWithDirectory(get func([]byte) ([]byte, error), logger *slog.Lo
 		logger.Warn("session: profile unreadable, keeping session without admin", "user_id", userID, "error", err)
 		return middleware.LiveSessionState{}
 	}
-	isAdmin := profile.IsAdmin
-	if profile.AuthSource == auth.AuthSourceLDAP {
-		if dir == nil {
-			logger.Warn("session: directory account without a directory, keeping session without admin", "user_id", userID)
-			return middleware.LiveSessionState{}
-		}
-		st, err := dir.DirectoryState(&profile)
-		if err != nil {
-			logger.Warn("session: directory state unavailable, keeping session without admin", "user_id", userID)
-			return middleware.LiveSessionState{}
-		}
-		if !st.Found {
-			logger.Debug("session: directory entry gone, revoking", "user_id", userID)
-			return middleware.LiveSessionState{Missing: true}
-		}
-		isAdmin = isAdmin && st.Admin
-	}
-	return middleware.LiveSessionState{
+	live := middleware.LiveSessionState{
 		Found: true,
 		// Web switched off ends the session like a disabled account.
 		Disabled:         profile.Disabled || store.FeatureDisabled(&profile, store.FeatureWeb),
-		IsAdmin:          isAdmin,
+		IsAdmin:          profile.IsAdmin,
 		Epoch:            security.SessionEpoch(profile.PasswordHash, profile.TotpSecret, profile.TotpEnabled, profile.SessionGeneration),
 		DisabledFeatures: profile.DisabledFeatures,
 	}
+	if profile.AuthSource != auth.AuthSourceLDAP {
+		return live
+	}
+	// What the profile says binds whatever the directory answers, or does not.
+	if dir == nil {
+		logger.Warn("session: directory account without a directory, keeping session without admin", "user_id", userID)
+		live.IsAdmin, live.AdminUnknown = false, true
+		return live
+	}
+	st, err := dir.DirectoryState(&profile)
+	if err != nil {
+		logger.Warn("session: directory state unavailable, keeping session without admin", "user_id", userID)
+		live.IsAdmin, live.AdminUnknown = false, true
+		return live
+	}
+	if !st.Found {
+		logger.Debug("session: directory entry gone, revoking", "user_id", userID)
+		return middleware.LiveSessionState{Missing: true}
+	}
+	live.IsAdmin = live.IsAdmin && st.Admin
+	return live
 }
 
 // Ready implements handlers.ReadinessChecker.
@@ -828,6 +838,10 @@ func (a *Agent) buildPipelineStages(resolver *store.RecipientResolver) ([]pipeli
 			// to "fix" this; see buildAntivirusProcessor's doc comment.
 			stages = append(stages, applier.registerAntivirus())
 		}
+	}
+
+	if !a.attachmentStageConfigured() {
+		a.logger.Warn("pipeline: no attachment_policy stage is configured, attachment policies of domains have no effect")
 	}
 
 	// Deliver processor is always the final stage.
@@ -1317,7 +1331,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	r.Get("/health/ready", health.Ready)
 	// /metrics is control-plane data; gate it to private/loopback clients at the
 	// code layer so exposure never depends on the reverse proxy's IP allow-list alone.
-	r.With(middleware.PrivateOnly(a.Config.Web.BehindTLSProxy)).Handle("/metrics", observability.Handler())
+	r.With(middleware.PrivateOnly(behindProxy(a.Config))).Handle("/metrics", observability.Handler())
 
 	sessionSecret, err := a.initInternalSecret()
 	if err != nil {
@@ -1406,18 +1420,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	loginRL := middleware.NewLoginRateLimiter(middleware.DefaultMaxAttempts, middleware.DefaultWindow)
 
 	// Determine whether HTTPS will be used so we can set the Secure cookie flag.
-	tlsEnabled := a.Config.Web.TLS.CertFile != "" && a.Config.Web.TLS.KeyFile != "" || a.Config.Web.TLS.ACMEEnabled()
-	if a.Config.Server.Role == "dev" && !a.Config.Web.PlainHTTP {
-		tlsEnabled = true
-	}
-	if a.Config.Web.PlainHTTP {
-		tlsEnabled = false
-	}
 	// Behind a trusted TLS-terminating proxy, users reach us over HTTPS even
 	// though the local connection is plain HTTP: mark cookies Secure.
-	if a.Config.Web.BehindTLSProxy {
-		tlsEnabled = true
-	}
+	tlsEnabled := a.Config.WebServesTLS() || a.Config.Web.BehindTLSProxy
 
 	// Client-certificate login: the CA pool is read once here, so a bad file
 	// fails startup (Config.Validate already checked it).
@@ -1731,6 +1736,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Post("/admin/domains/{domain}/quota", adminH.SetDomainQuota)
 		if a.AttachmentPolicy != nil && a.Store != nil {
 			attH := handlers.NewAdminAttachmentsHandler(a.AttachmentPolicy, a.Store, a.logger)
+			attH.SetStageActive(a.attachmentStageConfigured())
 			r.Get("/admin/domains/{domain}/attachments", attH.Show)
 			r.Post("/admin/domains/{domain}/attachments", attH.Save)
 		}
@@ -1840,6 +1846,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.mailHandler = mailH
 			mailH.SetApplier(a)
 			mailH.SetNamespacePrefixes(a.Config.IMAP.OtherUsersPrefix, a.Config.IMAP.SharedPrefix)
+			mailH.SetStorageGate(a.storageGate())
 			if a.DomainQuota != nil {
 				mailH.SetQuotaChecker(a.DomainQuota)
 			}
@@ -3106,16 +3113,23 @@ func (a *Agent) Run(ctx context.Context) error {
 	return a.Shutdown()
 }
 
+// SetDevPassword sets the password of the dev mode administrator. Without it
+// the password is the one in the documentation.
+func (a *Agent) SetDevPassword(p string) { a.devPassword = p }
+
 // createDevUser creates the admin@localhost test user in dev mode.
 func (a *Agent) createDevUser() error {
-	userID, err := auth.CreateUser(a, a.Metadata, "admin@localhost", "Admin", "admin", true)
+	password := a.devPassword
+	if password == "" {
+		password = "admin"
+	}
+	userID, err := auth.CreateUser(a, a.Metadata, "admin@localhost", "Admin", password, true)
 	if err != nil {
 		return err
 	}
 
 	a.logger.Info("dev mode: test user created",
 		"email", "admin@localhost",
-		"password", "admin",
 		"user_id", userID,
 		"is_admin", true,
 	)
@@ -4400,8 +4414,8 @@ func (a *Agent) configureBounceExternalRelay(g *mail.BounceGenerator) {
 
 // bounceSenderIsLocal reports whether a report to addr belongs in the local
 // inbound pipeline: the domain is hosted (even if disabled, since it is ours),
-// the address is a known identity, or it resolves to a local user (a send-as
-// identity on an external domain). A store error counts as local, so
+// the address is a known address other than a send-as identity (whose mailbox is
+// elsewhere), or it resolves to a local user. A store error counts as local, so
 // uncertainty never turns into mail leaving the server.
 func (a *Agent) bounceSenderIsLocal(resolver *store.RecipientResolver, addr string) bool {
 	addr = strings.ToLower(strings.TrimSpace(addr))
@@ -4413,7 +4427,7 @@ func (a *Agent) bounceSenderIsLocal(resolver *store.RecipientResolver, addr stri
 		return true
 	}
 	if a.AddressStore != nil {
-		if _, found, err := a.AddressStore.Get(addr); err != nil || found {
+		if rec, found, err := a.AddressStore.Get(addr); err != nil || (found && rec.Kind != store.AddressKindIdentity) {
 			return true
 		}
 	}
@@ -4555,10 +4569,10 @@ func (a *Agent) reportMixedCaseAddresses() {
 // limitation as migrateAddressIndex. Deleting is idempotent: a second run
 // finds nothing to revoke.
 //
-// Every node reports the records that remain. The resolver only routes
-// verified identities, after accounts and aliases, so admin-added addresses
-// that were never granted send stopped receiving mail with the H1 fix; the
-// operator repairs one with GrantSend or by re-adding it.
+// Every node reports the records that remain. The resolver never routes an
+// identity, so an address an administrator added before v0.7.1, which was
+// stored as one, receives no mail; the operator repairs it with GrantSend or by
+// re-adding it, which both store an alias.
 func (a *Agent) reconcileShadowedIdentities() {
 	if a.Store == nil {
 		return
@@ -4590,7 +4604,7 @@ func (a *Agent) reconcileShadowedIdentities() {
 				continue
 			}
 			revoked++
-			a.logger.Warn("startup: revoked identity address record held on another owner's address",
+			a.logger.Warn("startup: revoked identity address record on an address its holder does not control",
 				"address", f.Address,
 				"user_id", f.UserID,
 				"conflict", f.Conflict,
@@ -4957,6 +4971,11 @@ func (a *Agent) pruneLegacyCalendarShares() {
 // The three methods below implement store.MailboxNotifier, which the Raft FSM
 // calls after applying a committed entry. They publish into the process-wide
 // hub that IMAP IDLE sessions and the web SSE stream subscribe to.
+
+// Watching lets the store skip counting a mailbox nobody listens to.
+func (a *Agent) Watching(userID, mailbox string) bool {
+	return a.Notifier != nil && a.Notifier.Watching(userID, mailbox)
+}
 
 // NotifyNewMail announces a message that has arrived in a mailbox.
 func (a *Agent) NotifyNewMail(userID, mailbox string, uid, existsCount uint32) {
@@ -5444,9 +5463,10 @@ func (a *Agent) shutdownAgent() error {
 	return nil
 }
 
-// webTLSConfig resolves the web listener's TLS config: nil with plain_http,
-// a reloadable holder (registered for SIGHUP and the poll) when files are
-// configured, a throwaway self-signed certificate in dev, else nil.
+// webTLSConfig resolves the web listener's TLS config: nil with plain_http or
+// behind a TLS proxy, a reloadable holder (registered for SIGHUP and the poll)
+// when files are configured, else a throwaway self-signed certificate, so that
+// a missing setting never means plain HTTP.
 func (a *Agent) webTLSConfig() (*tls.Config, error) {
 	if a.Config.Web.PlainHTTP {
 		a.logger.Warn("web: running in plain HTTP mode (no TLS) -- use only behind a TLS-terminating reverse proxy")
@@ -5463,14 +5483,22 @@ func (a *Agent) webTLSConfig() (*tls.Config, error) {
 		a.certs.register(holder)
 		return holder.TLSConfig(), nil
 	}
-	if a.Config.Server.Role == "dev" {
-		generatedTLS, err := security.LoadOrGenerate("", "", []string{"localhost", "127.0.0.1"})
-		if err != nil {
-			return nil, fmt.Errorf("generating web self-signed cert: %w", err)
-		}
-		return generatedTLS, nil
+	if !a.Config.WebServesTLS() {
+		a.logger.Warn("web: no certificate configured, serving plain HTTP for the TLS proxy in front (web.behind_tls_proxy)")
+		return nil, nil
 	}
-	return nil, nil
+	if a.Config.Server.Role != "dev" {
+		a.logger.Warn("web: no TLS certificate configured, serving a self-signed certificate that browsers will NOT trust; set web.tls, or web.plain_http behind a TLS proxy, and restart")
+	}
+	hosts := []string{"localhost", "127.0.0.1"}
+	if h := a.Config.SMTP.Hostname; h != "" {
+		hosts = append(hosts, h)
+	}
+	generatedTLS, err := security.LoadOrGenerate("", "", hosts)
+	if err != nil {
+		return nil, fmt.Errorf("generating web self-signed cert: %w", err)
+	}
+	return generatedTLS, nil
 }
 
 // mailListenerTLS resolves the TLS config for a mail protocol listener (IMAP, POP3).
@@ -5992,9 +6020,16 @@ type davAuthenticator interface {
 // false.
 func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator, limiter *authlimit.Limiter, realm string, logger *slog.Logger) (string, bool) {
 	ip := middleware.ClientIP(r)
-	if limiter.Blocked(ip) {
+	throttled := func() {
 		logger.Warn("dav: basic auth throttled after repeated failures", "ip", ip, "path", r.URL.Path)
 		http.Error(w, "Too many authentication failures, try again later", http.StatusTooManyRequests)
+	}
+	busy := func() {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
+	}
+	if limiter.Blocked(ip) {
+		throttled()
 		return "", false
 	}
 
@@ -6005,14 +6040,24 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator
 		return "", false
 	}
 
+	release, err := limiter.Reserve(ip)
+	if errors.Is(err, authlimit.ErrBlocked) {
+		throttled()
+		return "", false
+	}
+	if err != nil {
+		busy()
+		return "", false
+	}
+	defer release()
+
 	// AuthenticateDAV may skip the bcrypt comparison for a credential that
 	// verified in the last five minutes; every other check, and the limiter
 	// here, still runs on every request (docs/design/auth.md).
 	userID, _, appPassword, err := authn.AuthenticateDAV(username, password)
 	if errors.Is(err, auth.ErrBusy) {
 		// No verdict on the credential: no limiter failure.
-		w.Header().Set("Retry-After", "5")
-		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
+		busy()
 		return "", false
 	}
 	if err != nil {
@@ -6035,43 +6080,20 @@ func davBasicAuth(w http.ResponseWriter, r *http.Request, authn davAuthenticator
 	return userID, true
 }
 
-// davBodyBudget bounds the bytes held by buffered DAV request bodies across
-// the whole process. davMaxBodyBytes only caps one request, so without it
-// concurrent authenticated clients can each pin that much.
-type davBodyBudget struct {
-	mu          sync.Mutex
-	limit, used int64
-}
+// davUserBodyBytes is one user's share of the body budget: two of the largest
+// bodies at once, so slow uploads of one account leave room for others.
+const davUserBodyBytes = 2 * davMaxBodyBytes
 
-// newDAVBodyBudget panics if limit is below davMaxBodyBytes: such a budget
-// could never admit a chunked request, which reserves the per-request max.
-func newDAVBodyBudget(limit int64) *davBodyBudget {
+// newDAVBodyBudget bounds the bytes held by buffered DAV request bodies across
+// the whole process. davMaxBodyBytes only caps one request, so without it
+// concurrent authenticated clients can each pin that much. It panics if limit is
+// below davMaxBodyBytes: such a budget could never admit a chunked request,
+// which reserves the per-request max.
+func newDAVBodyBudget(limit int64) *membudget.Budget {
 	if limit < davMaxBodyBytes {
 		panic("agent: DAV body budget smaller than the per-request body cap")
 	}
-	return &davBodyBudget{limit: limit}
-}
-
-// tryAcquire reserves n bytes without blocking, reporting whether it fit.
-func (b *davBodyBudget) tryAcquire(n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.used+n > b.limit {
-		return false
-	}
-	b.used += n
-	return true
-}
-
-// release returns n bytes. It panics on underflow so a double release is
-// caught instead of silently inflating the budget.
-func (b *davBodyBudget) release(n int64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if n > b.used {
-		panic("agent: DAV body budget released more than held")
-	}
-	b.used -= n
+	return membudget.New(limit, davUserBodyBytes)
 }
 
 // serveDAVBody buffers the request body under the process-wide budget and then
@@ -6081,7 +6103,7 @@ func (b *davBodyBudget) release(n int64) {
 // body read or can drain the budget. The reservation spans next, because the
 // buffered bytes stay alive until it returns; it is released on every exit,
 // including a panic.
-func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget, logger *slog.Logger, userID string, next http.Handler) {
+func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *membudget.Budget, logger *slog.Logger, userID string, next http.Handler) {
 	if r.ContentLength > davMaxBodyBytes {
 		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
 		return
@@ -6092,14 +6114,14 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 	if r.ContentLength >= 0 {
 		reserve = r.ContentLength
 	}
-	if !budget.tryAcquire(reserve) {
+	if !budget.TryAcquire(userID, reserve) {
 		logger.Warn("dav: request body budget exhausted", "path", r.URL.Path, "user_id", userID)
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "Server busy, try again later", http.StatusServiceUnavailable)
 		return
 	}
 	held := reserve
-	defer func() { budget.release(held) }()
+	defer func() { budget.Release(userID, held) }()
 
 	r.Body = http.MaxBytesReader(w, r.Body, davMaxBodyBytes)
 	var body []byte
@@ -6118,9 +6140,12 @@ func serveDAVBody(w http.ResponseWriter, r *http.Request, budget *davBodyBudget,
 		}
 		// cap, not len: ReadAll over-allocates and cap is what is pinned.
 		if c := int64(cap(body)); c < held {
-			budget.release(held - c)
+			budget.Release(userID, held-c)
 			held = c
 		}
+	}
+	if !davlimit.Inspect(w, r, body) {
+		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	next.ServeHTTP(w, r)
@@ -6161,12 +6186,12 @@ func davWellKnown(target string) http.HandlerFunc {
 	}
 }
 
-// newDAVHandlers builds both DAV handlers around one body budget, so the
-// davBodyBudgetBytes ceiling is per process rather than per protocol.
+// newDAVHandlers builds both DAV handlers around one body budget and one
+// Limiter, so their ceilings are per process rather than per protocol.
 func newDAVHandlers(a *auth.LocalAuth, cardBackend *bongocarddav.Backend, calBackend *bongocaldav.Backend, limiter *authlimit.Limiter, logger *slog.Logger) (*carddavHTTPHandler, *caldavHTTPHandler) {
-	budget := newDAVBodyBudget(davBodyBudgetBytes)
-	return &carddavHTTPHandler{auth: a, backend: cardBackend, limiter: limiter, budget: budget, logger: logger},
-		&caldavHTTPHandler{auth: a, backend: calBackend, limiter: limiter, budget: budget, logger: logger}
+	budget, limits := newDAVBodyBudget(davBodyBudgetBytes), davlimit.New()
+	return &carddavHTTPHandler{auth: a, backend: cardBackend, limiter: limiter, budget: budget, limits: limits, logger: logger},
+		&caldavHTTPHandler{auth: a, backend: calBackend, limiter: limiter, budget: budget, limits: limits, logger: logger}
 }
 
 // carddavHTTPHandler wraps a CardDAV backend with throttled HTTP basic auth.
@@ -6174,7 +6199,8 @@ type carddavHTTPHandler struct {
 	auth    *auth.LocalAuth
 	backend *bongocarddav.Backend
 	limiter *authlimit.Limiter
-	budget  *davBodyBudget
+	budget  *membudget.Budget
+	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }
 
@@ -6184,6 +6210,11 @@ func (h *carddavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done, ok := h.limits.Enter(w, r, userID)
+	if !ok {
+		return
+	}
+	defer done()
 	ctx := bongocarddav.WithUserID(r.Context(), userID)
 	r = r.WithContext(ctx)
 
@@ -6205,7 +6236,8 @@ type caldavHTTPHandler struct {
 	auth    *auth.LocalAuth
 	backend *bongocaldav.Backend
 	limiter *authlimit.Limiter
-	budget  *davBodyBudget
+	budget  *membudget.Budget
+	limits  *davlimit.Limiter
 	logger  *slog.Logger
 }
 
@@ -6215,6 +6247,11 @@ func (h *caldavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, done, ok := h.limits.Enter(w, r, userID)
+	if !ok {
+		return
+	}
+	defer done()
 	ctx := bongocaldav.WithUserID(r.Context(), userID)
 	r = r.WithContext(ctx)
 
@@ -6233,6 +6270,13 @@ func (h *caldavHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	serveDAVBody(w, r, h.budget, h.logger, userID, next)
 }
 
+// behindProxy reports whether the configuration says that a proxy is in front of
+// the web server. Plain HTTP is for that case, except in dev mode, which always
+// uses it.
+func behindProxy(cfg *config.Config) bool {
+	return cfg.Web.BehindTLSProxy || cfg.Web.PlainHTTP && cfg.Server.Role != "dev"
+}
+
 // newHTTPServer builds the web/health listener. ErrorLog routes net/http's
 // own messages (TLS handshake failures, handler panics) into slog. Every
 // request context carries a channel that closes when Shutdown starts
@@ -6247,6 +6291,7 @@ func newHTTPServer(addr string, h http.Handler, logger *slog.Logger) *http.Serve
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          observability.HTTPLibraryLogger(logger),
 		BaseContext: func(net.Listener) context.Context {
 			return middleware.WithServerShutdown(context.Background(), shutdown)
@@ -6266,6 +6311,7 @@ func newRedirectServer(addr string, h http.Handler, logger *slog.Logger) *http.S
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          observability.HTTPLibraryLogger(logger),
 	}
 }

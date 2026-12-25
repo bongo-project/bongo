@@ -103,7 +103,7 @@ func (h *CalendarHandler) planAttendees(userID, email string, before, after *bon
 		ev = before
 	}
 	organiser := ev.Organizer
-	if !icalevent.ValidAddress(organiser) || !h.maySendAs(userID, email, organiser) {
+	if !h.mayOrganiseAs(userID, email, organiser) {
 		return nil
 	}
 
@@ -192,7 +192,7 @@ func (h *CalendarHandler) planInstance(userID, email string, c *InstanceChange, 
 		series = c.After
 	}
 	organiser := series.Organizer
-	if !icalevent.ValidAddress(organiser) || !h.maySendAs(userID, email, organiser) {
+	if !h.mayOrganiseAs(userID, email, organiser) {
 		return nil
 	}
 	to := func(e *bongov1.Event) []string {
@@ -266,7 +266,13 @@ func seriesUID(e *bongov1.Event) string {
 // sendInvitation builds and delivers one message. A message that cannot be
 // built or delivered at all reports every recipient as not reached.
 func (h *CalendarHandler) sendInvitation(userID, email, locale string, loc *time.Location, now time.Time, inv invitation) []string {
+	// The plan was checked for one version of the event; a message can be about
+	// another (the stored copy, one occurrence) that names another organiser.
 	organiser := inv.event.Organizer
+	if !h.mayOrganiseAs(userID, email, organiser) {
+		slog.Warn("calendar: invitation not sent, the user does not organise this version of the event", "user", userID, "guid", inv.event.Guid, "method", inv.method)
+		return inv.to
+	}
 	cal, err := imip.BuildCalendar(inv.method, inv.event, inv.recurrenceID, now)
 	if err != nil {
 		slog.Warn("calendar: building invitation failed", "user", userID, "guid", inv.event.Guid, "method", inv.method, "error", err)
@@ -297,8 +303,23 @@ func (h *CalendarHandler) sendInvitation(userID, email, locale string, loc *time
 	return missed
 }
 
-// maySendAs reports whether the acting user may send as addr: the session
-// address or a verified send-as address of theirs.
+// mayOrganiseAs reports whether the acting user may write to attendees as the
+// organiser addr. Only the user's own addresses count. Bongo never makes the
+// address of a shared inbox an organiser, so an event that names one came from
+// a received invitation, whose attendees and text its sender chose.
+func (h *CalendarHandler) mayOrganiseAs(userID, email, addr string) bool {
+	if !icalevent.ValidAddress(addr) {
+		return false
+	}
+	ok, err := store.CanSendAsOwn(h.addresses, userID, email, addr)
+	if err != nil {
+		slog.Warn("calendar: send-as lookup failed, sending no invitations", "user", userID, "error", err)
+	}
+	return ok && err == nil
+}
+
+// maySendAs reports whether the acting user may send as addr, shared inboxes
+// they are a member of included (store.CanSendAs).
 func (h *CalendarHandler) maySendAs(userID, email, addr string) bool {
 	ok, err := h.sendAsCheck(userID, email, addr)
 	return ok && err == nil

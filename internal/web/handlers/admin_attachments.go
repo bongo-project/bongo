@@ -28,7 +28,14 @@ type AdminAttachmentsHandler struct {
 	// locales lists the languages the notice selector offers. It is
 	// i18n.AvailableLocales; tests swap it to show a Beta locale.
 	locales func() []i18n.LocaleInfo
+	// stageOff is set when the configured pipeline has no attachment_policy
+	// stage, so that no policy is applied.
+	stageOff bool
 }
+
+// SetStageActive tells the page whether the mail pipeline runs the
+// attachment_policy stage. It does by default.
+func (h *AdminAttachmentsHandler) SetStageActive(active bool) { h.stageOff = !active }
 
 // NewAdminAttachmentsHandler creates the handler.
 func NewAdminAttachmentsHandler(policies *store.AttachmentPolicyStore, pebble *store.PebbleStore, logger *slog.Logger) *AdminAttachmentsHandler {
@@ -59,6 +66,9 @@ func (h *AdminAttachmentsHandler) Show(w http.ResponseWriter, r *http.Request) {
 		f.MimeTypes = strings.Join(attpolicy.DefaultMimeTypes, "\n")
 	}
 	f.Saved = r.URL.Query().Get("saved") == "1"
+	if h.stageOff {
+		f.Error = i18n.T(middleware.LocaleFromContext(r.Context()), "admin.attachments.errStageOff")
+	}
 	templ.Handler(templates.AdminAttachmentPolicy(f, email)).ServeHTTP(w, r)
 }
 
@@ -82,6 +92,12 @@ func (h *AdminAttachmentsHandler) Save(w http.ResponseWriter, r *http.Request) {
 		BlockedMimeTypes:  splitList(r.FormValue("mime_types")),
 		Action:            strings.TrimSpace(r.FormValue("action")),
 		Language:          strings.TrimSpace(r.FormValue("language")),
+	}
+	if p.Enabled && h.stageOff {
+		f := h.formFor(domain, p)
+		f.Error = i18n.T(middleware.LocaleFromContext(r.Context()), "admin.attachments.errStageOff")
+		templ.Handler(templates.AdminAttachmentPolicy(f, email), templ.WithStatus(http.StatusConflict)).ServeHTTP(w, r)
+		return
 	}
 	if err := h.policies.Put(domain, p, userID); err != nil {
 		var fe *store.AttachmentPolicyFieldError

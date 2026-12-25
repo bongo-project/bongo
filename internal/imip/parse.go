@@ -242,6 +242,18 @@ func (inv *Invite) Scheduled(onlyAttendee string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// StripText removes the free text, attachments and extension properties of every
+// VEVENT, for a copy that must stay small. Who, when and where remain.
+func (inv *Invite) StripText() {
+	for _, ve := range inv.Events {
+		for name := range ve.Props {
+			if name == ical.PropDescription || name == ical.PropComment || name == ical.PropAttach || strings.HasPrefix(name, "X-") {
+				delete(ve.Props, name)
+			}
+		}
+	}
+}
+
 // StripAlarms removes the VALARMs of a VEVENT: an alarm in a received invitation
 // is the sender's, not the recipient's.
 func StripAlarms(vevent *ical.Component) {
@@ -263,9 +275,63 @@ func StripAlarms(vevent *ical.Component) {
 // about this server's check. An empty authservID (no hostname configured, so no
 // header was stamped) never matches.
 func DMARCResult(headerValues []string, authservID string) string {
+	for _, f := range ownAuthResults(headerValues, authservID) {
+		if verdict, ok := authVerdict(f, "dmarc"); ok {
+			return verdict
+		}
+	}
+	return ""
+}
+
+// SenderVerified reports whether the header the delivery stage stamped vouches
+// for from, the single From address of the message: a DMARC pass, an
+// authenticated local author who may send as it (auth=pass), or, where the
+// domain publishes no DMARC policy, a valid DKIM signature of the From domain
+// itself. Which header is read is as for DMARCResult.
+func SenderVerified(headerValues []string, authservID, from string) bool {
+	var dmarc, dkim, signedBy string
+	for _, f := range ownAuthResults(headerValues, authservID) {
+		if v, ok := authVerdict(f, "auth"); ok && v == "pass" {
+			return true
+		}
+		if v, ok := authVerdict(f, "dmarc"); ok {
+			dmarc = v
+		}
+		if v, ok := authVerdict(f, "dkim"); ok {
+			dkim = v
+			for _, p := range strings.Fields(f)[1:] {
+				if d, ok := strings.CutPrefix(p, "header.d="); ok {
+					signedBy = d
+				}
+			}
+		}
+	}
+	if dmarc == "pass" {
+		return true
+	}
+	domain := strings.ToLower(from[strings.LastIndexByte(from, '@')+1:])
+	return dmarc == "none" && dkim == "pass" && domain != "" && signedBy == domain
+}
+
+// authVerdict returns the result of method in one field of an
+// Authentication-Results header; ok is false for the field of another method.
+func authVerdict(field, method string) (verdict string, ok bool) {
+	rest, ok := strings.CutPrefix(field, method+"=")
+	if !ok {
+		return "", false
+	}
+	if v := strings.Fields(rest); len(v) > 0 {
+		return v[0], true
+	}
+	return "", false
+}
+
+// ownAuthResults returns the lower-cased method fields of the header described
+// at DMARCResult, or nil.
+func ownAuthResults(headerValues []string, authservID string) []string {
 	authservID = strings.TrimSpace(authservID)
 	if authservID == "" {
-		return ""
+		return nil
 	}
 	for _, v := range headerValues {
 		fields := strings.Split(v, ";")
@@ -273,15 +339,11 @@ func DMARCResult(headerValues []string, authservID string) string {
 		if len(id) == 0 || !strings.EqualFold(id[0], authservID) {
 			continue
 		}
-		for _, f := range fields[1:] {
-			f = strings.TrimSpace(f)
-			if rest, ok := strings.CutPrefix(strings.ToLower(f), "dmarc="); ok {
-				if verdict := strings.Fields(rest); len(verdict) > 0 {
-					return verdict[0]
-				}
-			}
+		out := fields[1:]
+		for i, f := range out {
+			out[i] = strings.ToLower(strings.TrimSpace(f))
 		}
-		return ""
+		return out
 	}
-	return ""
+	return nil
 }

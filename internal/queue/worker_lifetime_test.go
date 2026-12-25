@@ -24,7 +24,7 @@ func newLifetimeEnv(t *testing.T, clock *time.Time) (*Worker, *QueueStore, *fail
 	relay := &failingRelay{}
 	worker.relay = relay
 	worker.now = func() time.Time { return *clock }
-	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.com\r\n\r\nHi"))
+	hash, err := blobs.Put([]byte("From: alice@example.com\r\nTo: bob@external.example\r\n\r\nHi"))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestWorkerLifetimeWalk(t *testing.T) {
 	worker.maxRetryInterval = 10 * time.Minute
 
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
-		Id: "walk", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+		Id: "walk", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 		BlobHash: hash, CreatedAt: created.Unix(), NextRetryAt: created.Unix(),
 	}); err != nil {
 		t.Fatalf("Enqueue: %v", err)
@@ -107,7 +107,7 @@ func TestWorkerLifetimeBoundary(t *testing.T) {
 			worker, qs, _, _, hash := newLifetimeEnv(t, &clock)
 			worker.maxLifetime = tt.lifetime
 			if err := qs.Enqueue(&bongov1.OutboundMessage{
-				Id: "edge", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+				Id: "edge", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 				BlobHash: hash, CreatedAt: created.Unix(), NextRetryAt: created.Unix(),
 			}); err != nil {
 				t.Fatalf("Enqueue: %v", err)
@@ -128,7 +128,7 @@ func TestWorkerLegacyCreatedAtZero(t *testing.T) {
 	clock := now
 	worker, qs, _, _, hash := newLifetimeEnv(t, &clock)
 	msg := &bongov1.OutboundMessage{
-		Id: "legacy", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+		Id: "legacy", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 		BlobHash: hash, NextRetryAt: now.Unix(), AttemptCount: 2,
 	}
 	if err := qs.Enqueue(msg); err != nil {
@@ -160,7 +160,7 @@ func TestWorkerPreUpgradeMessageJudgedByCreatedAt(t *testing.T) {
 	clock := now
 	worker, qs, _, deliverer, hash := newLifetimeEnv(t, &clock)
 	if err := qs.Enqueue(&bongov1.OutboundMessage{
-		Id: "old", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+		Id: "old", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 		BlobHash: hash, AttemptCount: 1, CreatedAt: now.Add(-6 * 24 * time.Hour).Unix(), NextRetryAt: now.Unix(),
 	}); err != nil {
 		t.Fatalf("Enqueue: %v", err)
@@ -200,7 +200,7 @@ func TestWorkerManyAttemptsRecentMessageIsRescheduled(t *testing.T) {
 			worker, qs, _, deliverer, hash := newLifetimeEnv(t, &clock)
 
 			if err := qs.Enqueue(&bongov1.OutboundMessage{
-				Id: "many", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.com"},
+				Id: "many", SenderEmail: "alice@example.com", Recipients: []string{"bob@external.example"},
 				BlobHash: hash, AttemptCount: attempts,
 				CreatedAt: now.Add(-time.Minute).Unix(), NextRetryAt: now.Unix(),
 			}); err != nil {

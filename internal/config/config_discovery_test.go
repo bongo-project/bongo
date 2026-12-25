@@ -3,7 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 // realpath resolves symlinks so macOS /var → /private/var comparisons don't fail.
@@ -66,29 +69,60 @@ func TestDiscoverEnvVar(t *testing.T) {
 	}
 }
 
-func TestDiscoverEnvVarMissingFileSilentlyFallsThrough(t *testing.T) {
-	// BONGO_CONFIG points to a file that doesn't exist — should fall through
-	// to CWD/system paths without error (or return "" if none exist).
-	t.Setenv(envVarConfig, "/nonexistent/nowhere/bongo.hcl")
+// Going on without the file that was asked for would start with another
+// configuration, in the end dev mode with an empty store.
+func TestDiscoverEnvVarMissingFileIsAnError(t *testing.T) {
+	t.Setenv(envVarConfig, filepath.Join(t.TempDir(), "bongo.hcl"))
+	if got, err := DiscoverConfigFile(""); err == nil || !strings.Contains(err.Error(), envVarConfig) {
+		t.Fatalf("got %q, %v; want an error naming %s", got, err, envVarConfig)
+	}
+}
 
-	// Run from a temp dir so ./bongo.hcl doesn't exist.
-	dir := t.TempDir()
-	orig, err := os.Getwd()
+// The dev administrator has a published password, so the dev role listens on
+// this computer only unless the file or a flag says otherwise.
+func TestDevBindsLoopbackByDefault(t *testing.T) {
+	t.Setenv(envVarConfig, "")
+	t.Setenv("BONGO_BIND", "")
+	t.Setenv("BONGO_ROLE", "")
+	example, err := os.ReadFile("../../deploy/bongo.example.hcl")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatal(err)
 	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("chdir: %v", err)
+	const bindLine = `  bind_addr = "0.0.0.0"` + "\n"
+	server := string(example)
+	dev := strings.Replace(server, `role = "server"`, `role = "dev"`, 1)
+	if dev == server || !strings.Contains(dev, bindLine) {
+		t.Fatal("the example configuration changed; adapt this test")
 	}
-	t.Cleanup(func() { os.Chdir(orig) }) //nolint:errcheck
-
-	got, err := DiscoverConfigFile("")
-	if err != nil {
-		t.Fatalf("expected silent fall-through, got error: %v", err)
+	t.Chdir(t.TempDir())
+	for _, tt := range []struct{ name, file, bind, want string }{
+		{"no file", "", "", "127.0.0.1"},
+		{"file without an address", strings.Replace(dev, bindLine, "", 1), "", "127.0.0.1"},
+		{"file with an address", dev, "", "0.0.0.0"},
+		{"flag", "", "0.0.0.0", "0.0.0.0"},
+		{"server role", strings.Replace(server, bindLine, "", 1), "", "0.0.0.0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viper.New()
+			if tt.file != "" {
+				p := filepath.Join(t.TempDir(), "bongo.hcl")
+				if err := os.WriteFile(p, []byte(tt.file+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				v.Set("config", p)
+			}
+			if tt.bind != "" {
+				v.Set("bind", tt.bind)
+			}
+			cfg, _, _, err := LoadWithDiscovery(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Server.BindAddr != tt.want {
+				t.Errorf("bind address = %q, want %q", cfg.Server.BindAddr, tt.want)
+			}
+		})
 	}
-	// /etc/bongo/bongo.hcl likely doesn't exist in test environments either,
-	// so we just assert no error and that no flag-missing error occurred.
-	_ = got
 }
 
 func TestDiscoverCWD(t *testing.T) {

@@ -271,3 +271,33 @@ func SetParticipants(props ical.Props, e *bongov1.Event) {
 		props.Set(sp)
 	}
 }
+
+// StripScheduling removes ORGANIZER and ATTENDEE from every VEVENT of cal
+// unless own accepts the organiser of each VEVENT that has either. It reports
+// whether anything was removed. Attendees without an organiser are removed too:
+// the web form makes whoever edits such an event its organiser.
+func StripScheduling(cal *ical.Calendar, own func(addr string) bool) bool {
+	foreign := false
+	for _, c := range cal.Children {
+		if c.Name != ical.CompEvent {
+			continue
+		}
+		org := c.Props.Get(ical.PropOrganizer)
+		if org == nil {
+			foreign = foreign || len(c.Props.Values(ical.PropAttendee)) > 0
+			continue
+		}
+		addr, ok := AddressFromCalAddress(org.Value)
+		foreign = foreign || !ok || !own(addr)
+	}
+	if !foreign {
+		return false
+	}
+	for _, c := range cal.Children {
+		if c.Name == ical.CompEvent {
+			c.Props.Del(ical.PropOrganizer)
+			c.Props.Del(ical.PropAttendee)
+		}
+	}
+	return true
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -19,8 +18,8 @@ all messages via IMAP APPEND. Maildir++ subfolders (.Sent, .Drafts, etc.)
 are auto-discovered. Flags are mapped from filename suffixes.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if dstUser == "" || dstPass == "" {
-			return fmt.Errorf("--dst-user and --dst-pass are required")
+		if err := readDstPass(); err != nil {
+			return err
 		}
 
 		logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -34,11 +33,12 @@ are auto-discovered. Flags are mapped from filename suffixes.`,
 		}
 
 		im := importer.NewImporter(importer.Config{
-			Host: dstHost,
-			Port: dstPort,
-			TLS:  dstTLS,
-			User: dstUser,
-			Pass: dstPass,
+			Host:     dstHost,
+			Port:     dstPort,
+			TLS:      dstTLS,
+			Insecure: dstInsecure,
+			User:     dstUser,
+			Pass:     dstPass,
 		}, state, logger)
 
 		im.SetDryRun(dryRun)

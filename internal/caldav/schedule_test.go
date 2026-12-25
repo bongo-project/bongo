@@ -519,7 +519,7 @@ func TestSharedCalendarWriteSchedulesNothing(t *testing.T) {
 	f := newFakeSched()
 	e.backend.SetScheduler(f)
 	ics := shICS("sh-1", "Shared")
-	ics = strings.Replace(ics, "SUMMARY:Shared", "SUMMARY:Shared\r\nORGANIZER:mailto:alice@d.test\r\nATTENDEE:mailto:bob@d.test", 1)
+	ics = strings.Replace(ics, "SUMMARY:Shared", "SUMMARY:Shared\r\nORGANIZER:mailto:olive@example.org\r\nATTENDEE:mailto:bob@d.test", 1)
 	code, body := e.do(shWrite, "PUT", sharedPath(shWrite, shCalA)+"sh-1.ics", ics, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("grantee PUT = %d: %s", code, body)
@@ -533,6 +533,51 @@ func TestSharedCalendarWriteSchedulesNothing(t *testing.T) {
 	if o, _ := f.counts(); o != 0 {
 		t.Errorf("a shared calendar DELETE organised %d times", o)
 	}
+}
+
+// A grantee cannot make the owner the organiser of an event: the owner's next
+// edit would write to the attendees the grantee chose, in the owner's name.
+func TestSharedCalendarWriteCannotNameTheOwnerAsOrganiser(t *testing.T) {
+	put := func(e *shEnv, uid, lines string) int {
+		ics := strings.Replace(shICS(uid, "Shared"), "SUMMARY:Shared", "SUMMARY:Shared"+lines, 1)
+		code, _ := e.do(shWrite, "PUT", sharedPath(shWrite, shCalA)+uid+".ics", ics, nil)
+		return code
+	}
+	const (
+		alice = "\r\nORGANIZER:mailto:Alice@d.test"
+		bob   = "\r\nATTENDEE:mailto:bob@x.test"
+	)
+	override := "\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:n4\r\nDTSTAMP:20301101T000000Z\r\nRECURRENCE-ID:20301112T090000Z\r\nDTSTART:20301112T100000Z" + alice + bob
+	for _, tt := range []struct{ name, uid, lines string }{
+		{"new event", "n1", alice + bob},
+		{"alias of the owner, no attendees yet", "n2", "\r\nORGANIZER:mailto:sales@d.test"},
+		{"attendees without an organiser", "n3", bob},
+		{"an override", "n4", override},
+		{"an event the owner has without attendees", "ev-a", alice + bob},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newShEnv(t)
+			e.backend.SetScheduler(newFakeSched())
+			if code := put(e, tt.uid, tt.lines); code != http.StatusForbidden {
+				t.Errorf("PUT = %d, want 403", code)
+			}
+		})
+	}
+	t.Run("a meeting the owner organises can be edited", func(t *testing.T) {
+		e := newShEnv(t)
+		e.backend.SetScheduler(newFakeSched())
+		ev, err := e.events.Get(shOwner, "ev-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev.Organizer = "alice@d.test"
+		if err := e.events.Update(shOwner, "ev-a", ev); err != nil {
+			t.Fatal(err)
+		}
+		if code := put(e, "ev-a", alice+bob); code >= 300 {
+			t.Errorf("PUT = %d", code)
+		}
+	})
 }
 
 func TestWritesRefusedWhileStorageIsLowSendNothing(t *testing.T) {

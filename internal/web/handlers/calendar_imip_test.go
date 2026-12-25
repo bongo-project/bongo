@@ -174,7 +174,7 @@ func (e *imipEnv) invite(t *testing.T, o icsOpts) uint32 {
 
 func (e *imipEnv) cancelMsg(t *testing.T, o icsOpts) uint32 {
 	t.Helper()
-	return e.deliver(t, quotaUser, inviteMail("CANCEL", o.build("CANCEL"), ""))
+	return e.deliver(t, quotaUser, inviteMail("CANCEL", o.build("CANCEL"), "Authentication-Results: mx.test; auth=pass\r\n"))
 }
 
 func (e *imipEnv) view(t *testing.T, uid uint32) string {
@@ -510,6 +510,48 @@ func TestUpdateKeepsOrResetsPartstat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A message changes a known event only when this server verified that it comes
+// from the organiser; a co-attendee knows the UID and the organiser too.
+func TestUnverifiedSenderChangesNothing(t *testing.T) {
+	spoofed := func(method, headers string, o icsOpts) string { return inviteMail(method, o.build(method), headers) }
+	const pass = "Authentication-Results: mx.test; dmarc=pass\r\n"
+	newer := icsOpts{seq: 1, summary: "Hijacked"}
+	other := strings.Replace(spoofed("REQUEST", pass, newer), "From: Olive <"+imipOrganiser+">", "From: carol@example.org", 1)
+	for _, tt := range []struct{ name, raw, action string }{
+		{"update, no verdict", spoofed("REQUEST", "", newer), "update"},
+		{"update, dmarc=fail", spoofed("REQUEST", "Authentication-Results: mx.test; dmarc=fail\r\n", newer), "update"},
+		{"update, verdict of another server", spoofed("REQUEST", "Authentication-Results: mx.other; dmarc=pass\r\n", newer), "update"},
+		{"update, verified as someone else", other, "update"},
+		{"answer to a newer request", spoofed("REQUEST", "", newer), "answer"},
+		{"answer to one occurrence", spoofed("REQUEST", "", icsOpts{summary: "Hijacked", rid: "20300507T090000Z", start: "20300507T120000Z", end: "20300507T130000Z"}), "answer"},
+		{"cancel", spoofed("CANCEL", "", icsOpts{seq: 1}), "cancel"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newImipEnv(t)
+			e.answer(t, e.invite(t, icsOpts{rrule: "FREQ=DAILY"}), "ACCEPTED")
+			e.fs.reset()
+			before := e.stored(t, imipUID)
+			uid := e.deliver(t, quotaUser, tt.raw)
+			if body := e.view(t, uid); !strings.Contains(body, "could not confirm that the message comes from the organiser") {
+				t.Error("the card does not say why nothing is offered")
+			}
+			if w := e.post(quotaUser, quotaEmail, uid, url.Values{"action": {tt.action}, "partstat": {"DECLINED"}}, true); w.Code != http.StatusConflict {
+				t.Errorf("status %d, want 409", w.Code)
+			}
+			if !proto.Equal(before, e.stored(t, imipUID)) || len(e.fs.messages()) != 0 {
+				t.Error("the event changed or a reply was sent")
+			}
+		})
+	}
+	t.Run("the known request can still be answered", func(t *testing.T) {
+		e := newImipEnv(t)
+		e.answer(t, e.invite(t, icsOpts{}), "ACCEPTED")
+		if w := e.answer(t, e.deliver(t, quotaUser, spoofed("REQUEST", "", icsOpts{})), "DECLINED"); w.Code != http.StatusSeeOther {
+			t.Errorf("status %d", w.Code)
+		}
+	})
 }
 
 func TestAnswerOnNewerRequestAppliesIt(t *testing.T) {

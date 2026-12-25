@@ -101,12 +101,12 @@ func TestImportPagesAdoptShellAndKeepForm(t *testing.T) {
 		translated("import.importMessages"), translated("import.mboxFile"), `a@example.com`)
 	mustNotContain(t, out, `role="button"`, `u-ml-05`)
 
-	res := renderToString(t, ImportResult(3, 1, "Work", "a@example.com"))
+	res := renderToString(t, ImportResult(3, 1, "import.stoppedLimit", "Work", "a@example.com"))
 	mustContain(t, res, `<main class="content" id="main-content">`, `class="page-head"`, `class="card"`,
 		`href="/mail/Work"`, `href="/import"`, `class="btn-primary"`, translated("import.messagesFailed"), `a@example.com`)
 	mustNotContain(t, res, `role="button"`)
-	if !strings.Contains(renderToString(t, ImportResult(3, 0, "Work", "a@example.com")), "3 ") ||
-		strings.Contains(renderToString(t, ImportResult(3, 0, "Work", "a@example.com")), translated("import.messagesFailed")) {
+	if !strings.Contains(renderToString(t, ImportResult(3, 0, "", "Work", "a@example.com")), "3 ") ||
+		strings.Contains(renderToString(t, ImportResult(3, 0, "", "Work", "a@example.com")), translated("import.messagesFailed")) {
 		t.Error("failed count must only render when failed > 0")
 	}
 }
