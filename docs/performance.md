@@ -250,9 +250,9 @@ A catch-up re-indexes the user's whole mailbox, not only the missed messages,
 so on a large mailbox it can hold the indexer for minutes.
 
 The target for 1.0 is 50 messages a second delivered on 2 shared vCPU and 4 GB,
-with 95% of the mail searchable within 5 seconds and none missing. How it is
-measured, and where it stands, is in `docs/load-testing.md` ("Delivery with the
-index keeping up").
+with 95% of the mail searchable within 5 seconds and none missing. v0.23.0 meets it
+(`docs/design/load-test-results-v0.23.0.md`). How it is measured is in
+`docs/load-testing.md` ("Delivery with the index keeping up").
 
 ## Memory under backlog (US-P5)
 
