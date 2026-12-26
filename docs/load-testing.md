@@ -554,10 +554,10 @@ search index keeping up**, 95% of the mail can be found by search within 5
 seconds of being accepted, and no message is missing from search. v0.17.0
 delivered about 16 a second on the same kind of server.
 
-Status: not yet shown on a release. A build of `main` before v0.22.0 held 50 a
-second for 5.5 minutes with search at 1.4 seconds (p95)
-(`docs/design/load-test-results-phase63.md`); the final load test repeats it on
-a tagged version and for longer.
+Status: met on v0.23.0 on 2026-12-26, in two runs of 30 minutes: 95% found by
+search within 1.7 seconds, none missing, at about 0.7 of the 2 CPU cores
+(`docs/design/load-test-results-v0.23.0.md`). The final load test repeats it on
+the last release before 1.0.
 
 With the bundle it is `./generator/run.sh target`. That is 7.1 with these
 differences:

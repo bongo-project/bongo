@@ -294,9 +294,10 @@ in Phase S its effect on speed, measured by US-P1.
       in the story; attachments are not indexed unless they are text).
       256 KiB (`store.MaxIndexedBodyBytes`), set by the operator on
       2026-12-15; quoted reply text stays indexed (docs/design/search.md).
-- [ ] On the US-P1 machine, delivery with the index keeping up is at least
+- [x] On the US-P1 machine, delivery with the index keeping up is at least
       the target set from the baseline: 50 messages a second, 95% searchable
-      within 5 seconds, none missing (8.1 decision 16).
+      within 5 seconds, none missing (8.1 decision 16). Met on v0.23.0,
+      2026-12-26 (`docs/design/load-test-results-v0.23.0.md`).
 - [x] No message is missing from search after the backlog drains (the
       existing probe check), and a crash during a backlog loses no index
       entry for good (the rebuild or catch-up finds it).
@@ -316,7 +317,7 @@ catch-up from Pebble"). Lag is four metrics and a row on `/admin`. Tests pin
 overflow to catch-up to searchable, deletes reconciled, a deleted account
 left alone, the shutdown drain, and no clean-shutdown marker after a failed
 or unfinished catch-up (a crash rebuilds as before). The delivery target
-was set on 2026-12-26 (8.1 decision 16); the run on the US-P1 machine is open; the
+was set on 2026-12-26 (8.1 decision 16) and met the same day on v0.23.0; the
 bench now waits for catch-ups and reports `index_lag_at_end`
 (`docs/load-testing.md`).
 
@@ -865,7 +866,14 @@ Not planned:
 
 - (US-P4) Backfill passes reopen every account's database once per batch
   (20,000 opens per pass at 10,000 accounts); skip accounts with nothing
-  pending.
+  pending. On the v0.23.0 target runs (2026-12-26, 1,500 accounts) resident
+  memory rose by about 400 MB and open files by about 2,000 at the 30-minute
+  pass, most likely from this; not profiled.
+- (v0.23.0 target runs, 2026-12-26; release scope 1.x proposed) A lost DNS reply
+  holds up SMTP acceptance for the resolver's 5-second retry, because SPF is
+  looked up while the message is accepted. It affects only mail from the domain
+  asked for. Options: a short cache of SPF and DMARC answers, or a lookup
+  timeout with a second try sooner than the system resolver's.
 - (US-P4) Only the mail rebuild borrows; events, contacts and tasks rebuild
   through the foreground wrappers and can promote accounts through the LRU
   (startup only, within the caps).
@@ -1160,6 +1168,14 @@ Not planned:
   test that calls `isolatePorts` shares this. Options: retry `NewAgent` and
   `Run` once on a bind error with fresh ports, or let the agent take
   listeners on port 0 and report the bound addresses.
+  Failed again on 2026-12-26 on #371 (`TestShutdownClosesRedirectListener`), and
+  `TestGossipThreeNodes` drew one port twice on `main`. Fixed on 2026-12-26: `testutil.FreePorts`
+  draws from 20000 to 32000, below the range the kernel gives to ":0" listeners
+  and outgoing connections, and checks TCP and UDP.
+- (v0.23.0 target runs, 2026-12-26; test-only, release scope proposed: 1.0) `test/e2e`
+  (build tag `e2e`) fails on v0.23.0 and `main`: it asks for HTTPS and the dev server
+  answers in HTTP. No CI job or Makefile target runs it, so nobody saw it. Repair it and run it in
+  CI, or delete it if `test/integration` covers the same steps.
 - (operator, 2026-12-20; release scope 1.0, checked in 60.7) Storage at scale:
   the 1.0 load test also reports storage growth per account (Pebble, SQLite,
   Bleve and blobs) at its largest size. Expected to be fine, as earlier load
