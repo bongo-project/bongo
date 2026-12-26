@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bongo-project/bongo/internal/config"
+	"github.com/bongo-project/bongo/internal/testutil"
 )
 
 func freePort(t *testing.T) int {
@@ -56,7 +57,7 @@ func TestGossipSingleNode(t *testing.T) {
 func TestGossipThreeNodes(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	ports := [3]int{freePort(t), freePort(t), freePort(t)}
+	ports := testutil.FreePorts(t, 3)
 	nodes := make([]*GossipNode, 3)
 
 	for i := 0; i < 3; i++ {
