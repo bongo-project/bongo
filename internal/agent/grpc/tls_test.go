@@ -72,12 +72,7 @@ func (p *testPKI) goodClientCreds(t *testing.T) credentials.TransportCredentials
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return testutil.FreePorts(t, 1)[0]
 }
 
 func TestServerTLSConfig(t *testing.T) {

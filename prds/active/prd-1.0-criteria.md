@@ -1168,6 +1168,14 @@ Not planned:
   test that calls `isolatePorts` shares this. Options: retry `NewAgent` and
   `Run` once on a bind error with fresh ports, or let the agent take
   listeners on port 0 and report the bound addresses.
+  Failed again on 2026-12-26 on #371 (`TestShutdownClosesRedirectListener`), and
+  `TestGossipThreeNodes` drew one port twice on `main`. Fixed on 2026-12-26: `testutil.FreePorts`
+  draws from 20000 to 32000, below the range the kernel gives to ":0" listeners
+  and outgoing connections, and checks TCP and UDP.
+- (v0.23.0 target runs, 2026-12-26; test-only, release scope proposed: 1.0) `test/e2e`
+  (build tag `e2e`) fails on v0.23.0 and `main`: it asks for HTTPS and the dev server
+  answers in HTTP. No CI job or Makefile target runs it, so nobody saw it. Repair it and run it in
+  CI, or delete it if `test/integration` covers the same steps.
 - (operator, 2026-12-20; release scope 1.0, checked in 60.7) Storage at scale:
   the 1.0 load test also reports storage growth per account (Pebble, SQLite,
   Bleve and blobs) at its largest size. Expected to be fine, as earlier load
