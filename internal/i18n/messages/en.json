@@ -1702,6 +1702,7 @@
   "fetch.err.key_unavailable": "Fetching is not available on this server.",
   "fetch.err.internal": "An internal error occurred.",
   "fetch.err.seen_limit": "This account has too many handled messages on record, so no more are imported. Delete or move mail on the other server so the list can shrink.",
+  "admin.errLimitCheck": "The domain's user limit could not be checked. Please try again.",
   "admin.errNoPassword": "this account has no password",
   "admin.errAddressIsGroup": "this address belongs to a group",
   "admin.errGroupNotFound": "group not found",

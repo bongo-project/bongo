@@ -170,6 +170,7 @@
   "admin.errLimitsInvalid": "os limites não são válidos: use números inteiros dentro dos intervalos mostrados e mantenha os destinatários por hora iguais ou acima dos destinatários por mensagem",
   "admin.errLookupFailed": "falha na consulta",
   "admin.errNoAccount": "nenhuma conta tem esse endereço principal",
+  "admin.errLimitCheck": "Não foi possível verificar o limite de usuários do domínio. Tente novamente.",
   "admin.errNoPassword": "esta conta não tem senha",
   "admin.errReadAccount": "falha ao ler a conta",
   "admin.failed": "Com falha",

@@ -63,7 +63,9 @@ func (h *RulesHandler) ensureForwardTarget(w http.ResponseWriter, r *http.Reques
 			fwdError(w, r, "settings.fwdInvalidAddress", http.StatusBadRequest)
 			return nil, false
 		}
-		if h.forwarder == nil {
+		// With forwarding off for the user the rule is still saved, but never
+		// fires (deliver checks the switch), so no verification mail goes out.
+		if h.forwarder == nil || middleware.FeatureDisabled(r.Context(), store.FeatureForwarding) || middleware.SessionStateUnavailable(r.Context()) {
 			continue
 		}
 		if err := h.forwarder.Ensure(userID, email, act.Target); err != nil {

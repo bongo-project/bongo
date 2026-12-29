@@ -1702,6 +1702,7 @@
   "fetch.err.key_unavailable": "La obtención de correo no está disponible en este servidor.",
   "fetch.err.internal": "Se produjo un error interno.",
   "fetch.err.seen_limit": "Esta cuenta tiene registrados demasiados mensajes ya procesados, por lo que no se importarán más. Elimine o mueva correo en el otro servidor para que la lista se reduzca.",
+  "admin.errLimitCheck": "No se pudo comprobar el límite de usuarios del dominio. Inténtelo de nuevo.",
   "admin.errNoPassword": "Esta cuenta no tiene contraseña.",
   "admin.errAddressIsGroup": "Esta dirección pertenece a un grupo.",
   "admin.errGroupNotFound": "Grupo no encontrado.",

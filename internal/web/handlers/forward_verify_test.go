@@ -399,3 +399,33 @@ func TestForwardFlashesTranslated(t *testing.T) {
 		t.Fatalf("Location = %q, want a German error message", loc)
 	}
 }
+
+// A rule of a user whose forwarding is switched off is saved, but sends no
+// verification mail.
+func TestForwardRule_ForwardingOffStartsNoVerification(t *testing.T) {
+	form := url.Values{
+		"name": {"r"}, "enabled": {"on"}, "action_type": {"forward"},
+		"action_target": {"x@other.example"}, "action_target_forward": {"x@other.example"}, "action_tags": {""},
+		"cond_field": {"subject"}, "cond_operator": {"contains"}, "cond_value": {"x"},
+	}
+	for name, tc := range map[string]struct {
+		off  []string
+		want int
+	}{"on": {nil, 1}, "off": {[]string{store.FeatureForwarding}, 0}} {
+		t.Run(name, func(t *testing.T) {
+			e := newFwdEnv(t, nil)
+			w := e.post(func(w http.ResponseWriter, r *http.Request) {
+				e.rulesH.CreateRule(w, r.WithContext(middleware.WithDisabledFeatures(r.Context(), tc.off...)))
+			}, "u-alice", "alice@example.com", form)
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("status = %d %q", w.Code, w.Body.String())
+			}
+			if n := len(e.mailsTo(t, "x@other.example")); n != tc.want {
+				t.Errorf("verification mails = %d, want %d", n, tc.want)
+			}
+			if list, _ := e.targets.ListByUser("u-alice"); len(list) != tc.want {
+				t.Errorf("forward targets = %d, want %d", len(list), tc.want)
+			}
+		})
+	}
+}

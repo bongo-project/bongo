@@ -1701,6 +1701,7 @@
   "fetch.err.needs_password": "Le mot de passe enregistré n'est plus lisible. Modifiez le compte et saisissez à nouveau le mot de passe.",
   "fetch.err.key_unavailable": "Le relevé n'est pas disponible sur ce serveur.",
   "fetch.err.internal": "Une erreur interne s'est produite.",
+  "admin.errLimitCheck": "La limite d'utilisateurs du domaine n'a pas pu être vérifiée. Veuillez réessayer.",
   "fetch.err.seen_limit": "Ce compte a trop de messages traités enregistrés : plus aucun n'est importé. Supprimez ou déplacez du courrier sur l'autre serveur pour que la liste diminue.",
   "admin.errNoPassword": "Ce compte n'a pas de mot de passe.",
   "admin.errAddressIsGroup": "Cette adresse appartient à un groupe.",

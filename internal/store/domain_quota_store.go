@@ -260,9 +260,8 @@ func (s *DomainQuotaStore) RecipientWouldExceedQuota(userID string, addBytes int
 // the per-node SQLite users table, which may be stale on followers. Used to
 // enforce max_users at user-creation time.
 //
-// NOTE: that enforcement is check-then-apply, not atomic — two concurrent
-// creates can both pass the check. This matches the per-user aggregate limit
-// convention (e.g. 100-tags/user) documented in CLAUDE.md.
+// NOTE: that enforcement is check-then-apply. AdminHandler.CreateUser holds a
+// lock over it, so it is exact on one node, but not across a cluster.
 func (s *DomainQuotaStore) CountUsersForDomain(domain string) (int, error) {
 	domain = strings.ToLower(domain)
 	iter, err := s.pebble.PrefixScan([]byte("/user/"))

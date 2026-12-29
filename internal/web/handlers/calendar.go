@@ -675,7 +675,21 @@ func (h *CalendarHandler) UpdateCalendar(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// A field that is empty or missing keeps its value; one that is sent meets
+	// the same rules as in CreateCalendar.
+	locale := middleware.LocaleFromContext(r.Context())
 	name, color := r.FormValue("name"), r.FormValue("color")
+	if name != "" {
+		var ok bool
+		if name, ok = calendarName(name); !ok {
+			http.Error(w, i18n.T(locale, "calendar.errNewName"), http.StatusBadRequest)
+			return
+		}
+	}
+	if color != "" && !hexColourRE.MatchString(color) {
+		http.Error(w, i18n.T(locale, "calendar.errNewColour"), http.StatusBadRequest)
+		return
+	}
 	// Mutate re-reads under the calendar lock, so a rename cannot write back a
 	// stale copy of the publish token.
 	if err := h.calendars.Mutate(userID, calID, func(cal *bongov1.Calendar) error {

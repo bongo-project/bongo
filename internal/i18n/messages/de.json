@@ -1702,6 +1702,7 @@
   "fetch.err.key_unavailable": "Der Abruf ist auf diesem Server nicht verfügbar.",
   "fetch.err.internal": "Ein interner Fehler ist aufgetreten.",
   "fetch.err.seen_limit": "Für dieses Konto sind zu viele bearbeitete Nachrichten gespeichert, daher werden keine weiteren importiert. Löschen oder verschieben Sie Mail auf dem anderen Server, damit die Liste kleiner wird.",
+  "admin.errLimitCheck": "Das Benutzerlimit der Domain konnte nicht geprüft werden. Bitte versuchen Sie es erneut.",
   "admin.errNoPassword": "Dieses Konto hat kein Passwort.",
   "admin.errAddressIsGroup": "Diese Adresse gehört zu einer Gruppe.",
   "admin.errGroupNotFound": "Gruppe nicht gefunden.",

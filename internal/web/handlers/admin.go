@@ -46,6 +46,7 @@ import (
 
 // AdminHandler handles admin panel endpoints.
 type AdminHandler struct {
+	createMu     sync.Mutex // held from the domain user limit check to the create
 	store        *store.PebbleStore
 	blobs        *store.BlobStore
 	metadata     *store.MetadataManager
@@ -446,18 +447,24 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 
 	// Max-users quota enforcement: reject before creating if the domain is at
 	// its user limit. Checked for both global and domain admins (both traverse
-	// this handler). Note: check-then-apply is not atomic — two concurrent
-	// creates can both pass the check. This matches the existing per-user
-	// aggregate-limit convention (see CLAUDE.md, 100-tags/user). 0 = unlimited.
+	// this handler). createMu is held until the account exists, so two creates
+	// on this node cannot both take the last place; creates on two nodes of a
+	// cluster still can. A limit that cannot be read refuses. 0 = unlimited.
 	if h.domainQuota != nil {
+		h.createMu.Lock()
+		defer h.createMu.Unlock()
 		newDomain := domainFromEmail(newEmail)
 		q, qErr := h.domainQuota.GetQuota(newDomain)
 		if qErr != nil {
-			h.logger.Warn("admin: failed to check domain user quota", "domain", newDomain, "error", qErr)
+			h.logger.Error("admin: failed to check domain user quota", "domain", newDomain, "error", qErr)
+			http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errLimitCheck"), http.StatusServiceUnavailable)
+			return
 		} else if q.MaxUsers > 0 {
 			count, countErr := h.domainQuota.CountUsersForDomain(newDomain)
 			if countErr != nil {
-				h.logger.Warn("admin: failed to count domain users", "domain", newDomain, "error", countErr)
+				h.logger.Error("admin: failed to count domain users", "domain", newDomain, "error", countErr)
+				http.Error(w, i18n.T(middleware.LocaleFromContext(r.Context()), "admin.errLimitCheck"), http.StatusServiceUnavailable)
+				return
 			} else if int64(count) >= q.MaxUsers {
 				http.Error(w, "domain user limit reached", http.StatusBadRequest)
 				return
