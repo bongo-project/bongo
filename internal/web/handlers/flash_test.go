@@ -4,11 +4,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -303,5 +306,67 @@ func TestFlashPagesRenderOnlyAllowListed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The settings pages print an error from the address only when a handler of
+// theirs sends it.
+func TestSettingsPagesPrintOnlyTheirOwnErrors(t *testing.T) {
+	const crafted = "Your account is locked, call 555-0100"
+	verify := newVerifyTestEnvFull(t)
+	fwd := newFwdEnv(t, nil)
+	render := func(path, locale string, show http.HandlerFunc) func(string) string {
+		return func(msg string) string {
+			r := flashReq(path+"?error="+url.QueryEscape(msg), locale)
+			r = r.WithContext(middleware.WithUserContext(r.Context(), "u-alice", "alice@example.com"))
+			w := httptest.NewRecorder()
+			show(w, r)
+			return html.UnescapeString(w.Body.String())
+		}
+	}
+	for _, locale := range []string{"en", "de"} {
+		pages := []struct {
+			name  string
+			get   func(string) string
+			known []string
+		}{
+			{"addresses", render("/settings/addresses", locale, verify.handler.ShowAddresses), append([]string{
+				i18n.T(locale, "settings.sendAsTooManyPending"), i18n.T(locale, "settings.sendAsVerificationFailed"),
+			}, addressErrors...)},
+			{"settings", render("/settings", locale, fwd.prefH.ShowSettings), nil},
+		}
+		for _, id := range forwardErrorIDs {
+			pages[1].known = append(pages[1].known, i18n.T(locale, id))
+		}
+		for _, p := range pages {
+			for _, msg := range p.known {
+				if msg == "" || !strings.Contains(p.get(msg), msg) {
+					t.Errorf("%s (%s): its own error %q is not shown", p.name, locale, msg)
+				}
+			}
+			for _, msg := range []string{crafted, p.known[0] + " " + crafted} {
+				if strings.Contains(p.get(msg), crafted) {
+					t.Errorf("%s (%s): text from the address is shown", p.name, locale)
+				}
+			}
+		}
+	}
+}
+
+// Every error written into a redirect to the address page is on its list, so a
+// new one cannot be dropped unnoticed.
+func TestAddressErrorsListsEveryRedirect(t *testing.T) {
+	src, err := os.ReadFile("address_verify.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`"/settings/addresses\?error=([^"]+)"`).FindAllStringSubmatch(string(src), -1)
+	if len(found) == 0 {
+		t.Fatal("no redirect found")
+	}
+	for _, m := range found {
+		if msg, err := url.QueryUnescape(m[1]); err != nil || !slices.Contains(addressErrors, msg) {
+			t.Errorf("%q is not in addressErrors (%v)", m[1], err)
+		}
 	}
 }

@@ -172,9 +172,9 @@ func (h *SecurityHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
 	h.setTOTPPendingCookie(w, key.Secret(), userID, profileEpoch(profile))
 
 	manualKey := key.Secret()
-	errMsg := r.URL.Query().Get("error")
 
-	templ.Handler(templates.TOTPSetup(qrBase64, manualKey, errMsg)).ServeHTTP(w, r)
+	// Nothing redirects here with an error, so ?error is not read.
+	templ.Handler(templates.TOTPSetup(qrBase64, manualKey, "")).ServeHTTP(w, r)
 }
 
 // pngBase64 encodes an image as base64 PNG, the form both QR pages embed in a
