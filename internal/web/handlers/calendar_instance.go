@@ -101,6 +101,10 @@ func newInstanceError(status int, msg string) *instanceError {
 }
 
 func writeInstanceError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrRecurrenceCost) {
+		eventFormError(w, r, err)
+		return
+	}
 	var ie *instanceError
 	if !errors.As(err, &ie) {
 		http.Error(w, "failed to update event", http.StatusInternalServerError)
@@ -734,6 +738,10 @@ func (h *CalendarHandler) editFollowing(in instanceEdit, before int) (*InstanceC
 		slog.Error("calendar: building the new series failed", "user", in.userID, "guid", in.existing.Guid, "error", err)
 		return nil, newInstanceError(http.StatusInternalServerError, "failed to update event")
 	}
+	// Asked before the first write, like the quota.
+	if err := store.CheckEventCost(ns); err != nil {
+		return nil, err
+	}
 	growth := int64(proto.Size(trunc)-proto.Size(in.existing)) + store.EventRecordSize(ns)
 	if growth > 0 && quotaExceeded(h.quota, nil, in.userID, growth) {
 		return nil, newInstanceError(http.StatusInsufficientStorage, "quota exceeded")
@@ -781,6 +789,9 @@ func (h *CalendarHandler) replaceFollowing(in instanceEdit, before int) (*Instan
 		slog.Error("calendar: building the new series failed", "user", in.userID, "guid", in.existing.Guid, "error", err)
 		return nil, newInstanceError(http.StatusInternalServerError, "failed to update event")
 	}
+	if err := store.CheckEventCost(ns); err != nil {
+		return nil, err
+	}
 	growth := store.EventRecordSize(ns) - int64(proto.Size(in.existing))
 	if growth > 0 && quotaExceeded(h.quota, nil, in.userID, growth) {
 		return nil, newInstanceError(http.StatusInsufficientStorage, "quota exceeded")
@@ -813,7 +824,7 @@ func (h *CalendarHandler) restoreSeries(userID string, written, original *bongov
 	if !proto.Equal(cur, written) {
 		return errors.New("the series changed since the first write, leaving it as it is")
 	}
-	if err := h.events.Update(userID, original.Guid, original); err != nil {
+	if err := h.events.Restore(userID, original.Guid, original); err != nil {
 		return fmt.Errorf("writing the original back: %w", err)
 	}
 	return nil

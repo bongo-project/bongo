@@ -500,6 +500,10 @@ func (h *TasksHandler) saveChange(w http.ResponseWriter, r *http.Request, userID
 		return false
 	}
 	if err := h.tasks.Update(userID, existing.Guid, updated); err != nil {
+		if errors.Is(err, store.ErrRecurrenceCost) {
+			fail(w, r, http.StatusBadRequest, "calendar.repeatTooOften")
+			return false
+		}
 		h.logger.Error("tasks: update failed", "user", userID, "error", err)
 		fail(w, r, http.StatusInternalServerError, "tasks.errSaveFailed")
 		return false
@@ -687,6 +691,10 @@ func (h *TasksHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	task.CalendarId = calID
 	if _, err := h.tasks.Create(userID, task); err != nil {
+		if errors.Is(err, store.ErrRecurrenceCost) {
+			fail(w, r, http.StatusBadRequest, "calendar.repeatTooOften")
+			return
+		}
 		h.logger.Error("tasks: create failed", "user", userID, "error", err)
 		fail(w, r, http.StatusInternalServerError, "tasks.errSaveFailed")
 		return

@@ -444,15 +444,21 @@ func (h *CalendarHandler) writeBooking(userID string, known *bongov1.Event, inv 
 // bookingConflicts reports whether ev, with every occurrence of its series,
 // overlaps a booking of the resource. A listed event for which exclude (may be
 // nil) is true, such as the booking ev updates, does not count, and slots that only touch do not overlap. A
-// series that cannot be checked, because it has no end or runs past the far
-// horizon, counts as a conflict, and so does a booking the resource holds
-// whose series the expander refuses (store.ErrRecurrenceLimit).
+// series that cannot be checked, because it has no end, runs past the far
+// horizon or costs too much to expand, counts as a conflict, and so does a
+// booking the resource holds whose series the expander refuses
+// (store.ErrRecurrenceLimit).
 func (h *CalendarHandler) bookingConflicts(resID, resEmail string, ev *bongov1.Event, exclude func(*bongov1.Event) bool) (bool, error) {
 	occ := []*bongov1.Event{ev}
 	first, last := ev.StartTime, ev.EndTime
 	if ev.Rrule != "" {
 		up := strings.ToUpper(ev.Rrule)
 		if !strings.Contains(up, "COUNT=") && !strings.Contains(up, "UNTIL=") {
+			return true, nil
+		}
+		// Declined here: the store would not take the booking (writeBooking),
+		// and the organiser would get no answer.
+		if store.CheckEventCost(ev) != nil {
 			return true, nil
 		}
 		// An override can move an occurrence before the first slot of the

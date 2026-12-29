@@ -397,6 +397,7 @@ func (b *Backend) newSession(c *gosmtp.Conn, submission bool) (gosmtp.Session, e
 	}
 
 	return &Session{
+		conn:       c,
 		backend:    b,
 		logger:     b.logger,
 		remoteIP:   remoteIP,
@@ -434,6 +435,14 @@ type Session struct {
 	limits *bongov1.SendLimits
 	// rcptAccepted counts the RCPT commands accepted in this transaction.
 	rcptAccepted int
+
+	// Per connection, so Reset() must not clear them. conn is nil in tests that
+	// call the session directly. rcptRefused counts the recipients refused with
+	// 550 (maxRefusedRcpts); groupLookups the group addresses expanded for an
+	// outside sender since its last charged message (maxGroupLookups).
+	conn         *gosmtp.Conn
+	rcptRefused  int
+	groupLookups int
 
 	// DSN parameters (RFC 3461) of the current transaction. localDSN and
 	// externalDSN line up index for index with localRcpts and externalRcpts;
@@ -792,11 +801,39 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 // external recipients is only allowed for authenticated sessions (submission).
 // This is the explicit open-relay guard.
 func (s *Session) Rcpt(to string, opts *gosmtp.RcptOptions) error {
+	if s.rcptRefused >= maxRefusedRcpts {
+		return s.hangUp()
+	}
 	err := s.rcpt(to, opts)
-	if err == nil {
+	var se *gosmtp.SMTPError
+	switch {
+	case err == nil:
 		s.rcptAccepted++
+	case errors.As(err, &se) && se.Code == 550:
+		s.rcptRefused++
 	}
 	return err
+}
+
+// maxRefusedRcpts is how many recipients one connection may have refused with
+// 550 before it is closed. It slows guessing at which mailboxes exist; a client
+// can connect again, within the connection limits. The count is per connection
+// and never shared between clients, so nobody can use it to block another
+// sender: a mail server that reaches it retries the rest of its recipients.
+const maxRefusedRcpts = 20
+
+// hangUp answers 421 and closes the connection. go-smtp has no way to close it
+// after the reply a handler returns, so the reply is written here.
+func (s *Session) hangUp() error {
+	s.logger.Warn("smtp: connection closed: too many refused recipients", "ip", s.remoteIP, "user", s.userID)
+	reply := &gosmtp.SMTPError{Code: 421, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many refused recipients, closing connection"}
+	if s.conn != nil {
+		nc := s.conn.Conn()
+		_ = nc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, _ = fmt.Fprintf(nc, "%d 4.7.0 %s\r\n", reply.Code, reply.Message)
+		_ = s.conn.Close()
+	}
+	return reply
 }
 
 // effectiveMaxRecipients is the per-message recipient cap for this session:
@@ -921,6 +958,13 @@ func (s *Session) rcpt(to string, opts *gosmtp.RcptOptions) error {
 	if errors.As(resolveErr, &gre) && s.backend.groups != nil {
 		if err := s.greylist(to); err != nil {
 			return err
+		}
+		if !s.authed {
+			if s.groupLookups >= maxGroupLookups {
+				s.logger.Warn("groups: RCPT refused: too many group addresses without a message", "to", to, "ip", s.remoteIP)
+				return smtpErr(452, 4, 5, 3, "Too many group recipients, try again later")
+			}
+			s.groupLookups++
 		}
 		return s.rcptGroup(to, gre, dsn)
 	}
@@ -1206,6 +1250,9 @@ func (s *Session) Data(r io.Reader) error {
 			s.logger.Warn("groups: fan-out limit exceeded", "key", s.fanoutKey(), "members", n)
 			return &gosmtp.SMTPError{Code: 452, EnhancedCode: gosmtp.EnhancedCode{4, 7, 0}, Message: "Too many group recipients, try again later"}
 		}
+	}
+	if s.fanoutCount() > 0 {
+		s.groupLookups = 0
 	}
 
 	// A message from an authenticated submitter may need its domain's

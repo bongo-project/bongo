@@ -16,12 +16,24 @@ import (
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
-// maxNewCalendarName is the longest name the New calendar form accepts, in
+// maxNewCalendarName is the longest name the calendar forms accept, in
 // runes. A longer name is refused, not truncated.
 const maxNewCalendarName = 255
 
 // hexColourRE is what <input type=color> posts: # and six hex digits.
 var hexColourRE = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+
+// calendarName cleans a submitted calendar name: control characters are dropped.
+// ok is false when nothing is left or the name is too long.
+func calendarName(raw string) (name string, ok bool) {
+	name = strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return -1
+		}
+		return c
+	}, raw))
+	return name, name != "" && utf8.RuneCountInString(name) <= maxNewCalendarName
+}
 
 // CreateCalendar handles POST /calendar: a new calendar of the user's own,
 // optionally holding tasks. The GUID is generated here, never taken from the
@@ -31,13 +43,8 @@ func (h *CalendarHandler) CreateCalendar(w http.ResponseWriter, r *http.Request)
 	userID, _ := middleware.UserFromContext(r.Context())
 	locale := middleware.LocaleFromContext(r.Context())
 
-	name := strings.TrimSpace(strings.Map(func(c rune) rune {
-		if unicode.IsControl(c) {
-			return -1
-		}
-		return c
-	}, r.FormValue("name")))
-	if name == "" || utf8.RuneCountInString(name) > maxNewCalendarName {
+	name, ok := calendarName(r.FormValue("name"))
+	if !ok {
 		http.Error(w, i18n.T(locale, "calendar.errNewName"), http.StatusBadRequest)
 		return
 	}

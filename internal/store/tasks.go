@@ -79,8 +79,12 @@ func taskPrefix(userID string) []byte {
 }
 
 // Create stores a new task, or overwrites the one with the same guid, and
-// stamps both timestamps.
+// stamps both timestamps. It fails with ErrRecurrenceCost for a series that
+// costs too much to expand.
 func (s *TaskStore) Create(userID string, task *bongov1.Task) (string, error) {
+	if err := checkCost(taskSet(task), nil); err != nil {
+		return "", err
+	}
 	if task.Guid == "" {
 		task.Guid = generateGUID()
 	}
@@ -94,8 +98,19 @@ func (s *TaskStore) Create(userID string, task *bongov1.Task) (string, error) {
 }
 
 // Update replaces an existing task and stamps updated_at. The caller carries
-// created_at over.
+// created_at over. Like Create it fails with ErrRecurrenceCost, except for a
+// series already stored that way (checkCost).
 func (s *TaskStore) Update(userID, guid string, task *bongov1.Task) error {
+	err := checkCost(taskSet(task), func() *recurrenceSet {
+		old, err := s.Get(userID, guid)
+		if err != nil {
+			return nil
+		}
+		return taskSet(old)
+	})
+	if err != nil {
+		return err
+	}
 	task.Guid = guid
 	task.UpdatedAt = time.Now().Unix()
 	if err := s.put(userID, task); err != nil {

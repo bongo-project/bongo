@@ -192,13 +192,28 @@ func (h *AddressVerifyHandler) process(j verifyJob) {
 // idle reports whether every submitted job has finished.
 func (h *AddressVerifyHandler) idle() bool { return h.pending.Load() == 0 }
 
+// addressErrors are the errors the handlers below send to the address page as
+// they are written here; ShowAddresses prints no other text.
+var addressErrors = []string{
+	"Address is required",
+	"Invalid email address",
+	"Address not found",
+	"A verification code has already been sent to this address",
+	"Too many verification requests, try again later",
+	"Verification code is required",
+	"No pending verification for this address",
+	"Verification code has expired",
+	"Too many failed attempts. Please request a new code.",
+	"Incorrect verification code",
+}
+
 // ShowAddresses renders the self-serve address management page.
 //
 // GET /settings/addresses
 func (h *AddressVerifyHandler) ShowAddresses(w http.ResponseWriter, r *http.Request) {
 	userID, email := middleware.UserFromContext(r.Context())
 	flash := flashText(r)
-	errMsg := r.URL.Query().Get("error")
+	errMsg := knownError(r, addressErrors, "settings.sendAsTooManyPending", "settings.sendAsVerificationFailed")
 
 	var addrs []templates.UserAddressInfo
 	if h.addresses != nil {

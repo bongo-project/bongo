@@ -22,6 +22,22 @@ occurrence only. A caller that must not miss an occurrence uses `ListByDateRange
 does. A series that recurs every minute or second reaches the walk limit after months or days; everyday rules
 never do.
 
+Those limits are per series, and a user can store any number. So a series that costs close to them is refused
+when it is written (`internal/store/recurrence_cost.go`): `Create` and `Update` of `EventStore` and `TaskStore`
+fail with `ErrRecurrenceCost` when the walk from the start of the series to one year from now passes 20,000 slots,
+or when the rule never recurs and only the library's search to the year 9999 can tell. A daily series passes for
+54 years, an hourly one for two, and one that repeats every five minutes needs an end within ten weeks.
+- The web answers 400, CalDAV 403 `max-instances`, an invitation card says so and a resource declines. An import
+  counts the event as failed and a subscription leaves it out; after 100 refusals in one file (`CostGate`) every
+  other recurring event of it is refused unchecked.
+- A stored series over the limit, from an older version or grown over the years, can still be edited as long as
+  its start, zone and rule stay the same apart from UNTIL and COUNT. `EventStore.Restore` skips the check and is
+  only for putting back a record that was just replaced; a multi-step write asks `CheckEventCost` first.
+- The check runs where the command is made, never in the FSM. A node of an older version does not make it.
+
+A reminder pass reads only events that have a reminder (`ListWithReminders`) and spends at most one second on
+each user. The next pass goes on where it stopped, so those reminders can be late but are not lost.
+
 ## Limits on calendar and contact requests
 
 **CalDAV and CardDAV (`internal/davlimit`).** go-webdav collects a whole answer in memory

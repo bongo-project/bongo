@@ -71,7 +71,7 @@ func TestCalDAVPutWithValarmSetsNoServerReminder(t *testing.T) {
 	}
 
 	fireAt := start.Add(-10 * time.Minute)
-	if got := a.dueReminders(fireAt, []string{userID}); len(got) != 0 {
+	if got := a.dueReminders(fireAt, []string{userID}, reminderResume{}); len(got) != 0 {
 		t.Errorf("%d reminders due for a VALARM-only event, want 0", len(got))
 	}
 
@@ -80,7 +80,7 @@ func TestCalDAVPutWithValarmSetsNoServerReminder(t *testing.T) {
 	if err := a.Events.Update(userID, stored.Guid, stored); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.dueReminders(fireAt, []string{userID}); len(got) != 1 {
+	if got := a.dueReminders(fireAt, []string{userID}, reminderResume{}); len(got) != 1 {
 		t.Errorf("%d reminders due with ReminderMinutes set, want 1 (control)", len(got))
 	}
 }

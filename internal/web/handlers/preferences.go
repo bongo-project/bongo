@@ -56,7 +56,7 @@ func (h *PreferencesHandler) ShowSettings(w http.ResponseWriter, r *http.Request
 	var fwd templates.ForwardView
 	if h.forwarder != nil {
 		fwd.Targets = h.forwarder.View(userID)
-		fwd.Error = r.URL.Query().Get("error")
+		fwd.Error = knownError(r, nil, forwardErrorIDs...)
 	}
 	templ.Handler(templates.SettingsPage(prefs, email, flash, fwd)).ServeHTTP(w, r)
 }

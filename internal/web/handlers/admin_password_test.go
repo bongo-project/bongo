@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/bongo-project/bongo/internal/auth"
+	"github.com/bongo-project/bongo/internal/web/middleware"
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
@@ -227,5 +228,37 @@ func TestAdminCreateUserAcceptsConfirmedPassword(t *testing.T) {
 		nil, func(r *http.Request) *http.Request { return withGlobalAdmin(r, env.globalAdminID) })
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// An administrator's own password is changed on the Security page, which asks
+// for the current one: the reset route refuses both modes and the form is gone.
+func TestResetPasswordRefusesOwnAccount(t *testing.T) {
+	self, _ := middleware.UserFromContext(resetRequest("x").Context())
+	if self == "" {
+		t.Fatal("the test request has no signed-in user")
+	}
+	h, _, _, applier := newQuotaTestEnv(t)
+	old, _ := bcrypt.GenerateFromPassword([]byte("old"), bcrypt.MinCost)
+	for _, id := range []string{self, "u-other"} {
+		putStoredProfile(t, applier, id, &bongov1.UserProfile{Email: id + "@example.com", PasswordHash: old})
+	}
+	for _, form := range []url.Values{
+		{"mode": {"generate"}}, {"mode": {"set"}, "new_password": {"Typed by admin 1"}, "confirm_password": {"Typed by admin 1"}},
+	} {
+		if w := resetPost(t, h, self, form); w.Code != http.StatusForbidden {
+			t.Errorf("%s on the own account = %d, want 403", form.Get("mode"), w.Code)
+		}
+	}
+	if got := readStoredProfile(t, h, self); string(got.PasswordHash) != string(old) {
+		t.Error("the stored password changed")
+	}
+	for id, want := range map[string]bool{self: false, "u-other": true} {
+		req := resetRequest(id)
+		w := httptest.NewRecorder()
+		h.ShowUser(w, req)
+		if has := strings.Contains(w.Body.String(), "/reset-password"); w.Code != http.StatusOK || has != want {
+			t.Errorf("page of %s: status %d, reset form shown = %v, want %v", id, w.Code, has, want)
+		}
 	}
 }

@@ -69,6 +69,13 @@ type groupState struct {
 	pending int
 }
 
+// maxGroupLookups is how many group addresses a connection from outside may name
+// before it delivers a message to a group. Expanding one reads every member's
+// account, and the fan-out cap is only charged at DATA, so without this a client
+// that never sends a message costs reads for free. Past it the answer is 452: a
+// mail server delivers to the recipients it has and sends the rest again.
+const maxGroupLookups = 20
+
 func (g *groupState) reset() { *g = groupState{} }
 
 // fanoutKey is the key the fan-out cap counts under: the account for an

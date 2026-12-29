@@ -213,6 +213,20 @@ func fwdError(w http.ResponseWriter, r *http.Request, id string, code int) {
 	http.Error(w, fwdText(r, id), code)
 }
 
+// forwardErrorIDs are the errors the handlers below send to the settings page,
+// which prints no other text.
+var forwardErrorIDs = []string{
+	"settings.fwdBadCode",
+	"settings.fwdCodeExpired",
+	"settings.fwdCodeRequired",
+	"settings.fwdInvalidAddress",
+	"settings.fwdNoPending",
+	"settings.fwdTooManyAttempts",
+	flashMessages[flashFwdRateLimited.id],
+	flashMessages[flashFwdUnavailable.id],
+	flashMessages[flashFwdTooManyPending.id],
+}
+
 // forwardRedirect redirects to the settings page with a translated message.
 func forwardRedirect(w http.ResponseWriter, r *http.Request, key, id string) {
 	http.Redirect(w, r, "/settings?"+key+"="+url.QueryEscape(fwdText(r, id)), http.StatusSeeOther)

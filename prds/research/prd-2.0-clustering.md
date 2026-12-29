@@ -56,6 +56,11 @@ store (bongo-orig `src/agents/store`; see the 1.0 PRD, section 6).
 - `bongo backup` reads on the node that runs it; a follower can lag the
   leader (from v0.17 8.2, moved by US-R3).
 
+- Cluster listeners hold up on an untrusted network: the Raft TLS listener has a
+  handshake deadline and a connection cap, as the public listeners have.
+- A node that gossips on a routable address needs an encryption key, whether or
+  not it has a join list; today only a joining node must have one.
+
 ### C. Sharding users
 - A placement directory (user to shard group), itself replicated, read on
   every request routing decision.

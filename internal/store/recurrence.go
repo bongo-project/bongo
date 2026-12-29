@@ -60,6 +60,9 @@ import (
 // has. The size limits bound what each step costs and so the whole walk, to
 // some hundreds of milliseconds for the worst rule they admit.
 //
+// These limits are per series. What keeps many series from adding up is that a
+// series close to them is refused when it is written (recurrence_cost.go).
+//
 // Every refusal wraps ErrRecurrenceLimit. A series over a limit is treated
 // like one whose rule does not parse: it has no occurrences to find, and
 // ListByDateRange shows its base occurrence only.
@@ -424,6 +427,8 @@ type cursor struct {
 	// spent is the cost of the slots pulled (recurrenceSet.stepCost), and
 	// counted the slots passed on, for a COUNT the set applies itself.
 	spent, counted int
+	// limit replaces seriesWalkCap when it is set.
+	limit int
 	// held is a slot pulled from the library and not passed on yet.
 	held    time.Time
 	holding bool
@@ -470,12 +475,16 @@ func (c *cursor) pull() {
 	if c.next == nil {
 		c.next = c.s.rule.Iterator()
 	}
+	limit := seriesWalkCap
+	if c.limit > 0 {
+		limit = c.limit
+	}
 	occ, ok := c.next()
 	switch {
 	case !ok:
 		c.done = true
-	case c.spent+c.s.stepCost > seriesWalkCap:
-		c.done, c.err = true, overLimit("more than %d slots from the start of the series", seriesWalkCap)
+	case c.spent+c.s.stepCost > limit:
+		c.done, c.err = true, overLimit("more than %d slots from the start of the series", limit)
 	default:
 		c.spent += c.s.stepCost
 		c.held, c.holding = occ, true

@@ -536,12 +536,12 @@ func (b *Backend) PutCalendarObject(ctx context.Context, path string, calendar *
 
 	if existing != nil {
 		if err := b.events.Update(userID, guid, event); err != nil {
-			return nil, fmt.Errorf("updating event: %w", err)
+			return nil, saveError("updating event", err)
 		}
 		b.logger.Info("caldav: event updated", "user", userID, "calendar", calID, "guid", guid)
 	} else {
 		if _, err := b.events.Create(userID, event); err != nil {
-			return nil, fmt.Errorf("creating event: %w", err)
+			return nil, saveError("creating event", err)
 		}
 		b.logger.Info("caldav: event created", "user", userID, "calendar", calID, "guid", guid)
 	}

@@ -208,8 +208,18 @@ func (r *subscriptionRefresher) apply(userID string, cal *bongov1.Calendar, feed
 	}
 
 	wanted := make(map[string]bool, len(feed.Events))
+	var gate store.CostGate
+	skipped := 0
 	for _, fe := range feed.Events {
 		guid := store.SubscriptionEventGUID(cal.Guid, fe.UID)
+		if existing := byGUID[guid]; existing == nil || !bytes.Equal(existing.IcalRaw, fe.Raw) {
+			// An event the store would refuse is left out, and an older version
+			// of it deleted below, so that it does not end the whole refresh.
+			if gate.Check(fe.Event) != nil {
+				skipped++
+				continue
+			}
+		}
 		wanted[guid] = true
 		existing := byGUID[guid]
 		switch {
@@ -231,6 +241,9 @@ func (r *subscriptionRefresher) apply(userID string, cal *bongov1.Calendar, feed
 				return fmt.Errorf("updating event: %w", err)
 			}
 		}
+	}
+	if skipped > 0 {
+		r.logger.Warn("calendar-subscriptions: left out events that repeat too often", "user", userID, "calendar", cal.Guid, "events", skipped)
 	}
 	for _, e := range all {
 		if e.CalendarId != cal.Guid || wanted[e.Guid] {

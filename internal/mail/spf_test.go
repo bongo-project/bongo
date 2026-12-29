@@ -2,6 +2,7 @@ package mail
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 )
@@ -122,16 +123,22 @@ func TestSPFSoftfail(t *testing.T) {
 	}
 }
 
-// countingResolver wraps a mockResolver and counts TXT lookups so tests can
-// assert the RFC 7208 DNS-lookup budget is enforced.
+// countingResolver wraps a mockResolver and counts TXT and address lookups so
+// tests can assert the RFC 7208 DNS-lookup limits are enforced.
 type countingResolver struct {
 	*mockResolver
 	txtLookups int
+	ipLookups  int
 }
 
 func (c *countingResolver) LookupTXT(ctx context.Context, domain string) ([]string, error) {
 	c.txtLookups++
 	return c.mockResolver.LookupTXT(ctx, domain)
+}
+
+func (c *countingResolver) LookupIP(ctx context.Context, host string) ([]net.IP, error) {
+	c.ipLookups++
+	return c.mockResolver.LookupIP(ctx, host)
 }
 
 // TestSPFIncludeLoopIsPermerror ensures a self-referential include tree does not
@@ -182,4 +189,101 @@ func TestSPFExceedsLookupLimit(t *testing.T) {
 
 func spfChainDomain(i int) string {
 	return "d" + string(rune('a'+i%26)) + string(rune('0'+i/26)) + ".example"
+}
+
+// spfMXHostIP is the address of the i-th host of the MX set spfMXSet builds.
+func spfMXHostIP(i int) net.IP {
+	return net.ParseIP(fmt.Sprintf("198.51.100.%d", i+1))
+}
+
+// spfMXSet returns an MX set of n hosts and the address record of each.
+func spfMXSet(n int) ([]*net.MX, map[string][]net.IP) {
+	records := make([]*net.MX, 0, n)
+	ips := make(map[string][]net.IP, n)
+	for i := 0; i < n; i++ {
+		host := fmt.Sprintf("mx%d.many.example", i)
+		records = append(records, &net.MX{Host: host + ".", Pref: 10})
+		ips[host] = []net.IP{spfMXHostIP(i)}
+	}
+	return records, ips
+}
+
+// TestSPFMXAddressLookupLimit ensures one "mx" mechanism cannot make the server
+// resolve more than maxSPFMXAddressLookups MX hosts (RFC 7208 §4.6.4): a larger
+// MX set is a permerror and none of its hosts is looked up, even when the
+// sender is one of them.
+func TestSPFMXAddressLookupLimit(t *testing.T) {
+	tests := []struct {
+		name          string
+		hosts         int
+		txt           map[string][]string
+		domain        string
+		senderHost    int
+		wantResult    string
+		wantIPLookups int
+	}{
+		{
+			name:          "at the limit, sender is the last host",
+			hosts:         maxSPFMXAddressLookups,
+			txt:           map[string][]string{"many.example": {"v=spf1 mx -all"}},
+			domain:        "many.example",
+			senderHost:    maxSPFMXAddressLookups - 1,
+			wantResult:    "pass",
+			wantIPLookups: maxSPFMXAddressLookups,
+		},
+		{
+			name:       "one over the limit, sender is the first host",
+			hosts:      maxSPFMXAddressLookups + 1,
+			txt:        map[string][]string{"many.example": {"v=spf1 mx -all"}},
+			domain:     "many.example",
+			wantResult: "permerror",
+		},
+		{
+			name:       "large MX set",
+			hosts:      200,
+			txt:        map[string][]string{"many.example": {"v=spf1 mx -all"}},
+			domain:     "many.example",
+			wantResult: "permerror",
+		},
+		{
+			name:       "over the limit, named by mx:domain",
+			hosts:      maxSPFMXAddressLookups + 1,
+			txt:        map[string][]string{"sender.example": {"v=spf1 mx:many.example -all"}},
+			domain:     "sender.example",
+			wantResult: "permerror",
+		},
+		{
+			name:  "over the limit, behind an include",
+			hosts: maxSPFMXAddressLookups + 1,
+			txt: map[string][]string{
+				"sender.example": {"v=spf1 include:many.example -all"},
+				"many.example":   {"v=spf1 mx -all"},
+			},
+			domain:     "sender.example",
+			wantResult: "permerror",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mx, ips := spfMXSet(tt.hosts)
+			resolver := &countingResolver{mockResolver: &mockResolver{
+				txt: tt.txt,
+				mx:  map[string][]*net.MX{"many.example": mx},
+				ips: ips,
+			}}
+			checker := NewSPFCheckerWithResolver(resolver)
+
+			result, err := checker.Check(context.Background(), spfMXHostIP(tt.senderHost), tt.domain)
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			if result != tt.wantResult {
+				t.Errorf("result = %q, want %q", result, tt.wantResult)
+			}
+			if resolver.ipLookups != tt.wantIPLookups {
+				t.Errorf("ipLookups = %d, want %d", resolver.ipLookups, tt.wantIPLookups)
+			}
+		})
+	}
 }

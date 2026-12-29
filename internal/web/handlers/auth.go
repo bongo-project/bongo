@@ -305,9 +305,27 @@ func (h *AuthHandler) TwoFactorPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	errMsg := r.URL.Query().Get("error")
-	recoveryWarning := r.URL.Query().Get("warning")
-	templ.Handler(templates.TwoFactorPage(errMsg, recoveryWarning)).ServeHTTP(w, r)
+	// No warning is ever sent to this page (a recovery-code sign-in carries
+	// its warning to the start page), so ?warning is not read.
+	templ.Handler(templates.TwoFactorPage(twoFactorError(r), "")).ServeHTTP(w, r)
+}
+
+// The only errors TwoFactorVerify sends back to the code page.
+const (
+	twoFactorInvalidCode  = "Invalid code. Please try again."
+	twoFactorVerifyFailed = "Verification failed. Please try again."
+)
+
+// twoFactorError returns the ?error of a refused code submission when it is
+// one of the messages TwoFactorVerify sends. Any other value is dropped: the
+// query string is not trusted, and showing it as written would let a crafted
+// link put arbitrary text in a banner on the sign-in page.
+func twoFactorError(r *http.Request) string {
+	switch msg := r.URL.Query().Get("error"); msg {
+	case twoFactorInvalidCode, twoFactorVerifyFailed:
+		return msg
+	}
+	return ""
 }
 
 // TwoFactorVerify processes the 2FA code submission.
@@ -330,7 +348,7 @@ func (h *AuthHandler) TwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 	profile, err := h.loadProfile(pending.UserID)
 	if err != nil {
 		h.recordFailure(ip, pending.Email)
-		http.Redirect(w, r, "/login/2fa?error="+urlEncode("Verification failed. Please try again."), http.StatusSeeOther)
+		http.Redirect(w, r, "/login/2fa?error="+urlEncode(twoFactorVerifyFailed), http.StatusSeeOther)
 		return
 	}
 
@@ -363,7 +381,7 @@ func (h *AuthHandler) TwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		h.recordFailure(ip, pending.Email)
-		http.Redirect(w, r, "/login/2fa?error="+urlEncode("Invalid code. Please try again."), http.StatusSeeOther)
+		http.Redirect(w, r, "/login/2fa?error="+urlEncode(twoFactorInvalidCode), http.StatusSeeOther)
 		return
 	}
 
@@ -372,7 +390,7 @@ func (h *AuthHandler) TwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 	// would stay replayable, so the login is refused.
 	if err := h.saveProfile(pending.UserID, profile); err != nil {
 		h.recordFailure(ip, pending.Email)
-		http.Redirect(w, r, "/login/2fa?error="+urlEncode("Verification failed. Please try again."), http.StatusSeeOther)
+		http.Redirect(w, r, "/login/2fa?error="+urlEncode(twoFactorVerifyFailed), http.StatusSeeOther)
 		return
 	}
 

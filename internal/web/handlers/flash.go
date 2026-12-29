@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bongo-project/bongo/internal/i18n"
@@ -411,4 +412,23 @@ var flashMessages = map[string]string{
 	flashRequireAppPasswordsNo2FA.id:     "flash.requireAppPasswordsNo2fa",
 	flashRequireAppPasswordsFailed.id:    "flash.requireAppPasswordsFailed",
 	flashSecurity2FADisabledMailAgain.id: "flash.security2faDisabledMailAgain",
+}
+
+// knownError returns the request's ?error when it is one of the messages the
+// handlers of that page redirect with: known as written, or the text of one of
+// ids in the viewer's language. Any other value is dropped, for the reason
+// flashes are keys: a link someone else crafted must not put its own words on
+// a Bongo page.
+func knownError(r *http.Request, known []string, ids ...string) string {
+	msg := r.URL.Query().Get("error")
+	if msg == "" || slices.Contains(known, msg) {
+		return msg
+	}
+	locale := middleware.LocaleFromContext(r.Context())
+	for _, id := range ids {
+		if msg == i18n.T(locale, id) {
+			return msg
+		}
+	}
+	return ""
 }

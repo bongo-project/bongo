@@ -368,3 +368,37 @@ func TestSubscribeCalendarLimit(t *testing.T) {
 		t.Errorf("calendars = %d, want %d", len(cals), store.MaxCalendarsPerUser)
 	}
 }
+
+// Editing a calendar meets the rules of creating one, and an empty field keeps
+// the stored value.
+func TestUpdateCalendarValidates(t *testing.T) {
+	for _, tc := range []struct {
+		name, calName, colour string
+		code                  int
+		wantName, wantColour  string
+	}{
+		{"both", "New", "#a1B2c3", http.StatusOK, "New", "#a1B2c3"},
+		{"empty keeps", "", "", http.StatusOK, "Old", "#112233"},
+		{"control characters dropped", "N\x1b[31mew\r\n", "", http.StatusOK, "N[31mew", "#112233"},
+		{"only control characters", "\x1b\r\n", "", http.StatusBadRequest, "Old", "#112233"},
+		{"too long", strings.Repeat("ä", maxNewCalendarName+1), "", http.StatusBadRequest, "Old", "#112233"},
+		{"colour is not a colour", "New", "red;background:url(x)", http.StatusBadRequest, "Old", "#112233"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTaskEnv(t)
+			if err := e.cal.calendars.CreateNew(taskUser, &bongov1.Calendar{Guid: "c1", Name: "Old", Color: "#112233"}); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			form := url.Values{"name": {tc.calName}, "color": {tc.colour}}
+			e.cal.UpdateCalendar(w, withRoute(sFormReq(http.MethodPut, "/calendar/c1", form), taskUser, map[string]string{"calendarID": "c1"}))
+			got, err := e.cal.calendars.Get(taskUser, "c1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.code || got.Name != tc.wantName || got.Color != tc.wantColour {
+				t.Errorf("status %d, stored %q %q; want %d, %q %q", w.Code, got.Name, got.Color, tc.code, tc.wantName, tc.wantColour)
+			}
+		})
+	}
+}

@@ -45,10 +45,12 @@ type browserReminders struct {
 	a    *Agent
 	mu   sync.Mutex
 	sent map[string]time.Time
+	// resume is only read and written by check, one tick at a time.
+	resume reminderResume
 }
 
 func (a *Agent) newBrowserReminders() *browserReminders {
-	return &browserReminders{a: a, sent: make(map[string]time.Time)}
+	return &browserReminders{a: a, sent: make(map[string]time.Time), resume: reminderResume{}}
 }
 
 // maxZoneOffset is the largest UTC offset in use (Pacific/Kiritimati, UTC+14).
@@ -126,12 +128,21 @@ func hasDeclinedAttendee(e *bongov1.Event) bool {
 	return false
 }
 
+// reminderUserBudget is how long one pass reads the events of one user, so an
+// account with a great many cannot hold up the reminders of the others.
+const reminderUserBudget = time.Second
+
+// reminderResume holds, for each user whose events one pass did not get through
+// within reminderUserBudget, where the next pass goes on. Their reminders come
+// late instead of never: an occurrence stays due until it starts.
+type reminderResume map[string]string
+
 // dueReminders is the one computation both reminder paths share. For each user
-// it expands the events around now with ListByDateRange (which applies EXDATEs
-// and overrides and drops cancelled overrides) and returns the occurrences
-// whose reminder time has passed and whose start has not. Cancelled events and
+// it expands the events around now that have a reminder (ListWithReminders
+// applies EXDATEs and overrides and drops cancelled overrides) and returns the
+// occurrences whose reminder time has passed and whose start has not. Cancelled events and
 // events the owner declined are skipped, for every delivery mode.
-func (a *Agent) dueReminders(now time.Time, userIDs []string) []dueReminder {
+func (a *Agent) dueReminders(now time.Time, userIDs []string, resume reminderResume) []dueReminder {
 	// An all-day event is stored at UTC midnight but starts at midnight in its
 	// owner's zone, up to 14 hours either side of that. Reminders are at most
 	// 60 minutes, so a window of -14h..+15h holds every event that can fire
@@ -142,9 +153,14 @@ func (a *Agent) dueReminders(now time.Time, userIDs []string) []dueReminder {
 	var out []dueReminder
 	for _, userID := range userIDs {
 		loc := a.reminderZone(userID)
-		events, err := a.Events.ListByDateRange(userID, rangeStart, rangeEnd, "")
+		events, next, err := a.Events.ListWithReminders(userID, rangeStart, rangeEnd, resume[userID], reminderUserBudget)
 		if err != nil {
 			continue
+		}
+		delete(resume, userID)
+		if next != "" {
+			resume[userID] = next
+			a.logger.Warn("reminders: a user's events take too long to read, going on at the next pass", "user", userID)
 		}
 		var mine map[string]bool
 		for _, e := range events {
@@ -197,7 +213,7 @@ func (br *browserReminders) check(now time.Time) {
 		a.logger.Warn("reminders: listing users for browser reminders failed", "error", err)
 		return
 	}
-	for _, d := range a.dueReminders(now, userIDs) {
+	for _, d := range a.dueReminders(now, userIDs, br.resume) {
 		e := d.ev
 		if e.ReminderEmail == bongov1.ReminderDelivery_REMINDER_DELIVERY_EMAIL {
 			continue
@@ -255,11 +271,13 @@ type emailReminderPass struct {
 	leader    func() (term string, ok bool)
 	barrier   func(time.Duration) error
 	barriered string
+	resume    reminderResume
 }
 
 func (a *Agent) newEmailReminderPass(sender reminderSender) *emailReminderPass {
 	return &emailReminderPass{
 		a:      a,
+		resume: reminderResume{},
 		sender: sender,
 		apply:  a.ApplyCommand,
 		leader: func() (string, bool) {
@@ -321,7 +339,7 @@ func (p *emailReminderPass) run(now time.Time) int {
 	}
 	profiles := map[string]*bongov1.UserProfile{}
 	sentCount := 0
-	for _, d := range a.dueReminders(now, userIDs) {
+	for _, d := range a.dueReminders(now, userIDs, p.resume) {
 		if d.ev.ReminderEmail == bongov1.ReminderDelivery_REMINDER_DELIVERY_BROWSER {
 			continue
 		}

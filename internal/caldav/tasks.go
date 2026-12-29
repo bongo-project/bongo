@@ -24,6 +24,19 @@ import (
 // something else.
 func (b *Backend) SetTaskStore(ts *store.TaskStore) { b.tasks = ts }
 
+// preconditionMaxInstances names the refusal of a series that costs too much to
+// expand (RFC 4791 section 5.3.2.1).
+const preconditionMaxInstances caldav.PreconditionType = "max-instances"
+
+// saveError is the answer to a failed write of an object: a 403 when the store
+// refused its recurrence rule, else err as what.
+func saveError(what string, err error) error {
+	if errors.Is(err, store.ErrRecurrenceCost) {
+		return preconditionRefusal(preconditionMaxInstances)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
 // preconditionRefusal is a 403 carrying a CALDAV precondition element. The
 // library's NewPreconditionError hard-codes 409, so its error is unwrapped and
 // re-wrapped with the status RFC 4791 5.3.2.1 gives these preconditions;
@@ -180,12 +193,12 @@ func (b *Backend) putTodo(t target, calendar *ical.Calendar, raw []byte, opts *c
 
 	if existing != nil {
 		if err := b.tasks.Update(owner, guid, task); err != nil {
-			return nil, fmt.Errorf("updating task: %w", err)
+			return nil, saveError("updating task", err)
 		}
 		b.logger.Info("caldav: task updated", "user", owner, "calendar", calID, "guid", guid)
 	} else {
 		if _, err := b.tasks.Create(owner, task); err != nil {
-			return nil, fmt.Errorf("creating task: %w", err)
+			return nil, saveError("creating task", err)
 		}
 		b.logger.Info("caldav: task created", "user", owner, "calendar", calID, "guid", guid)
 	}

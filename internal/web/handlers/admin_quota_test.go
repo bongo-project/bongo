@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -283,5 +284,51 @@ func TestCreateUser_NoQuotaSet(t *testing.T) {
 
 	if w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "limit") {
 		t.Errorf("CreateUser unlimited: should not reject with quota error, got 400 with body %q", w.Body.String())
+	}
+}
+
+// createUserAs posts the create-user form for address as a global admin.
+func createUserAs(h *AdminHandler, address string) *httptest.ResponseRecorder {
+	body := url.Values{"email": {address}, "password": {"secret-pw-1"}, "password_confirm": {"secret-pw-1"}}
+	r := httptest.NewRequest(http.MethodPost, "/admin/users", strings.NewReader(body.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctx := middleware.WithUserContext(r.Context(), "admin-id", "admin@example.com")
+	w := httptest.NewRecorder()
+	h.CreateUser(w, r.WithContext(middleware.WithAdminScopeContext(ctx, globalAdminScope())))
+	return w
+}
+
+// Creates that run at the same time cannot go past the domain's user limit.
+func TestCreateUser_MaxUsersHoldsForConcurrentCreates(t *testing.T) {
+	h, ps, dqs, _ := newQuotaTestEnv(t)
+	if err := ps.Set([]byte("/system/domain/example.com"), []byte("enabled")); err != nil {
+		t.Fatal(err)
+	}
+	if err := dqs.SetQuota("example.com", &bongov1.DomainQuota{MaxUsers: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Go(func() { createUserAs(h, fmt.Sprintf("new%d@example.com", i)) })
+	}
+	wg.Wait()
+	if n, err := dqs.CountUsersForDomain("example.com"); err != nil || n != 2 {
+		t.Errorf("users = %d (%v), want exactly the limit of 2", n, err)
+	}
+}
+
+// A limit that cannot be read refuses the create.
+func TestCreateUser_UnreadableQuotaRefuses(t *testing.T) {
+	h, ps, dqs, _ := newQuotaTestEnv(t)
+	for k, v := range map[string]string{"/system/domain/example.com": "enabled", string(store.DomainQuotaKey("example.com")): "\xff\xff"} {
+		if err := ps.Set([]byte(k), []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := createUserAs(h, "new@example.com"); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d %q, want 503", w.Code, w.Body.String())
+	}
+	if n, _ := dqs.CountUsersForDomain("example.com"); n != 0 {
+		t.Errorf("users = %d, want none", n)
 	}
 }

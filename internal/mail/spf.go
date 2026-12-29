@@ -16,9 +16,17 @@ import (
 // outbound DNS amplification).
 const maxSPFDNSLookups = 10
 
+// maxSPFMXAddressLookups is the RFC 7208 §4.6.4 ceiling on the address lookups
+// a single "mx" mechanism may cause: one per MX host. maxSPFDNSLookups charges
+// the mechanism once, whatever the size of the MX set, so without this cap the
+// sender's DNS chooses how many address queries each "mx" term costs. A larger
+// MX set is a permerror, as the RFC requires, and no host in it is resolved.
+const maxSPFMXAddressLookups = 10
+
 // errSPFAbort aborts evaluation and forces a permerror result at the top level.
-// It is raised when the DNS-lookup budget is exhausted or an include/redirect
-// loop is detected, per RFC 7208.
+// It is raised when the DNS-lookup budget is exhausted, an "mx" mechanism names
+// more than maxSPFMXAddressLookups hosts, or an include/redirect loop is
+// detected, per RFC 7208.
 var errSPFAbort = errors.New("spf: evaluation aborted (lookup limit or loop)")
 
 // spfState carries the per-evaluation DNS-lookup budget and the set of already
@@ -191,6 +199,9 @@ func (sc *SPFChecker) matchMechanism(ctx context.Context, senderIP net.IP, domai
 		mxRecords, err := sc.resolver.LookupMX(ctx, lookupDomain)
 		if err != nil {
 			return false, err
+		}
+		if len(mxRecords) > maxSPFMXAddressLookups {
+			return false, errSPFAbort
 		}
 		for _, mx := range mxRecords {
 			host := strings.TrimSuffix(mx.Host, ".")

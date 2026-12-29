@@ -159,3 +159,17 @@ func TestImportCountsCreateFailures(t *testing.T) {
 		t.Fatalf("want only the good event stored, got %d", len(evs))
 	}
 }
+
+func TestImportSkipsCostlySeries(t *testing.T) {
+	ev := func(uid, rule string) string {
+		return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260105T090000Z\r\nRRULE:" + rule + "\r\nSUMMARY:" + uid + "\r\nEND:VEVENT\r\n"
+	}
+	evs, loc := importICS(t, importHead+ev("fine", "FREQ=WEEKLY")+ev("second", "FREQ=SECONDLY")+
+		ev("never", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30")+"END:VCALENDAR\r\n")
+	if len(evs) != 1 || evs[0].Title != "fine" {
+		t.Errorf("stored %d events, want the weekly one only", len(evs))
+	}
+	if !strings.Contains(loc, "flash=events-imported-some-failed") {
+		t.Errorf("Location = %q, want the some-failed import flash", loc)
+	}
+}
