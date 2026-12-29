@@ -127,7 +127,11 @@ func printDirectory[T any](cmd *cobra.Command, o *directoryOpts, items []T, trun
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, strings.Join(header, "\t"))
 		for _, it := range items {
-			_, _ = fmt.Fprintln(tw, strings.Join(row(it), "\t"))
+			cells := row(it)
+			for i, c := range cells {
+				cells[i] = clean(c)
+			}
+			_, _ = fmt.Fprintln(tw, strings.Join(cells, "\t"))
 		}
 		if err := tw.Flush(); err != nil {
 			return fmt.Errorf("writing output: %w", err)

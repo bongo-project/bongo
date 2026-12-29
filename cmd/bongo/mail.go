@@ -111,16 +111,16 @@ func printDanglingRecords(records []danglingMailRecord) {
 		if rec.ReceivedAt > 0 {
 			received = time.Unix(rec.ReceivedAt, 0).UTC().Format(time.RFC3339)
 		}
-		subject := rec.Subject
+		subject := clean(rec.Subject)
 		if subject == "" {
 			subject = "(no subject)"
 		}
-		sender := rec.From
+		sender := clean(rec.From)
 		if sender == "" {
 			sender = "(no sender)"
 		}
 
-		fmt.Printf("\n  user:     %s", rec.UserID)
+		fmt.Printf("\n  user:     %s", clean(rec.UserID))
 		if !rec.UserExists {
 			fmt.Print("  [account no longer exists]")
 		}
@@ -141,7 +141,7 @@ func printDanglingRecords(records []danglingMailRecord) {
 			if i > 0 {
 				label = "           "
 			}
-			fmt.Printf("%s %s uid %d\n", label, ref.Mailbox, ref.UID)
+			fmt.Printf("%s %s uid %d\n", label, clean(ref.Mailbox), ref.UID)
 		}
 	}
 }

@@ -88,12 +88,12 @@ func runAddressOrphans(cmd *cobra.Command, args []string) error {
 		switch o.Kind {
 		case "legacy-alias":
 			reportOnly = true
-			fmt.Printf("  %s -> %s (kind=%s, target has no account)\n", o.Address, o.Target, o.Kind)
+			fmt.Printf("  %s -> %s (kind=%s, target has no account)\n", clean(o.Address), clean(o.Target), o.Kind)
 		case "catchall":
 			reportOnly = true
-			fmt.Printf("  %s -> %s (kind=%s, account no longer exists)\n", o.Address, o.UserID, o.Kind)
+			fmt.Printf("  %s -> %s (kind=%s, account no longer exists)\n", clean(o.Address), clean(o.UserID), o.Kind)
 		default:
-			fmt.Printf("  %s -> %s (kind=%s, account no longer exists)\n", o.Address, o.UserID, o.Kind)
+			fmt.Printf("  %s -> %s (kind=%s, account no longer exists)\n", clean(o.Address), clean(o.UserID), o.Kind)
 		}
 	}
 	fmt.Println("\nMail to address records resolves to a deleted account and is delivered")
