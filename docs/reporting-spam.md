@@ -57,6 +57,12 @@ the scanning port). Reports that taught the local filter are then also sent to
 rspamd's `/learnspam` and `/learnham`, with `learn_password` as the controller
 password. This is off by default, is not editable in the web admin, and a failure
 there is logged and never fails the report. A busy rspamd cannot slow mail
-clients: reports wait in a short queue and are dropped when it is full. See
+clients: reports wait in a short queue and are dropped when it is full.
+
+**One filter for everyone.** Bongo's own filter is per user, but rspamd's is
+shared by the whole server. With `learn_enabled` on, every mailbox user's reports
+change how mail is judged for all users and all domains. Leave it off on a server
+where you do not trust every user, for example one that hosts several
+organisations. See
 `deploy/bongo.example.hcl`. An older Bongo refuses the new keys, so upgrade every
 node first.
