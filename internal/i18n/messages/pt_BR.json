@@ -151,6 +151,7 @@
   "admin.err2faNotOnAccount": "a autenticação de dois fatores não está ativada para esta conta",
   "admin.err2faNotOnUser": "a autenticação de dois fatores não está ativada para este usuário",
   "admin.err2faResetFailed": "falha ao redefinir a autenticação de dois fatores",
+  "admin.errPasswordSelf": "altere sua própria senha na página Segurança",
   "admin.err2faSelf": "desative sua própria autenticação de dois fatores na página Segurança",
   "admin.errAddressIsGroup": "este endereço pertence a um grupo",
   "admin.errAliasCatchAll": "um domínio alias usa o catch-all do seu destino",

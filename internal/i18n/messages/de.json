@@ -1706,6 +1706,7 @@
   "admin.errNoPassword": "Dieses Konto hat kein Passwort.",
   "admin.errAddressIsGroup": "Diese Adresse gehört zu einer Gruppe.",
   "admin.errGroupNotFound": "Gruppe nicht gefunden.",
+  "admin.errPasswordSelf": "Ändern Sie Ihr eigenes Passwort auf der Seite Sicherheit.",
   "admin.err2faSelf": "Deaktivieren Sie Ihre eigene Zwei-Faktor-Authentifizierung auf der Seite Sicherheit.",
   "admin.err2faNotOnUser": "Die Zwei-Faktor-Authentifizierung ist für diesen Benutzer nicht aktiviert.",
   "admin.err2faNotOnAccount": "Die Zwei-Faktor-Authentifizierung ist für dieses Konto nicht aktiviert.",

@@ -749,6 +749,13 @@ func (h *AdminHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An administrator changes their own password on the Security page, which
+	// asks for the current one; this route must not skip that for a stolen
+	// admin session.
+	if self, _ := middleware.UserFromContext(r.Context()); self == userID {
+		http.Error(w, i18n.T(locale, "admin.errPasswordSelf"), http.StatusForbidden)
+		return
+	}
 	// A resource's or shared inbox's password is random and nobody may know it.
 	if first.Kind != "" {
 		http.Error(w, i18n.T(locale, "admin.errNoPassword"), http.StatusBadRequest)

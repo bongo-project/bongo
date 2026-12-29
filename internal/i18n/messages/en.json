@@ -1706,6 +1706,7 @@
   "admin.errNoPassword": "this account has no password",
   "admin.errAddressIsGroup": "this address belongs to a group",
   "admin.errGroupNotFound": "group not found",
+  "admin.errPasswordSelf": "change your own password on the Security page",
   "admin.err2faSelf": "turn off your own two-factor authentication on the Security page",
   "admin.err2faNotOnUser": "two-factor authentication is not on for this user",
   "admin.err2faNotOnAccount": "two-factor authentication is not on for this account",
