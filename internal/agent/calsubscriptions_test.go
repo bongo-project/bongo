@@ -611,3 +611,31 @@ func TestOneClickClientRefusesPrivateNetworks(t *testing.T) {
 		t.Fatal("one-click unsubscribe client must refuse private networks")
 	}
 }
+
+// An event that repeats too often is left out of the calendar, with the older
+// version of it, and does not end the refresh.
+func TestRefreshLeavesOutCostlySeries(t *testing.T) {
+	e := newSubEnv(t)
+	e.fetch.set(ok(feedBody(feedVEvent("a", "A"), feedVEvent("b", "B"))), nil)
+	e.pass(t)
+	if n := len(e.calEvents(t)); n != 2 {
+		t.Fatalf("%d events after the first refresh, want 2", n)
+	}
+
+	costly := strings.Replace(feedVEvent("a", "A"), "SUMMARY:", "RRULE:FREQ=SECONDLY\r\nSUMMARY:", 1)
+	res := ok(feedBody(costly, feedVEvent("b", "B"), feedVEvent("c", "C")))
+	res.ETag = `"v2"`
+	e.fetch.set(res, nil)
+	e.now = e.now.Add(48 * time.Hour)
+	e.pass(t)
+	titles := map[string]bool{}
+	for _, ev := range e.calEvents(t) {
+		titles[ev.Title] = true
+	}
+	if len(titles) != 2 || !titles["B"] || !titles["C"] {
+		t.Errorf("events = %v, want B and C", titles)
+	}
+	if s := e.sub(t); s.LastError != "" {
+		t.Errorf("LastError = %q", s.LastError)
+	}
+}

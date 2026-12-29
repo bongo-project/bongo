@@ -186,6 +186,8 @@ func TestAnswerBookingDecisions(t *testing.T) {
 			opts: bookOpts{rrule: "FREQ=WEEKLY"}, wantAnswer: []string{"DECLINED"}, wantEvents: 0},
 		{name: "series running past the horizon", sender: aliceAdr,
 			opts: bookOpts{rrule: "FREQ=YEARLY;COUNT=20"}, wantAnswer: []string{"DECLINED"}, wantEvents: 0},
+		{name: "series that never recurs is declined", sender: aliceAdr,
+			opts: bookOpts{rrule: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=1"}, wantAnswer: []string{"DECLINED"}, wantEvents: 0},
 		{name: "verified sender on another domain is declined", sender: "carl@other.org",
 			opts: bookOpts{organiser: "carl@other.org"}, wantAnswer: []string{"DECLINED"}, wantEvents: 0},
 		{name: "same domain without an account is declined", sender: "eve@example.org",
@@ -800,7 +802,7 @@ func TestAnswerBookingDeclinesBesideASeriesOverTheLimits(t *testing.T) {
 			if _, err := store.ExpandRecurrence(held, slot, slot+3600); !errors.Is(err, store.ErrRecurrenceLimit) {
 				t.Fatalf("the stored series expands (%v); the test proves nothing", err)
 			}
-			if _, err := e.events.Create(resID, held); err != nil {
+			if err := e.events.Restore(resID, held.Guid, held); err != nil { // Create refuses the rule
 				t.Fatal(err)
 			}
 			e.book(resID, aliceAdr, bookOpts{})

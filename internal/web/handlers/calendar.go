@@ -653,7 +653,7 @@ func (h *CalendarHandler) RescheduleEvent(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.events.Update(owner, guid, event); err != nil {
-		http.Error(w, "failed to reschedule event", http.StatusInternalServerError)
+		saveEventError(w, r, err, "failed to reschedule event")
 		return
 	}
 
@@ -1018,7 +1018,7 @@ func (h *CalendarHandler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := h.events.Create(owner, event); err != nil {
-		http.Error(w, "failed to create event", http.StatusInternalServerError)
+		saveEventError(w, r, err, "failed to create event")
 		return
 	}
 
@@ -1103,8 +1103,8 @@ func (h *CalendarHandler) redirectOldInstanceLink(w http.ResponseWriter, r *http
 // elsewhere, so the RECURRENCE-ID decides, not the first entry. An override
 // that moved its instance off its original date is not listed on that date, so
 // the lookup then runs on the series without its overrides, which names the
-// original slots, and each slot on the date is resolved through FindOccurrence
-// (which applies overrides, exclusions and cancellations).
+// original slots, and each slot on the date is resolved through an
+// OccurrenceFinder (which applies overrides, exclusions and cancellations).
 func oldLinkOccurrence(series *bongov1.Event, day time.Time) *bongov1.Event {
 	datePrefix := day.Format("20060102")
 	from, to := day.Unix(), day.AddDate(0, 0, 1).Unix()
@@ -1121,11 +1121,14 @@ func oldLinkOccurrence(series *bongov1.Event, day time.Time) *bongov1.Event {
 	if err != nil {
 		return nil
 	}
+	// One finder for all the slots: a series can have thousands in a day, and
+	// FindOccurrence decodes the stored object each time.
+	finder := store.NewOccurrenceFinder(series)
 	for _, slot := range slots {
 		if !strings.HasPrefix(slot.RecurrenceId, datePrefix) {
 			continue
 		}
-		if occ, ok := store.FindOccurrence(series, slot.RecurrenceId); ok {
+		if occ, ok := finder.Find(slot.RecurrenceId); ok {
 			return occ
 		}
 	}
@@ -1242,7 +1245,7 @@ func (h *CalendarHandler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.events.Update(owner, guid, updated); err != nil {
-		http.Error(w, "failed to update event", http.StatusInternalServerError)
+		saveEventError(w, r, err, "failed to update event")
 		return
 	}
 
@@ -1391,6 +1394,7 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 	dec := ical.NewDecoder(file)
 	imported := 0
 	failed := 0
+	var gate store.CostGate
 
 	for {
 		cal, err := dec.Decode()
@@ -1435,6 +1439,10 @@ func (h *CalendarHandler) ImportCalendar(w http.ResponseWriter, r *http.Request)
 			event.CalendarId = calID
 			event.IcalRaw = raw
 
+			if err := gate.Check(event); err != nil {
+				failed++
+				continue
+			}
 			if _, err := h.events.Create(owner, event); err != nil {
 				failed++
 				continue
@@ -1748,9 +1756,21 @@ func eventFormError(w http.ResponseWriter, r *http.Request, err error) {
 		http.Error(w, i18n.T(locale, "calendar.attendeeInvalid"), http.StatusBadRequest)
 	case errors.Is(err, errEventEndBeforeStart):
 		http.Error(w, i18n.T(locale, "calendar.endBeforeStart"), http.StatusBadRequest)
+	case errors.Is(err, store.ErrRecurrenceCost):
+		http.Error(w, i18n.T(locale, "calendar.repeatTooOften"), http.StatusBadRequest)
 	default:
 		http.Error(w, "invalid form data: "+err.Error(), http.StatusBadRequest)
 	}
+}
+
+// saveEventError answers a failed write of an event: a 400 that says why when
+// the store refused the repeat rule, else a 500 with msg.
+func saveEventError(w http.ResponseWriter, r *http.Request, err error, msg string) {
+	if errors.Is(err, store.ErrRecurrenceCost) {
+		eventFormError(w, r, err)
+		return
+	}
+	http.Error(w, msg, http.StatusInternalServerError)
 }
 
 // carryOverParticipants keeps what the event form does not model. The form

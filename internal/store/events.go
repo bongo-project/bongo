@@ -52,8 +52,12 @@ func eventPrefix(userID string) []byte {
 	return []byte(fmt.Sprintf("/user/%s/event/", userID))
 }
 
-// Create creates a new event and returns its GUID.
+// Create creates a new event and returns its GUID. It fails with
+// ErrRecurrenceCost for a series that costs too much to expand.
 func (s *EventStore) Create(userID string, event *bongov1.Event) (string, error) {
+	if err := checkCost(eventSet(event), nil); err != nil {
+		return "", err
+	}
 	if event.Guid == "" {
 		event.Guid = generateGUID()
 	}
@@ -106,8 +110,25 @@ func (s *EventStore) Get(userID, guid string) (*bongov1.Event, error) {
 	return &event, nil
 }
 
-// Update updates an existing event.
+// Update updates an existing event. Like Create it fails with
+// ErrRecurrenceCost, except for a series already stored that way (checkCost).
 func (s *EventStore) Update(userID, guid string, event *bongov1.Event) error {
+	err := checkCost(eventSet(event), func() *recurrenceSet {
+		old, err := s.Get(userID, guid)
+		if err != nil {
+			return nil
+		}
+		return eventSet(old)
+	})
+	if err != nil {
+		return err
+	}
+	return s.Restore(userID, guid, event)
+}
+
+// Restore is Update without the check of the recurrence rule, for a caller that
+// puts back a record it has just replaced.
+func (s *EventStore) Restore(userID, guid string, event *bongov1.Event) error {
 	event.Guid = guid
 	event.UpdatedAt = time.Now().Unix()
 
@@ -161,14 +182,46 @@ func (s *EventStore) ListByDateRange(userID string, start, end int64, calendarID
 // limits (ErrRecurrenceLimit), as stored: the listing holds at most the base
 // occurrence of each, so it says nothing about their later occurrences.
 func (s *EventStore) ListByDateRangeChecked(userID string, start, end int64, calendarID string) (events, refused []*bongov1.Event, err error) {
-	iter, err := s.pebble.PrefixScan(eventPrefix(userID))
+	events, refused, _, err = s.listRange(userID, start, end, func(e *bongov1.Event) bool {
+		return calendarID == "" || e.CalendarId == calendarID
+	}, "", 0)
+	return events, refused, err
+}
+
+// ListWithReminders is ListByDateRange over the events that have a reminder.
+// It stops once it has worked for budget and returns the key to pass as from to
+// go on after the last event it read; next is "" when it reached the end. It
+// reads at least one event, so a caller that goes on gets through them all.
+func (s *EventStore) ListWithReminders(userID string, start, end int64, from string, budget time.Duration) (events []*bongov1.Event, next string, err error) {
+	events, _, next, err = s.listRange(userID, start, end, func(e *bongov1.Event) bool {
+		return e.ReminderMinutes > 0
+	}, from, budget)
+	return events, next, err
+}
+
+// listRange expands the events keep lets through, from the key from on ("" for
+// the first), for at most budget (0 for no bound).
+func (s *EventStore) listRange(userID string, start, end int64, keep func(*bongov1.Event) bool, from string, budget time.Duration) (events, refused []*bongov1.Event, next string, err error) {
+	prefix := eventPrefix(userID)
+	lower := prefix
+	if from > string(prefix) {
+		lower = []byte(from)
+	}
+	iter, err := s.pebble.RangeScan(lower, prefixUpperBound(prefix))
 	if err != nil {
-		return nil, nil, fmt.Errorf("scanning events: %w", err)
+		return nil, nil, "", fmt.Errorf("scanning events: %w", err)
 	}
 	defer iter.Close()
 
+	began, read := time.Now(), false
+
 	left := listCloneCap
 	for iter.Next() {
+		if budget > 0 && read && time.Since(began) > budget {
+			next = string(iter.Key())
+			break
+		}
+		read = true
 		val, err := iter.Value()
 		if err != nil {
 			continue
@@ -178,8 +231,7 @@ func (s *EventStore) ListByDateRangeChecked(userID string, start, end int64, cal
 			continue
 		}
 
-		// Filter by calendar if specified.
-		if calendarID != "" && event.CalendarId != calendarID {
+		if !keep(&event) {
 			continue
 		}
 
@@ -217,7 +269,7 @@ func (s *EventStore) ListByDateRangeChecked(userID string, start, end int64, cal
 		return events[i].StartTime < events[j].StartTime
 	})
 
-	return events, refused, nil
+	return events, refused, next, nil
 }
 
 // ListAll returns events for a user with pagination.

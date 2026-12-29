@@ -1,6 +1,7 @@
 package caldav
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -540,11 +541,21 @@ func TestEventCalendarQueryTimeRange(t *testing.T) {
 			"BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT5M\r\nRRULE:FREQ=SECONDLY\r\nEND:VALARM\r\nEND:VEVENT\r\n")
 	}
 	for guid, extra := range map[string]string{
-		"once": "", "weekly": "RRULE:FREQ=WEEKLY\r\n", "ended": "RRULE:FREQ=WEEKLY;COUNT=2\r\n", "seconds": "RRULE:FREQ=SECONDLY\r\n",
+		"once": "", "weekly": "RRULE:FREQ=WEEKLY\r\n", "ended": "RRULE:FREQ=WEEKLY;COUNT=2\r\n", "seconds": "RRULE:FREQ=SECONDLY;COUNT=1\r\n",
 	} {
 		if code := e.put(tdOwner, tdPath(tdPersonal, guid), vevent(guid, extra), nil); code != http.StatusCreated {
 			t.Fatalf("seed %s = %d", guid, code)
 		}
+	}
+	// A PUT of the open series is refused; an older version may have stored it.
+	seconds, err := e.events.Get(tdOwner, "seconds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds.Rrule = "FREQ=SECONDLY"
+	seconds.IcalRaw = bytes.Replace(seconds.IcalRaw, []byte(";COUNT=1"), nil, 1)
+	if err := e.events.Restore(tdOwner, "seconds", seconds); err != nil {
+		t.Fatal(err)
 	}
 	query := func(inner string) string {
 		body := `<?xml version="1.0"?><C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop>` +
@@ -567,4 +578,36 @@ func TestEventCalendarQueryTimeRange(t *testing.T) {
 	check(query(`<C:time-range start="20300506T000000Z" end="20300507T000000Z"/>`), "once", "weekly", "ended", "seconds")
 	check(query(`<C:time-range start="20310101T000000Z" end="99990101T000000Z"/>`), "weekly", "seconds")
 	check(query(`<C:comp-filter name="VALARM"><C:time-range start="19700101T000000Z" end="99990101T000000Z"/></C:comp-filter>`), "once", "weekly", "ended", "seconds")
+}
+
+// A series that costs too much to expand is refused with a precondition the
+// client can read, on create and on update, and is not stored.
+func TestPutCostlySeriesIsForbidden(t *testing.T) {
+	e := newTdEnv(t)
+	for _, kind := range []struct{ name, comp, cal, when string }{
+		{"event", "VEVENT", tdPersonal, "DTSTART:20260506T090000Z"}, {"task", "VTODO", tdTasks, "DUE:20260506T090000Z"},
+	} {
+		body := func(rule string) string {
+			return vcal("BEGIN:" + kind.comp + "\r\nUID:s1\r\nDTSTAMP:20260101T000000Z\r\n" + kind.when + "\r\nRRULE:" + rule + "\r\nSUMMARY:x\r\nEND:" + kind.comp + "\r\n")
+		}
+		path := tdPath(kind.cal, kind.name)
+		hdr := map[string]string{"Content-Type": "text/calendar"}
+		refused := func(when string) {
+			if code, resp := e.do(tdOwner, http.MethodPut, path, body("FREQ=SECONDLY"), hdr); code != http.StatusForbidden || !strings.Contains(resp, "max-instances") {
+				t.Errorf("%s, %s: %d %s; want 403 with max-instances", kind.name, when, code, resp)
+			}
+		}
+		refused("create")
+		if e.app.writes != 0 {
+			t.Errorf("%s: a refused create wrote", kind.name)
+		}
+		if code, resp := e.do(tdOwner, http.MethodPut, path, body("FREQ=WEEKLY"), hdr); code != http.StatusCreated {
+			t.Fatalf("%s, weekly: %d %s", kind.name, code, resp)
+		}
+		e.app.writes = 0
+		refused("update")
+		if e.app.writes != 0 {
+			t.Errorf("%s: a refused update wrote", kind.name)
+		}
+	}
 }

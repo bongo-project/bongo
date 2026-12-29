@@ -166,6 +166,7 @@
   "calendar.attendeesTooMany": "Ein Termin kann höchstens %d Teilnehmer haben.",
   "calendar.attendeeInvalid": "Mindestens eine Teilnehmeradresse ist ungültig.",
   "calendar.endBeforeStart": "Das Ereignis muss nach seinem Beginn enden.",
+  "calendar.repeatTooOften": "Diese Wiederholung ist zu häufig oder läuft zu lange. Wählen Sie ein längeres Intervall oder ein früheres Ende.",
   "calendar.exportIcs": ".ics exportieren",
   "calendar.importIcs": ".ics importieren",
   "calendar.selectIcs": "ICS-Datei zum Importieren auswählen",

@@ -113,7 +113,7 @@ func TestDueRemindersFilters(t *testing.T) {
 			name := fmt.Sprintf("due%d", i)
 			uid := newMailUser(t, a, name)
 			mailEvent(t, a, uid, tc.ev(name+"@localhost"))
-			if got := a.dueReminders(mailNow, []string{uid}); len(got) != tc.want {
+			if got := a.dueReminders(mailNow, []string{uid}, reminderResume{}); len(got) != tc.want {
 				t.Fatalf("due = %d, want %d", len(got), tc.want)
 			}
 		})
@@ -142,7 +142,7 @@ func TestDueRemindersHonoursExdateAndOverride(t *testing.T) {
 		{"moved occurrence at its old time", at(20, 8, 50), 0},
 		{"moved occurrence at its new time", at(20, 14, 50), 1},
 	} {
-		if got := a.dueReminders(tc.now, []string{uid}); len(got) != tc.want {
+		if got := a.dueReminders(tc.now, []string{uid}, reminderResume{}); len(got) != tc.want {
 			t.Errorf("%s: due = %d, want %d", tc.name, len(got), tc.want)
 		}
 	}

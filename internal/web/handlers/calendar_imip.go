@@ -880,6 +880,9 @@ func (h *CalendarHandler) storeInvited(userID string, old, ev *bongov1.Event) in
 	} else {
 		err = h.events.Update(userID, ev.Guid, ev)
 	}
+	if errors.Is(err, store.ErrRecurrenceCost) {
+		return inviteResult{Status: http.StatusConflict, Message: err.Error()}
+	}
 	if err != nil {
 		slog.Warn("calendar: saving an invited event failed", "user", userID, "error", err)
 		return inviteResult{Status: http.StatusInternalServerError, Message: "failed to save the event"}

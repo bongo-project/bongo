@@ -92,8 +92,10 @@ type readers struct {
 func readSeries(t *testing.T, es *EventStore, user, rule string, start time.Time) (r readers, task *bongov1.Task) {
 	t.Helper()
 	ev := ruleEvent(rule, start)
-	if _, err := es.Create(user, ev); err != nil {
-		t.Fatalf("Create: %v", err)
+	// Create refuses some of these rules (recurrence_cost.go); an older version
+	// may have stored them.
+	if err := es.Restore(user, ev.Guid, ev); err != nil {
+		t.Fatalf("Restore: %v", err)
 	}
 	task = ruleTask(rule, start, "")
 	from, to := start.Add(-time.Hour), start.AddDate(0, 0, 2)
@@ -239,8 +241,8 @@ func TestSeriesWalkIsCapped(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			user := fmt.Sprintf("u%d", i)
 			ev := ruleEvent(tc.rule, tc.start)
-			if _, err := es.Create(user, ev); err != nil {
-				t.Fatalf("Create: %v", err)
+			if err := es.Restore(user, ev.Guid, ev); err != nil { // Create refuses some
+				t.Fatalf("Restore: %v", err)
 			}
 			from, to := limitStart, limitStart.AddDate(0, 0, 1)
 			var r readers

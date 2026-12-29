@@ -540,6 +540,7 @@
   "calendar.description": "Descrição",
   "calendar.editEvent": "Editar evento",
   "calendar.endBeforeStart": "O evento deve terminar depois de começar.",
+  "calendar.repeatTooOften": "Esta repetição é muito frequente ou dura tempo demais. Escolha um intervalo maior ou um término mais próximo.",
   "calendar.endDate": "Data de término",
   "calendar.endTime": "Hora de término",
   "calendar.errAlreadySubscribed": "Você já está inscrito neste calendário.",

@@ -1449,3 +1449,35 @@ func TestParseScope(t *testing.T) {
 		}
 	}
 }
+
+// An edit of "this and following" whose new rule costs too much is refused
+// before anything is written.
+func TestCostlyFollowingSeriesLeavesTheOriginal(t *testing.T) {
+	env := newQuotaEnv(t)
+	h := NewCalendarHandler(env.events, env.calendars, nil)
+	start := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
+	ev := &bongov1.Event{Guid: "s", Title: "S", CalendarId: "default", Rrule: "FREQ=WEEKLY", StartTime: start.Unix(), EndTime: start.Add(time.Hour).Unix()}
+	if _, err := env.events.Create(quotaUser, ev); err != nil {
+		t.Fatal(err)
+	}
+	const rid = "20260119T090000Z"
+	occ, ok := store.FindOccurrence(ev, rid)
+	if !ok {
+		t.Fatal("no occurrence")
+	}
+	form := proto.Clone(occ).(*bongov1.Event)
+	form.Rrule = "FREQ=SECONDLY"
+	_, err := h.editFollowing(instanceEdit{userID: quotaUser, existing: ev, slot: time.Unix(occ.StartTime, 0).UTC(), rid: rid, form: form, now: start}, 2)
+	if !errors.Is(err, store.ErrRecurrenceCost) {
+		t.Fatalf("err = %v, want ErrRecurrenceCost", err)
+	}
+	all, _, err := env.events.ListAll(quotaUser, 0, 0)
+	if err != nil || len(all) != 1 || all[0].Rrule != "FREQ=WEEKLY" {
+		t.Errorf("stored = %v, %v; want the original series alone", all, err)
+	}
+	w := httptest.NewRecorder()
+	writeInstanceError(w, httptest.NewRequest(http.MethodPost, "/", nil), store.ErrRecurrenceCost)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", w.Code)
+	}
+}

@@ -166,6 +166,7 @@
   "calendar.attendeesTooMany": "Un evento puede tener como máximo %d asistentes.",
   "calendar.attendeeInvalid": "Una o más direcciones de asistentes no son válidas.",
   "calendar.endBeforeStart": "El evento debe terminar después de comenzar.",
+  "calendar.repeatTooOften": "Esta repetición es demasiado frecuente o dura demasiado. Elija un intervalo más largo o un final más temprano.",
   "calendar.exportIcs": "Exportar .ics",
   "calendar.importIcs": "Importar .ics",
   "calendar.selectIcs": "Seleccionar archivo ICS para importar",

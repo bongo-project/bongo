@@ -181,3 +181,21 @@ func TestReminderLoopFiresOnceAcrossHour(t *testing.T) {
 		t.Errorf("sent holds %d entries after the event started, want 0", n)
 	}
 }
+
+// A pass that stopped in the middle of a user's events goes on there, and the
+// pass after it starts from the first event again.
+func TestDueRemindersGoesOnWhereThePassStopped(t *testing.T) {
+	a := reminderTestAgent(t)
+	uid := newMailUser(t, a, "resume")
+	mailEvent(t, a, uid, &bongov1.Event{Guid: "a-first"})
+	mailEvent(t, a, uid, &bongov1.Event{Guid: "b-second"})
+	resume := reminderResume{uid: "/user/" + uid + "/event/b"}
+	for i, want := range []int{1, 2} {
+		if got := a.dueReminders(mailNow, []string{uid}, resume); len(got) != want {
+			t.Errorf("pass %d: %d reminders due, want %d", i+1, len(got), want)
+		}
+		if len(resume) != 0 {
+			t.Errorf("pass %d: resume = %v after reading to the end", i+1, resume)
+		}
+	}
+}
