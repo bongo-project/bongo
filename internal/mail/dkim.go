@@ -168,7 +168,7 @@ func (ds *DKIMSigner) signUntil(rawMsg []byte, expires time.Time) ([]byte, error
 		Signer:                 ds.key,
 		HeaderCanonicalization: dkim.CanonicalizationRelaxed,
 		BodyCanonicalization:   dkim.CanonicalizationRelaxed,
-		HeaderKeys:             []string{"from", "to", "subject", "date", "message-id", "content-type"},
+		HeaderKeys:             dkimHeaderKeys(rawMsg),
 		Expiration:             expires,
 	}
 
@@ -178,6 +178,64 @@ func (ds *DKIMSigner) signUntil(rawMsg []byte, expires time.Time) ([]byte, error
 	}
 
 	return signed.Bytes(), nil
+}
+
+// dkimSignedHeaders are the header fields a signature covers: who the message
+// is from and to, where a reply goes, its subject, date and id, and how its
+// body is decoded. A well-formed message holds at most one of each (RFC 5322
+// section 3.6, RFC 2045). Sender is left out: a mailing list that adds only that
+// field keeps the signature.
+var dkimSignedHeaders = []string{
+	"from", "reply-to", "to", "cc", "subject", "date", "message-id",
+	"content-type", "content-transfer-encoding",
+}
+
+// dkimMaxSignedInstances bounds how many instances of one field are signed.
+// The signer reads the whole header block for every h= entry and writes h= on
+// one unfolded line, so the list must not grow with the message.
+const dkimMaxSignedInstances = 4
+
+// dkimHeaderKeys returns the h= list for rawMsg: each name in
+// dkimSignedHeaders once for every instance the header block holds, and once
+// more. The extra entry signs that no further instance exists (RFC 6376
+// section 5.4). A verifier matches fields from the bottom up while a reader
+// may show the top one, so without it a field added to a signed message, or a
+// second copy put above a signed one, would be carried by the signature; with
+// it the signature fails.
+//
+// Fields are counted as the signer picks them: the name is what precedes the
+// first colon, without surrounding space, compared without case. A field
+// repeated more than dkimMaxSignedInstances times gets that many entries plus
+// one, which sign its lowest instances and do not guard against another.
+func dkimHeaderKeys(rawMsg []byte) []string {
+	counts := make([]int, len(dkimSignedHeaders))
+	first := true
+	for line := range bytes.Lines(rawMsg) {
+		line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+		if len(line) == 0 {
+			break
+		}
+		if !first && (line[0] == ' ' || line[0] == '\t') {
+			continue // a folded line belongs to the field above it
+		}
+		first = false
+		name, _, _ := bytes.Cut(line, []byte(":"))
+		field := string(bytes.TrimSpace(name))
+		for i, key := range dkimSignedHeaders {
+			if strings.EqualFold(field, key) {
+				counts[i]++
+				break
+			}
+		}
+	}
+
+	keys := make([]string, 0, 2*len(dkimSignedHeaders))
+	for i, key := range dkimSignedHeaders {
+		for range min(counts[i], dkimMaxSignedInstances) + 1 {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func parsePrivateKey(pemData []byte) (crypto.Signer, error) {
