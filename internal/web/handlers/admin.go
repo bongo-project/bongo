@@ -2784,7 +2784,23 @@ func (h *AdminHandler) LogViewer(w http.ResponseWriter, r *http.Request) {
 	templ.Handler(templates.AdminLogViewer(email)).ServeHTTP(w, r)
 }
 
-// LogStream streams log entries via SSE.
+// logHeartbeat is how often an idle log stream sends a comment, so that nothing
+// on the way drops it. A variable so tests need not wait.
+var logHeartbeat = 30 * time.Second
+
+// logLevelShown reports whether an entry of level have is shown when the page
+// asks for min and above. An empty or unknown min shows everything.
+func logLevelShown(have, min string) bool {
+	var h, m slog.Level
+	if m.UnmarshalText([]byte(min)) != nil || h.UnmarshalText([]byte(have)) != nil {
+		return true
+	}
+	return h >= m
+}
+
+// LogStream streams log entries via SSE: first the recent ones, then new ones.
+// The level parameter means that level and above. A browser that reconnects
+// sends Last-Event-ID and gets only what it has not seen.
 // This is a global-only endpoint.
 func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 	scope := middleware.AdminScopeFromContext(r.Context())
@@ -2812,14 +2828,32 @@ func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no") // proxy no-buffer; Connection header is illegal over HTTP/2
 
-	ch := h.logSink.Subscribe()
+	afterID, _ := strconv.ParseInt(r.Header.Get("Last-Event-ID"), 10, 64)
+	recent, ch := h.logSink.Subscribe(afterID)
 	defer h.logSink.Unsubscribe(ch)
 
+	write := func(entry LogEntry) {
+		if !logLevelShown(entry.Level, level) || component != "" && !strings.EqualFold(entry.Component, component) {
+			return
+		}
+		fmt.Fprintf(w, "data: %s [%s] %s: %s\nid: %d\n\n",
+			entry.Time.Format("15:04:05.000"),
+			strings.ToUpper(entry.Level),
+			entry.Component,
+			strings.NewReplacer("\r", " ", "\n", " ").Replace(entry.Message),
+			entry.ID,
+		)
+	}
+	for _, entry := range recent {
+		write(entry)
+	}
 	// Send a real data event immediately so the UI can show that Connect worked
 	// even when no new log entries are produced after opening the stream.
 	fmt.Fprintf(w, "data: %s [INFO] web: Log stream connected\n\n", time.Now().Format("15:04:05.000"))
 	flusher.Flush()
 
+	heartbeat := time.NewTicker(logHeartbeat)
+	defer heartbeat.Stop()
 	ctx, cancel := streamContext(r)
 	defer cancel()
 	for {
@@ -2830,21 +2864,10 @@ func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			// Filter by level. slog stores levels as upper-case names while the
-			// UI sends lower-case option values.
-			if level != "" && !strings.EqualFold(entry.Level, level) {
-				continue
-			}
-			// Filter by component.
-			if component != "" && !strings.EqualFold(entry.Component, component) {
-				continue
-			}
-			fmt.Fprintf(w, "data: %s [%s] %s: %s\n\n",
-				entry.Time.Format("15:04:05.000"),
-				strings.ToUpper(entry.Level),
-				entry.Component,
-				entry.Message,
-			)
+			write(entry)
+			flusher.Flush()
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
 			flusher.Flush()
 		}
 	}

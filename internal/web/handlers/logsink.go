@@ -9,32 +9,50 @@ import (
 
 // LogEntry represents a single log entry for streaming.
 type LogEntry struct {
+	ID        int64 // set by Emit; increases, also across a restart
 	Time      time.Time
 	Level     string
 	Component string
 	Message   string
 }
 
-// LogSink captures slog entries and fans them out to SSE subscribers.
+// logHistory is how many recent entries the sink keeps in memory, so that the
+// log page is not empty on a quiet server.
+const logHistory = 200
+
+// LogSink captures slog entries, keeps the newest logHistory of them and fans
+// them out to SSE subscribers.
 type LogSink struct {
-	mu          sync.RWMutex
+	mu          sync.Mutex
 	subscribers map[chan LogEntry]struct{}
+	recent      []LogEntry // oldest first
+	lastID      int64
 }
 
 // NewLogSink creates a new LogSink.
 func NewLogSink() *LogSink {
 	return &LogSink{
 		subscribers: make(map[chan LogEntry]struct{}),
+		// Starting at the clock keeps ids growing across a restart, so a
+		// browser that reconnects gets the new process's entries.
+		lastID: time.Now().UnixMicro(),
 	}
 }
 
-// Subscribe returns a channel that receives log entries.
-func (ls *LogSink) Subscribe() chan LogEntry {
+// Subscribe returns the kept entries newer than afterID and a channel that
+// receives every entry after them.
+func (ls *LogSink) Subscribe(afterID int64) ([]LogEntry, chan LogEntry) {
 	ch := make(chan LogEntry, 100)
 	ls.mu.Lock()
+	defer ls.mu.Unlock()
 	ls.subscribers[ch] = struct{}{}
-	ls.mu.Unlock()
-	return ch
+	var recent []LogEntry
+	for _, e := range ls.recent {
+		if e.ID > afterID {
+			recent = append(recent, e)
+		}
+	}
+	return recent, ch
 }
 
 // Unsubscribe removes a subscriber channel.
@@ -45,10 +63,17 @@ func (ls *LogSink) Unsubscribe(ch chan LogEntry) {
 	close(ch)
 }
 
-// Emit sends a log entry to all subscribers.
+// Emit keeps a log entry and sends it to all subscribers.
 func (ls *LogSink) Emit(entry LogEntry) {
-	ls.mu.RLock()
-	defer ls.mu.RUnlock()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.lastID++
+	entry.ID = ls.lastID
+	if len(ls.recent) == logHistory {
+		copy(ls.recent, ls.recent[1:])
+		ls.recent = ls.recent[:logHistory-1]
+	}
+	ls.recent = append(ls.recent, entry)
 	for ch := range ls.subscribers {
 		select {
 		case ch <- entry:
