@@ -495,10 +495,6 @@ label.calendar-sidebar-btn:focus-within {
   background: #252a3a;
 }
 
-.admin-log-btn-auto {
-  margin-left: auto;
-}
-
 .avatar-colour-0 { background: #517faf; }
 .avatar-colour-1 { background: #5aad4a; }
 .avatar-colour-2 { background: #ee8d03; }

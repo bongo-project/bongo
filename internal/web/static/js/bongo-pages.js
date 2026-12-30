@@ -45,38 +45,70 @@ function appendAdminLogLine(output, text, className) {
   output.scrollTop = output.scrollHeight;
 }
 
+// Shows the state of the log stream beside the button, and makes the button do
+// the opposite of that state. The texts are data attributes of the elements.
+function setAdminLogStatus(status) {
+  var pill = document.getElementById('log-status');
+  var button = document.getElementById('log-connect');
+  if (pill) {
+    pill.dataset.state = status;
+    pill.textContent = pill.getAttribute('data-text-' + status);
+  }
+  if (button) {
+    var open = status !== 'disconnected' && status !== 'failed';
+    button.dataset.logAction = open ? 'disconnect' : 'connect';
+    button.textContent = button.getAttribute(open ? 'data-text-disconnect' : 'data-text-connect');
+  }
+}
+
+function closeAdminLogs() {
+  var state = getAdminLogState();
+  if (state.source) state.source.close();
+  state.source = null;
+}
+
 function connectAdminLogs() {
   var output = document.querySelector('[data-log-output]');
   var level = document.getElementById('log-level');
   var component = document.getElementById('log-component');
-  var connectButton = document.getElementById('log-connect');
   if (!output || !level || !component) return;
 
-  var state = getAdminLogState();
-  if (state.source) state.source.close();
-
-  var url = '/admin/logs/stream?level=' + encodeURIComponent(level.value) +
-    '&component=' + encodeURIComponent(component.value);
-  state.source = new EventSource(url);
+  closeAdminLogs();
+  var source = new EventSource('/admin/logs/stream?level=' + encodeURIComponent(level.value) +
+    '&component=' + encodeURIComponent(component.value));
+  getAdminLogState().source = source;
   output.textContent = '';
-  appendAdminLogLine(output, i18n('js.logConnecting'), 'log-line log-line-muted');
-  state.source.onopen = function() {
-    if (connectButton) connectButton.classList.add('connected');
-    appendAdminLogLine(output, i18n('js.logConnected'), 'log-line log-line-muted');
+  setAdminLogStatus('connecting');
+  source.onopen = function() {
+    setAdminLogStatus('connected');
   };
-  state.source.onmessage = function(e) {
+  source.onmessage = function(e) {
     appendAdminLogLine(output, e.data, 'log-line');
   };
-  state.source.onerror = function() {
-    if (connectButton) connectButton.classList.remove('connected');
-    appendAdminLogLine(output, i18n('js.logConnectionLost'), 'log-line log-line-error');
+  source.onerror = function() {
+    // The browser retries a lost connection itself. It gives up when the
+    // server answers with an error, such as 403 or 503.
+    setAdminLogStatus(source.readyState === EventSource.CLOSED ? 'failed' : 'reconnecting');
   };
+}
+
+function disconnectAdminLogs() {
+  closeAdminLogs();
+  setAdminLogStatus('disconnected');
 }
 
 function initAdminLogViewer() {
   var viewer = document.querySelector('.log-viewer');
-  if (!viewer || viewer.dataset.logInit === 'true') return;
+  if (!viewer) {
+    closeAdminLogs();
+    return;
+  }
+  if (viewer.dataset.logInit === 'true') return;
   viewer.dataset.logInit = 'true';
+  ['log-level', 'log-component'].forEach(function(id) {
+    var select = document.getElementById(id);
+    if (select) select.addEventListener('change', connectAdminLogs);
+  });
   connectAdminLogs();
 }
 
@@ -191,6 +223,8 @@ document.addEventListener('click', function(e) {
   if (logAction) {
     if (logAction.dataset.logAction === 'connect') {
       connectAdminLogs();
+    } else if (logAction.dataset.logAction === 'disconnect') {
+      disconnectAdminLogs();
     } else if (logAction.dataset.logAction === 'clear') {
       clearAdminLogOutput();
     }
