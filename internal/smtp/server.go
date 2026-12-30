@@ -3,6 +3,7 @@ package smtp
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net"
 	netmail "net/mail"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -778,8 +780,10 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 	}
 	s.logger.Debug("smtp: MAIL FROM", "from", from)
 
-	// SPF check.
-	if s.backend.spfChecker != nil && s.remoteIP != nil {
+	// SPF says which servers may send for a domain, so it is checked only for mail
+	// from other servers. An authenticated user's own client is rarely listed,
+	// and its "fail" would go out in the relayed copy as Received-SPF.
+	if s.backend.spfChecker != nil && s.remoteIP != nil && (!s.submission || !s.authed) {
 		domain := extractDomain(from)
 		if domain != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1188,6 +1192,7 @@ func (s *Session) Data(r io.Reader) error {
 	// be an address the user may send as, because the outbound queue DKIM-signs
 	// by the header From domain. Group expansion: a message that already names
 	// a group is not expanded for it again.
+	added := ""
 	if (s.submission && s.authed) || len(s.groupState.groups) > 0 {
 		hdr, replay, err := readHeaderBlock(r)
 		if err != nil {
@@ -1205,6 +1210,7 @@ func (s *Session) Data(r io.Reader) error {
 				observability.SMTPMessagesTotal.WithLabelValues("rejected").Inc()
 				return s.dataFailure("submission header check", err)
 			}
+			added = s.missingHeaders(hdr, parsed)
 		}
 		if len(s.groupState.groups) > 0 && parseErr != nil {
 			// Only an unauthenticated message gets here (submission was refused
@@ -1274,6 +1280,7 @@ func (s *Session) Data(r io.Reader) error {
 		domain := sanitizeHeaderValue(extractDomain(s.from))
 		fmt.Fprintf(&prefix, "Received-SPF: %s (bongo; domain=%s)\r\n", sanitizeHeaderValue(s.spfResult), domain)
 	}
+	prefix.WriteString(added)
 	reader := io.MultiReader(strings.NewReader(prefix.String()), r)
 
 	sourceIP := ""
@@ -1638,6 +1645,35 @@ func (s *Session) checkSubmissionHeaderFrom(hdr []byte, h netmail.Header) error 
 	}
 	return nil
 }
+
+// missingHeaders returns the Date and Message-ID fields an authenticated
+// submission arrived without (RFC 6409 sections 8.2 and 8.3), or "". They are
+// added before the message is stored, so every copy and the DKIM signature carry
+// them: the signature also covers the absence of a field, so a later hop could
+// not add one. A field that is present is kept, whatever its value. The
+// Message-ID uses the domain of the first From address, as web compose does.
+func (s *Session) missingHeaders(hdr []byte, h netmail.Header) string {
+	n := mail.CountHeaderFields(hdr, "Date", "Message-ID")
+	var b strings.Builder
+	if n[0] == 0 {
+		b.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
+	}
+	if n[1] == 0 {
+		domain := ""
+		if addrs, err := netmail.ParseAddressList(h.Get("From")); err == nil && len(addrs) > 0 {
+			domain = extractDomain(addrs[0].Address)
+		}
+		if !messageIDDomain.MatchString(domain) {
+			domain = cmp.Or(s.backend.hostname, "localhost")
+		}
+		b.WriteString("Message-ID: <" + uuid.New().String() + "@" + sanitizeHeaderValue(domain) + ">\r\n")
+	}
+	return b.String()
+}
+
+// messageIDDomain matches a domain that can stand in a Message-ID as it is; an
+// internationalised one in its Unicode form cannot.
+var messageIDDomain = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)*$`)
 
 func malformedFrom(msg string) error {
 	return &gosmtp.SMTPError{Code: 550, EnhancedCode: gosmtp.EnhancedCode{5, 6, 0}, Message: msg}

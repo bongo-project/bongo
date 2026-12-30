@@ -90,7 +90,13 @@ Accepted limitation: any other label whose bytes all decode is trusted even when
   hosted domain into an alias, which receives and sends.
 - **Submission** refuses a message unless it has one From field in every spelling
   (`mail.FromFields`): net/mail files "From :" under another name, while the DKIM signature
-  covers it as From.
+  covers it as From. A missing `Date` or `Message-ID` is added (`Session.missingHeaders`,
+  RFC 6409 section 8) before the message is stored, so the relayed, local and journal copies
+  agree. It has to be before signing: the DKIM signature covers the absence of a field, so one
+  added later breaks it. A field that is present is never changed, and mail from other servers
+  is not completed. SPF is not checked on an authenticated submission: the client's address
+  says nothing about the domain, and the result would go out as `Received-SPF`. DMARC and the
+  bounce and vacation rules go by the authenticated user instead.
 - **Reports to outside senders** are signed by this server and anyone can cause one. They
   quote only Date, Message-ID and the first line of Subject, never the body, and their DKIM
   signature expires after three days (`DKIMRegistry.SignUntil`).
