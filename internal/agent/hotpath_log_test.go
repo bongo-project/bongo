@@ -310,24 +310,27 @@ func TestAcceptedMessageLogsOneInfoLine(t *testing.T) {
 					t.Errorf("accepted line user_id = %q, want %q", v.String(), ids["alice"])
 				}
 			}
-			// SPF ran, through the table, and its result is DEBUG.
-			spfDomain := "remote.invalid"
-			if tt.submission {
-				spfDomain = "hotpath.test"
-			}
-			if !dns.asked(spfDomain) {
-				t.Errorf("SPF did not look up %s", spfDomain)
-			}
+			// SPF ran for mail from another server, through the table, and its
+			// result is DEBUG. It does not run for an authenticated submission.
 			var spf []capturedRecord
 			for _, r := range recs {
 				if r.msg == "smtp: SPF result" {
 					spf = append(spf, r)
 				}
 			}
-			if len(spf) != 1 || spf[0].level != slog.LevelDebug {
-				t.Errorf("smtp: SPF result records = %v, want one at DEBUG", spf)
-			} else if !tt.submission && spf[0].attrs["result"].String() != "pass" {
-				t.Errorf("SPF result = %v, want pass", spf[0].attrs["result"])
+			if tt.submission {
+				if len(spf) != 0 {
+					t.Errorf("smtp: SPF result records = %v, want none on submission", spf)
+				}
+			} else {
+				if !dns.asked("remote.invalid") {
+					t.Error("SPF did not look up remote.invalid")
+				}
+				if len(spf) != 1 || spf[0].level != slog.LevelDebug {
+					t.Errorf("smtp: SPF result records = %v, want one at DEBUG", spf)
+				} else if spf[0].attrs["result"].String() != "pass" {
+					t.Errorf("SPF result = %v, want pass", spf[0].attrs["result"])
+				}
 			}
 			if tt.disclaimer {
 				if got := testutil.ToFloat64(observability.DisclaimerAppliedTotal) - appliedBefore; got < 1 {

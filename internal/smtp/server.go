@@ -780,8 +780,10 @@ func (s *Session) Mail(from string, opts *gosmtp.MailOptions) error {
 	}
 	s.logger.Debug("smtp: MAIL FROM", "from", from)
 
-	// SPF check.
-	if s.backend.spfChecker != nil && s.remoteIP != nil {
+	// SPF says which servers may send for a domain, so it is checked only for mail
+	// from other servers. An authenticated user's own client is rarely listed,
+	// and its "fail" would go out in the relayed copy as Received-SPF.
+	if s.backend.spfChecker != nil && s.remoteIP != nil && (!s.submission || !s.authed) {
 		domain := extractDomain(from)
 		if domain != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
