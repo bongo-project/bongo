@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -123,16 +124,16 @@ func readLogStream(t *testing.T, sink *LogSink, query, lastEventID, until string
 	}
 }
 
-func TestLogStreamLevelMeansThatLevelAndAbove(t *testing.T) {
+func TestLogStreamLevelMeansExactlyThatLevel(t *testing.T) {
 	for _, tt := range []struct {
 		level string
 		want  []string
 		not   []string
 	}{
 		{"", []string{"a-debug", "a-info", "a-warn", "a-error"}, nil},
-		{"debug", []string{"a-debug", "a-info", "a-warn", "a-error"}, nil},
-		{"info", []string{"a-info", "a-warn", "a-error"}, []string{"a-debug"}},
-		{"warn", []string{"a-warn", "a-error"}, []string{"a-debug", "a-info"}},
+		{"debug", []string{"a-debug"}, []string{"a-info", "a-warn", "a-error"}},
+		{"info", []string{"a-info"}, []string{"a-debug", "a-warn", "a-error"}},
+		{"warn", []string{"a-warn"}, []string{"a-debug", "a-info", "a-error"}},
 		{"error", []string{"a-error"}, []string{"a-debug", "a-info", "a-warn"}},
 	} {
 		t.Run("level "+tt.level, func(t *testing.T) {
@@ -140,7 +141,9 @@ func TestLogStreamLevelMeansThatLevelAndAbove(t *testing.T) {
 			for _, l := range []string{"DEBUG", "INFO", "WARN", "ERROR"} {
 				sink.Emit(LogEntry{Level: l, Component: "smtp", Message: "a-" + strings.ToLower(l)})
 			}
-			got := readLogStream(t, sink, "?level="+tt.level, "", "a-error")
+			last := cmp.Or(strings.ToUpper(tt.level), "ERROR")
+			sink.Emit(LogEntry{Level: last, Component: "smtp", Message: "a-end"})
+			got := readLogStream(t, sink, "?level="+tt.level, "", "a-end")
 			for _, w := range tt.want {
 				if !strings.Contains(got, w) {
 					t.Errorf("missing %q in\n%s", w, got)

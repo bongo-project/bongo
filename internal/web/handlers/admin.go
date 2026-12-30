@@ -2788,19 +2788,9 @@ func (h *AdminHandler) LogViewer(w http.ResponseWriter, r *http.Request) {
 // on the way drops it. A variable so tests need not wait.
 var logHeartbeat = 30 * time.Second
 
-// logLevelShown reports whether an entry of level have is shown when the page
-// asks for min and above. An empty or unknown min shows everything.
-func logLevelShown(have, min string) bool {
-	var h, m slog.Level
-	if m.UnmarshalText([]byte(min)) != nil || h.UnmarshalText([]byte(have)) != nil {
-		return true
-	}
-	return h >= m
-}
-
 // LogStream streams log entries via SSE: first the recent ones, then new ones.
-// The level parameter means that level and above. A browser that reconnects
-// sends Last-Event-ID and gets only what it has not seen.
+// The level parameter means exactly that level; empty means all. A browser that
+// reconnects sends Last-Event-ID and gets only what it has not seen.
 // This is a global-only endpoint.
 func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 	scope := middleware.AdminScopeFromContext(r.Context())
@@ -2833,7 +2823,7 @@ func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 	defer h.logSink.Unsubscribe(ch)
 
 	write := func(entry LogEntry) {
-		if !logLevelShown(entry.Level, level) || component != "" && !strings.EqualFold(entry.Component, component) {
+		if level != "" && !strings.EqualFold(entry.Level, level) || component != "" && !strings.EqualFold(entry.Component, component) {
 			return
 		}
 		fmt.Fprintf(w, "data: %s [%s] %s: %s\nid: %d\n\n",

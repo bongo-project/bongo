@@ -254,7 +254,6 @@
   "admin.logDisconnected": "Desconectado",
   "admin.logFailed": "Não foi possível conectar",
   "admin.logLevelFilter": "Filtro de nível de log",
-  "admin.logLevelUp": "%s e acima",
   "admin.logOutput": "Saída de log",
   "admin.logReconnecting": "Conexão perdida, tentando novamente",
   "admin.logs": "Logs",

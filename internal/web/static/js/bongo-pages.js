@@ -97,6 +97,13 @@ function disconnectAdminLogs() {
   setAdminLogStatus('disconnected');
 }
 
+// A changed filter needs a new stream, but never opens one the user did not ask for.
+function refilterAdminLogs() {
+  var source = getAdminLogState().source;
+  if (source && source.readyState !== EventSource.CLOSED) connectAdminLogs();
+}
+
+// The stream opens only when the user presses Connect.
 function initAdminLogViewer() {
   var viewer = document.querySelector('.log-viewer');
   if (!viewer) {
@@ -107,9 +114,8 @@ function initAdminLogViewer() {
   viewer.dataset.logInit = 'true';
   ['log-level', 'log-component'].forEach(function(id) {
     var select = document.getElementById(id);
-    if (select) select.addEventListener('change', connectAdminLogs);
+    if (select) select.addEventListener('change', refilterAdminLogs);
   });
-  connectAdminLogs();
 }
 
 function initContactsPage() {
