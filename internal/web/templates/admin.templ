@@ -1429,9 +1429,9 @@ templ AdminLogViewer(email string) {
 					<label class="admin-log-label">{ t(ctx, "admin.level") }:</label>
 					<select id="log-level" class="form-select" aria-label={ t(ctx, "admin.logLevelFilter") }>
 						<option value="">{ t(ctx, "common.all") }</option>
-						<option value="debug">{ fmt.Sprintf(t(ctx, "admin.logLevelUp"), "DEBUG") }</option>
-						<option value="info" selected>{ fmt.Sprintf(t(ctx, "admin.logLevelUp"), "INFO") }</option>
-						<option value="warn">{ fmt.Sprintf(t(ctx, "admin.logLevelUp"), "WARN") }</option>
+						<option value="debug">DEBUG</option>
+						<option value="info">INFO</option>
+						<option value="warn">WARN</option>
 						<option value="error">ERROR</option>
 					</select>
 					<label class="admin-log-label admin-log-label-spaced">{ t(ctx, "admin.component") }:</label>
@@ -1443,7 +1443,7 @@ templ AdminLogViewer(email string) {
 						<option value="web">{ t(ctx, "admin.web") }</option>
 						<option value="queue">{ t(ctx, "admin.queue") }</option>
 					</select>
-					<span id="log-status" class="log-status" role="status" data-state="connecting" data-text-connecting={ t(ctx, "admin.connecting") } data-text-connected={ t(ctx, "admin.logConnected") } data-text-reconnecting={ t(ctx, "admin.logReconnecting") } data-text-failed={ t(ctx, "admin.logFailed") } data-text-disconnected={ t(ctx, "admin.logDisconnected") }>{ t(ctx, "admin.connecting") }</span>
+					<span id="log-status" class="log-status" role="status" data-state="disconnected" data-text-connecting={ t(ctx, "admin.connecting") } data-text-connected={ t(ctx, "admin.logConnected") } data-text-reconnecting={ t(ctx, "admin.logReconnecting") } data-text-failed={ t(ctx, "admin.logFailed") } data-text-disconnected={ t(ctx, "admin.logDisconnected") }>{ t(ctx, "admin.logDisconnected") }</span>
 					<button type="button" id="log-connect" class="btn-outline admin-log-btn" data-log-action="connect" data-text-connect={ t(ctx, "admin.connect") } data-text-disconnect={ t(ctx, "admin.disconnect") }>{ t(ctx, "admin.connect") }</button>
 					<button type="button" id="log-clear" class="btn-outline admin-log-btn" data-log-action="clear">{ t(ctx, "admin.clear") }</button>
 				</div>

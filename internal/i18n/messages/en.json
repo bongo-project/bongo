@@ -634,7 +634,6 @@
   "admin.logReconnecting": "Connection lost, trying again",
   "admin.logFailed": "Could not connect",
   "admin.logDisconnected": "Disconnected",
-  "admin.logLevelUp": "%s and above",
   "calendar.navigation": "Calendar navigation",
   "nav.navigation": "Navigation",
   "calendar.event": "Event",
