@@ -526,6 +526,7 @@ The templ compiler uses content hashing, not timestamps. If the generated
 **Mail client can't connect**
 Make sure you're connecting to the plain (non-TLS) IMAP port `1143`, not the
 TLS port `1993`. For SMTP, use submission port `2587` with authentication.
+Mail submitted without a `Date` or `Message-ID` header gets one added.
 
 **Antispam is too aggressive / not aggressive enough**
 The default spam threshold is 0.5. Over time, the Bayesian filter will learn

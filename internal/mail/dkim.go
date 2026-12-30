@@ -203,12 +203,24 @@ const dkimMaxSignedInstances = 4
 // second copy put above a signed one, would be carried by the signature; with
 // it the signature fails.
 //
-// Fields are counted as the signer picks them: the name is what precedes the
-// first colon, without surrounding space, compared without case. A field
-// repeated more than dkimMaxSignedInstances times gets that many entries plus
+// A field repeated more than dkimMaxSignedInstances times gets that many entries plus
 // one, which sign its lowest instances and do not guard against another.
 func dkimHeaderKeys(rawMsg []byte) []string {
-	counts := make([]int, len(dkimSignedHeaders))
+	counts := CountHeaderFields(rawMsg, dkimSignedHeaders...)
+	keys := make([]string, 0, 2*len(dkimSignedHeaders))
+	for i, key := range dkimSignedHeaders {
+		for range min(counts[i], dkimMaxSignedInstances) + 1 {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// CountHeaderFields returns how often each of names occurs in the header block
+// of rawMsg. Fields are counted as the DKIM signer picks them: the name is what
+// precedes the first colon, without surrounding space, compared without case.
+func CountHeaderFields(rawMsg []byte, names ...string) []int {
+	counts := make([]int, len(names))
 	first := true
 	for line := range bytes.Lines(rawMsg) {
 		line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
@@ -221,21 +233,14 @@ func dkimHeaderKeys(rawMsg []byte) []string {
 		first = false
 		name, _, _ := bytes.Cut(line, []byte(":"))
 		field := string(bytes.TrimSpace(name))
-		for i, key := range dkimSignedHeaders {
+		for i, key := range names {
 			if strings.EqualFold(field, key) {
 				counts[i]++
 				break
 			}
 		}
 	}
-
-	keys := make([]string, 0, 2*len(dkimSignedHeaders))
-	for i, key := range dkimSignedHeaders {
-		for range min(counts[i], dkimMaxSignedInstances) + 1 {
-			keys = append(keys, key)
-		}
-	}
-	return keys
+	return counts
 }
 
 func parsePrivateKey(pemData []byte) (crypto.Signer, error) {

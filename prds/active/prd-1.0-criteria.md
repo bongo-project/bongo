@@ -887,6 +887,10 @@ Not planned:
 
 ### 8.2 Candidates for later
 
+- (found 2026-12-30, fixed for v0.23.3) An authenticated submission without a
+  `Message-ID` or `Date` was relayed without one, though RFC 6409 section 8.3
+  says a submission server SHOULD add the first. Both are now added when they
+  are missing.
 - (US-P4) Backfill passes reopen every account's database once per batch
   (20,000 opens per pass at 10,000 accounts); skip accounts with nothing
   pending. On the v0.23.0 target runs (2026-12-26, 1,500 accounts) resident
