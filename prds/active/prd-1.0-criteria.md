@@ -287,7 +287,8 @@ in Phase S its effect on speed, measured by US-P1.
       same day the operator made the small fetch p99 and the number of search
       index files informational (`--gate-skip-noisy`). Under that rule two of
       the four pairs agree; the others differ on drain time and unsent
-      messages, and on SMTP p50. Still not met.
+      messages, and on SMTP p50. Not met; a known limit that does not block
+      1.0 (8.1 decision 20).
 - [x] `report-compare` (from the load-test tool) compares two reports and
       flags any figure that is worse by more than 10%.
 - [x] Figures for v0.17.0 are recorded as the baseline in `docs/storage.md`
@@ -907,6 +908,11 @@ Not planned:
     the validation of a value within 1.x when no compatible fix closes the
     hole. The release notes say so under "Before you upgrade". Keys are still
     never removed (`docs/compatibility.md`, "Security fixes").
+20. (operator, 2026-12-31) The US-P1 criterion that two benchmark runs agree
+    within 10% on every gated figure does not block 1.0. It is a known limit
+    of the short benchmark: delivered messages a second agreed in all four
+    pairs of the final load test, and two pairs agreed on every gated figure.
+    The box stays unticked.
 
 ### 8.2 Candidates for later
 
