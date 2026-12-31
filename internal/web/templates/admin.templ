@@ -45,6 +45,8 @@ type SystemHealth struct {
 	// Update is the new-release banner, set only for a global admin and only
 	// after the stored answer was validated again.
 	Update *UpdateBanner
+	// Version is the version card: the result of the version check.
+	Version VersionCard
 	// IndexLag is this node's search index lag; nil when the node has no
 	// indexer (edge, agent roles). Counts and ages only, never user ids.
 	IndexLag *IndexLagView
@@ -75,6 +77,29 @@ type UpdateBanner struct {
 	URL      templ.SafeURL
 	Security bool
 }
+
+// VersionCard is the outcome of the version check, beside the running version.
+type VersionCard struct {
+	State string // one of the Version... states below
+	// Latest is the newer release, set with VersionNewer only.
+	Latest    string
+	CheckedAt time.Time // zero: never
+	// Problem is why the last check gave no answer; empty when it did.
+	Problem  string
+	CanCheck bool
+}
+
+// The states and problems are the message keys that describe them.
+const (
+	VersionCheckOff    = "admin.versionCheck.off"
+	VersionNotRelease  = "admin.versionCheck.notRelease"
+	VersionNotChecked  = "admin.versionCheck.notChecked"
+	VersionCurrent     = "admin.versionCheck.current"
+	VersionNewer       = "admin.versionCheck.newer"
+	VersionUnknown     = "admin.versionCheck.unknown"
+	VersionUnreachable = "admin.versionCheck.unreachable"
+	VersionBadAnswer   = "admin.versionCheck.badAnswer"
+)
 
 // AdminKPI is one stat card in a KPI row. Delta is empty unless a previous
 // value genuinely exists; DeltaSign colours it (negative is the error colour).
@@ -356,6 +381,7 @@ templ AdminDashboard(health SystemHealth, email string, require2FA bool, flash s
 			}
 			@adminPageHead(t(ctx, "admin.welcome"), t(ctx, "admin.systemDashboard"))
 			@AdminKPIRow(dashboardKPIs(ctx, health))
+			@versionCard(health.Build, health.Version)
 			<!-- System Status Table -->
 			<div class="card">
 				<div class="admin-card-head"><h3>{ t(ctx, "admin.systemStatus") }</h3></div>
@@ -365,13 +391,6 @@ templ AdminDashboard(health SystemHealth, email string, require2FA bool, flash s
 							<tr>
 								<th scope="row">{ t(ctx, "admin.agentStatus") }</th>
 								<td><span class="status-pill ok"><span class="dot"></span>{ t(ctx, "admin.operationNormal") }</span></td>
-							</tr>
-							<tr>
-								<th scope="row">{ t(ctx, "admin.version") }</th>
-								<td>
-									<strong>{ health.Build.Version }</strong>
-									<span class="u-text-muted"> &middot; { health.Build.Commit } &middot; { health.Build.Date }</span>
-								</td>
 							</tr>
 							<tr>
 								<th scope="row">{ t(ctx, "admin.raftState") }</th>
@@ -1709,6 +1728,56 @@ func updateBannerRole(security bool) string {
 		return "alert"
 	}
 	return "status"
+}
+
+templ versionCard(build version.BuildInfo, v VersionCard) {
+	<div class="card" id="version-card">
+		<div class="admin-card-head">
+			<h3>{ t(ctx, "admin.version") }</h3>
+			if v.CanCheck {
+				<form method="post" action="/admin/version/check">
+					<button type="submit" class="btn-outline btn-sm">{ t(ctx, "admin.versionCheck.now") }</button>
+				</form>
+			}
+		</div>
+		<div class="card-body flush">
+			<table class="admin-table data-table admin-kv-table">
+				<tbody>
+					<tr>
+						<th scope="row">{ t(ctx, "admin.versionCheck.running") }</th>
+						<td>
+							<strong>{ build.Version }</strong>
+							<span class="u-text-muted"> &middot; { build.Commit } &middot; { build.Date }</span>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">{ t(ctx, "admin.versionCheck.status") }</th>
+						<td>
+							switch v.State {
+								case VersionCurrent:
+									<span class="status-pill ok"><span class="dot"></span>{ t(ctx, VersionCurrent) }</span>
+								case VersionNewer:
+									<span class="status-pill warn"><span class="dot"></span>{ fmt.Sprintf(t(ctx, VersionNewer), v.Latest) }</span>
+								default:
+									{ t(ctx, v.State) }
+							}
+						</td>
+					</tr>
+					if !v.CheckedAt.IsZero() {
+						<tr>
+							<th scope="row">{ t(ctx, "admin.versionCheck.last") }</th>
+							<td>
+								{ v.CheckedAt.Format("2006-01-02 15:04") } UTC
+								if v.Problem != "" {
+									<span class="u-text-muted"> &middot; { t(ctx, v.Problem) }</span>
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	</div>
 }
 
 templ updateBanner(u *UpdateBanner) {

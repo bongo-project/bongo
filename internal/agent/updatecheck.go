@@ -34,6 +34,9 @@ import (
 // random 0 to 2 hours after the previous attempt, whether it worked or not, so
 // an error never retries faster than the daily schedule.
 //
+// A global administrator can ask for a check on the dashboard ("Check now",
+// stepManual). It goes through the same worker, at most once a minute.
+//
 // Instance ID. 128 random bits, hex, written once by the leader as a plain PUT
 // and then read back, so the stored value is the one used. A stored value that
 // is not 32 lowercase hex is never overwritten; checks are skipped for that
@@ -56,6 +59,7 @@ const (
 	updateCheckFirstSpan  = 55 * time.Minute // first check lands in [5m, 60m]
 	updateCheckInterval   = 24 * time.Hour
 	updateCheckJitter     = 2 * time.Hour
+	updateCheckManualGap  = time.Minute // between a "Check now" and the check before it
 	updateCheckApplyTime  = 5 * time.Second
 	updateCheckBarrierTTL = 10 * time.Second
 )
@@ -83,6 +87,10 @@ type updateChecker struct {
 	// newID returns 16 random bytes; replaced in tests.
 	newID  func() ([]byte, error)
 	logger *slog.Logger
+
+	// manual carries "Check now" requests to the worker, which owns the fields
+	// below, so a manual check never runs beside a scheduled one.
+	manual chan chan error
 
 	term       string
 	skip       bool
@@ -125,6 +133,7 @@ func (a *Agent) newUpdateChecker(poster updatePoster, checkURL *url.URL, running
 		jitter:  randomJitter,
 		newID:   randomID,
 		logger:  a.logger,
+		manual:  make(chan chan error),
 	}
 }
 
@@ -143,6 +152,7 @@ func (a *Agent) startUpdateCheck(ctx context.Context) {
 	ucCtx, ucCancel := context.WithCancel(ctx)
 	a.updateCheckCancel = ucCancel
 	uc := a.newUpdateChecker(netx.NewClient(netx.Options{}), checkURL, version.Version)
+	a.updateChecker.Store(uc)
 	a.goWorker("update-check", func() { uc.run(ucCtx) })
 }
 
@@ -153,7 +163,62 @@ func (a *Agent) updateCheckStatus() *handlers.UpdateStatus {
 	if err != nil || a.Store == nil {
 		return nil
 	}
-	return &handlers.UpdateStatus{Enabled: a.Config.UpdateCheckEnabled(), CheckURL: checkURL, Store: a.Store}
+	return &handlers.UpdateStatus{
+		Enabled:  a.Config.UpdateCheckEnabled(),
+		CheckURL: checkURL,
+		Store:    a.Store,
+		CheckNow: func(ctx context.Context) error {
+			uc := a.updateChecker.Load()
+			if uc == nil {
+				return handlers.ErrUpdateCheckUnavailable
+			}
+			return uc.checkNow(ctx)
+		},
+	}
+}
+
+// checkNow asks the worker for a check and waits for it to finish. The outcome
+// of the request is in the stored record, as for a scheduled check; an error
+// means that no check was made, or that ctx ended first.
+func (u *updateChecker) checkNow(ctx context.Context) error {
+	done := make(chan error, 1)
+	select {
+	case u.manual <- done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// stepManual is one "Check now" request at time now. It makes the scheduled
+// check early: the same request, recorded the same way, and the next one is due
+// a day later. The recorded time of the last attempt limits how often it runs.
+func (u *updateChecker) stepManual(ctx context.Context, now time.Time) error {
+	if !u.enabled || u.checkURL == nil {
+		return handlers.ErrUpdateCheckUnavailable
+	}
+	term, ok := u.leader()
+	if !ok {
+		return handlers.ErrUpdateCheckUnavailable
+	}
+	if term != u.term && !u.beginTerm(term, now) {
+		return handlers.ErrUpdateCheckUnavailable
+	}
+	if u.skip {
+		return handlers.ErrUpdateCheckUnavailable
+	}
+	if rec, ok := u.readRecord(); ok {
+		if ago := now.Sub(time.Unix(rec.CheckedAt, 0)); ago >= 0 && ago < updateCheckManualGap {
+			return handlers.ErrUpdateCheckTooSoon
+		}
+	}
+	u.attempt(ctx, term, now)
+	return nil
 }
 
 // run ticks step until ctx ends.
@@ -166,6 +231,8 @@ func (u *updateChecker) run(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			u.step(ctx, now)
+		case done := <-u.manual:
+			done <- u.stepManual(ctx, time.Now())
 		}
 	}
 }
