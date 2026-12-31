@@ -1526,6 +1526,11 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - Tests pin the config keys, the command flags and the routes that
   `docs/compatibility.md` promises, and load the v0.17.0 config files.
 
+**Added for 1.0.0 (operator, 2026-12-31)**
+- The admin dashboard has a version card: the running version, whether it is up
+  to date, the last check and its problem, and "Check now" (global admins, at
+  most once a minute, the same request as the daily check).
+
 **Found by the operator on v0.23.4 (2026-12-31), fixed for 1.0.0**
 - The web search ran while typing and moved the focus to the results, so the
   rest of a word went to the keyboard shortcuts. It runs on Enter now.

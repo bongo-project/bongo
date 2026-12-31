@@ -316,6 +316,8 @@ func (h *AdminHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		health.Update = &templates.UpdateBanner{Latest: b.Latest, URL: templ.SafeURL(b.URL), Security: b.Security}
 	}
 
+	health.Version = h.update.view()
+
 	flash := flashText(r)
 	templ.Handler(templates.AdminDashboard(health, email, require2FA, flash)).ServeHTTP(w, r)
 }
@@ -2861,6 +2863,30 @@ func (h *AdminHandler) LogStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// CheckForUpdate makes the version check now ("Check now" on the dashboard).
+// Global admins only. The dashboard shows the result; the flash says whether a
+// check was made.
+func (h *AdminHandler) CheckForUpdate(w http.ResponseWriter, r *http.Request) {
+	if !requireGlobalAdmin(w, middleware.AdminScopeFromContext(r.Context())) {
+		return
+	}
+	flash := flashUpdateChecked
+	err := ErrUpdateCheckUnavailable
+	if h.update != nil && h.update.Enabled && h.update.CheckNow != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), updateCheckNowTimeout)
+		defer cancel()
+		err = h.update.CheckNow(ctx)
+	}
+	switch {
+	case errors.Is(err, ErrUpdateCheckTooSoon):
+		flash = flashUpdateCheckTooSoon
+	case err != nil:
+		h.logger.Warn("admin: version check not made", "error", err)
+		flash = flashUpdateCheckUnavailable
+	}
+	http.Redirect(w, r, withFlash("/admin", flash), http.StatusSeeOther)
 }
 
 // --- Security Policy ---

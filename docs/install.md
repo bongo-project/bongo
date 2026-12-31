@@ -453,6 +453,11 @@ not see it.
   Anything else is discarded and logged at debug level (component
   `update-check`). `/admin/version` also reports when the last check ran and
   its result, to global admins.
+- **On the dashboard.** `/admin` shows the running version, whether it is up to
+  date, when the last check ran and why it failed if it did. **Check now** makes
+  the check at once, at most once a minute; the next automatic one follows a day
+  later. It is not offered when the check is turned off or the build is not a
+  release.
 - **Dev mode and edge/agent roles never check.**
 - **Mixed versions.** A node running an earlier release ignores the check. If it
   becomes leader, checks pause until an upgraded node leads again.

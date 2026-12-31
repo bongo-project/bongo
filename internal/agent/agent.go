@@ -342,6 +342,7 @@ type Agent struct {
 	acmeTest            *acmeTestHooks
 	subscriptionsCancel context.CancelFunc
 	updateCheckCancel   context.CancelFunc
+	updateChecker       atomic.Pointer[updateChecker] // nil while no worker runs
 	// subscriptionClient is the SSRF-safe feed fetcher; tests read its options.
 	subscriptionClient *netx.Client
 	// oneClickClient is the one-click unsubscribe poster; tests read its options.
@@ -1752,6 +1753,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		r.Get("/admin/logs", adminH.LogViewer)
 		r.Get("/admin/logs/stream", adminH.LogStream)
 		r.Get("/admin/version", handlers.NewVersionHandler(updateStatus).ServeHTTP)
+		r.Post("/admin/version/check", adminH.CheckForUpdate)
 		r.Post("/admin/settings/require-2fa", adminH.ToggleRequire2FA)
 		// The settings pages go through the getter, so they never see a
 		// service that was nil when the router was built.

@@ -183,6 +183,9 @@ var (
 	flashBookUnshared                = flashKey{"book-unshared"}
 	flashQueueFlushed                = flashKey{"queue-flushed"}
 	flashPolicy2FAUpdated            = flashKey{"policy-2fa-updated"}
+	flashUpdateChecked               = flashKey{"update-checked"}
+	flashUpdateCheckTooSoon          = flashKey{"update-check-too-soon"}
+	flashUpdateCheckUnavailable      = flashKey{"update-check-unavailable"}
 	flashAddressAdded                = flashKey{"address-added"}
 	flashCannotRemovePrimary         = flashKey{"cannot-remove-primary"}
 	flashAddressRemoved              = flashKey{"address-removed"}
@@ -335,6 +338,9 @@ var flashMessages = map[string]string{
 	flashBookUnshared.id:                "flash.bookUnshared",
 	flashQueueFlushed.id:                "flash.queueFlushed",
 	flashPolicy2FAUpdated.id:            "flash.policy2faUpdated",
+	flashUpdateChecked.id:               "flash.updateChecked",
+	flashUpdateCheckTooSoon.id:          "flash.updateCheckTooSoon",
+	flashUpdateCheckUnavailable.id:      "flash.updateCheckUnavailable",
 	flashAddressAdded.id:                "flash.addressAdded",
 	flashCannotRemovePrimary.id:         "flash.cannotRemovePrimary",
 	flashAddressRemoved.id:              "flash.addressRemoved",

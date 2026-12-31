@@ -477,8 +477,9 @@ a.admin-nav-item.active, .admin-nav-item.active { background: var(--accent); col
 .status-pill.info { background: var(--info-bg-subtle); color: var(--info-text); }
 .status-pill.neutral { background: var(--surface-2); color: var(--text-secondary); }
 
-.admin-card-head { padding: .85rem 1.25rem; border-bottom: 1px solid var(--border-subtle); }
+.admin-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .85rem 1.25rem; border-bottom: 1px solid var(--border-subtle); }
 .admin-card-head h3 { margin: 0; font-size: .95rem; font-weight: 600; color: var(--text-primary); }
+#version-card td { white-space: normal; }
 .admin-kv-table th[scope="row"] {
   width: 12rem; text-transform: none; letter-spacing: 0; font-size: .85rem;
   font-weight: 600; color: var(--text-secondary); background: transparent;
