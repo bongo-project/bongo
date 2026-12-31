@@ -341,10 +341,12 @@ document.addEventListener('keydown', function(e) {
 });
 
 // focusGlobalSearch moves focus to the top bar search input. It reports
-// whether an input was found.
+// whether an input was found. On a narrow screen the box is hidden until the
+// class is set, and a hidden input cannot take the focus.
 function focusGlobalSearch() {
   var input = document.getElementById('global-search');
   if (!input) return false;
+  input.closest('.topbar').classList.add('search-open');
   input.focus();
   input.select();
   return true;

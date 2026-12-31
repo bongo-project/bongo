@@ -1535,7 +1535,8 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - The web search ran while typing and moved the focus to the results, so the
   rest of a word went to the keyboard shortcuts. It runs on Enter now.
 - The start of a word finds it, `from:` and `to:` find a part of an address, and
-  the search box lists the field names (`docs/design/search.md`).
+  the search box lists the field names (`docs/design/search.md`). Phones have a
+  search icon; the box was hidden there.
 
 **At the 1.0.0 release**
 - Wording that is wrong once 1.0.0 is out: README.md, SECURITY.md,
