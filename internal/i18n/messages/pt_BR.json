@@ -1442,7 +1442,7 @@
   "mail.smimeInvalidBecause": "Assinatura inválida: %s",
   "mail.smimeReasonBadSignature": "a mensagem não corresponde à assinatura",
   "mail.smimeReasonUntrusted": "o certificado não é confiável",
-  "mail.smimeReasonExpired": "o certificado estava expirado ou ainda não era válido quando a mensagem chegou",
+  "mail.smimeReasonExpired": "o certificado expirou ou ainda não é válido",
   "mail.smimeReasonAddressMismatch": "o certificado não contém o endereço do remetente",
   "mail.smimeReasonUnsupported": "esta assinatura não pode ser verificada",
   "mail.smimeEncrypted": "Mensagem criptografada; abra-a em um cliente de e-mail que tenha a sua chave",

@@ -65,9 +65,10 @@ const (
 	// times the page size, as long as no reader holds an old snapshot.
 	sqliteWALAutocheckpoint = 200
 	// sqliteCacheSizeKiB is the page cache of each connection, in KiB. It is
-	// close to SQLite's default (2000 KiB), made explicit so that the worst
-	// case is a figure in this file: max_open_user_dbs x one connection x
-	// this. The cache lives in the driver's allocator, not the Go heap, so a
+	// close to SQLite's default (2000 KiB), made explicit so that the cost of a
+	// connection is a figure in this file. The pool of a database is not
+	// capped: it keeps up to two idle connections (database/sql's default) and
+	// opens more while several requests read the same mailbox. The cache lives in the driver's allocator, not the Go heap, so a
 	// heap profile never shows it (docs/performance.md, "Memory budget").
 	sqliteCacheSizeKiB = 2048
 )

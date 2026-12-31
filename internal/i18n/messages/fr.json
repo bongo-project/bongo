@@ -56,7 +56,7 @@
   "mail.smimeInvalidBecause": "Signature non valide : %s",
   "mail.smimeReasonBadSignature": "le message ne correspond pas à sa signature",
   "mail.smimeReasonUntrusted": "le certificat n’est pas approuvé",
-  "mail.smimeReasonExpired": "le certificat était expiré ou pas encore valide à l’arrivée du message",
+  "mail.smimeReasonExpired": "le certificat a expiré ou n’est pas encore valide",
   "mail.smimeReasonAddressMismatch": "le certificat ne mentionne pas l’adresse de l’expéditeur",
   "mail.smimeReasonUnsupported": "cette signature ne peut pas être vérifiée",
   "mail.smimeEncrypted": "Message chiffré ; ouvrez-le dans un client de messagerie qui détient votre clé",

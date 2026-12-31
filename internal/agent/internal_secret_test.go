@@ -109,7 +109,7 @@ func TestNothingSignsWithConfiguredSessionSecret(t *testing.T) {
 		if !strings.Contains(line, "Config.Web.SessionSecret") {
 			continue
 		}
-		if strings.Contains(line, "validateSessionSecret(") || strings.Contains(line, "sessionSecret := []byte(") ||
+		if strings.Contains(line, "config.ValidateSessionSecret(") || strings.Contains(line, "sessionSecret := []byte(") ||
 			strings.Contains(line, "a.initSRS([]byte(") || strings.HasPrefix(strings.TrimSpace(line), "//") {
 			continue
 		}

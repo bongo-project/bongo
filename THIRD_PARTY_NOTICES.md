@@ -31,7 +31,7 @@ v3.4.13 (MIT, Copyright (c) 2011-2015 Michael Mitton, portions copyright
 (c) 2015-2024 go-ldap Authors) with its dependencies
 `github.com/go-asn1-ber/asn1-ber` v1.5.8-0.20250403174932-29230038a667 (MIT,
 Copyright (c) 2011-2015 Michael Mitton, portions copyright (c) 2015-2016
-go-asn1-ber Authors) and `github.com/Azure/go-ntlmssp` v0.1.0 (MIT, Copyright
+go-asn1-ber Authors) and `github.com/Azure/go-ntlmssp` v0.1.1 (MIT, Copyright
 (c) 2016 Microsoft). None of them ships an Apache-2.0 NOTICE file, so nothing
 is reproduced in part 2; each module's licence is in its source.
 

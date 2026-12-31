@@ -650,7 +650,7 @@ by the server, memory or file descriptors on the server run out, or
 
 Purpose: check that a reconnect wave no longer collapses the server. In the
 v0.19 run the 25,000-connection step failed: logins are bound by the TLS
-handshake and bcrypt (about 16 a second per vCPU), connections timed out and
+handshake and bcrypt (about 16 a second on the two-vCPU test server), connections timed out and
 the open count peaked at 13,675. With the login caps (`limits`, see
 `docs/performance.md`) every connection should either establish or be refused
 at once, and the open count should rise to the cap. **Passed on v0.23.0**
@@ -958,7 +958,7 @@ POP3 listeners on); the figures are `fetch.pop3_small`, `fetch.pop3_large`,
 IMAP ones.
 
 `bench` checks that its runs agree with the same rule: `--bench-threshold`
-(default 10%) and the four `--gate-` flags above. The figures it does not gate are listed under
+(default 10%) and the `--gate-` flags above. The figures it does not gate are listed under
 `agreement.informational` in the JSON, with the reason and whether the runs
 were within the threshold anyway, and in the Markdown summary under "Figures
 not gated (informational)". With the default plan and load these are the

@@ -1144,6 +1144,9 @@ func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requ
 				return fail("Bulk move failed")
 			}
 		case "spam":
+			// Looked up before the move: afterwards the message is no longer
+			// under this folder and UID.
+			msg, msgErr := h.mailboxes.GetMessage(userID, targetMailbox, uid)
 			wrote = false
 			if targetMailbox != "Junk" {
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, "Junk"); err != nil {
@@ -1151,13 +1154,14 @@ func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requ
 				}
 				wrote = true
 			}
-			if msg, err := h.mailboxes.GetMessage(userID, targetMailbox, uid); err == nil && h.applier != nil {
+			if msgErr == nil && h.applier != nil {
 				if err := antispam.UpdateSpamScore(h.pebble, h.applier, userID, msg.MailGuid, 1.0); err != nil {
 					return fail("Bulk spam action failed")
 				}
 				wrote = true
 			}
 		case "not-spam":
+			msg, msgErr := h.mailboxes.GetMessage(userID, targetMailbox, uid)
 			wrote = false
 			if targetMailbox != "INBOX" {
 				if err := h.mailboxes.MoveMessage(userID, targetMailbox, uid, "INBOX"); err != nil {
@@ -1165,7 +1169,7 @@ func (h *MailHandler) applyBulk(userID string, sources []bulkMessageTarget, requ
 				}
 				wrote = true
 			}
-			if msg, err := h.mailboxes.GetMessage(userID, targetMailbox, uid); err == nil && h.applier != nil {
+			if msgErr == nil && h.applier != nil {
 				if err := antispam.UpdateSpamScore(h.pebble, h.applier, userID, msg.MailGuid, 0.0); err != nil {
 					return fail("Bulk not-spam action failed")
 				}

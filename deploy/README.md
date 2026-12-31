@@ -196,10 +196,10 @@ separate certbot would just conflict.
 > docker compose restart bongo
 > ```
 >
-> Bongo loads the mail cert once at startup, so also restart after each renewal
-> (a renewal hook or a weekly `restart bongo` cron is fine for a test).
-> The post-hook chowns the published files to uid 10001 itself, so the restart is
-> all that is needed (see section 11 for the one-time host chown).
+> Renewals need no restart: Bongo checks the certificate files every minute and
+> on SIGHUP, and keeps the old pair if the new one is bad. The post-hook chowns
+> the published files to uid 10001 itself (see section 11 for the one-time host
+> chown).
 
 ---
 
@@ -295,9 +295,9 @@ controlling terminal on a foreground `serve`, and a process started under
   `no_effect` in the `config reload complete` line.
 - **Flags and environment win.** Only a few keys can be overridden from
   outside the file: `BONGO_ROLE`, `BONGO_BIND`, `BONGO_JOIN` and
-  `BONGO_WEB_SESSION_SECRET` (plus `BONGO_CONFIG`, which picks the file), and
-  the matching command-line flags, including `--log-level`. Other `BONGO_*`
-  variables are not read. An overridden key keeps its flag or environment
+  `BONGO_WEB_SESSION_SECRET`, credentials that have a variable of their own (see
+  `docs/install.md`), and the matching command-line flags, including
+  `--log-level`. `BONGO_CONFIG` picks the file. An overridden key keeps its flag or environment
   value; the file value is ignored and logged as
   `key shadowed by flag or env`.
 - **Environment changes need a restart.** `/etc/bongo/bongo.env` (systemd) and
@@ -434,12 +434,32 @@ credentials key, DKIM key, certificates), is in
 [docs/node-restore.md](../docs/node-restore.md) and is tested by
 `TestNodeRestoreEndToEnd`.
 
+### Upgrade
+
+Read the release notes and [docs/compatibility.md](../docs/compatibility.md)
+first. Downgrading is unsupported, so the copy of `./data` is the only way back.
+
+```bash
+# 1. Set the bongo service's image tag in docker-compose.yml, then pull it.
+docker compose pull bongo
+# 2. Check your settings with the new version while the old one still runs.
+docker compose run --rm --no-deps bongo config check -c /etc/bongo/bongo.hcl
+# 3. Stop, copy the data directory, start the new version.
+docker compose stop bongo
+sudo sh -c 'umask 077; tar czf bongo-data-$(date +%F).tgz -C ./data .'
+docker compose up -d bongo
+docker compose logs -f bongo
+```
+
+Some versions, v0.23.4 among them, rebuild the search indexes at the first
+start and accept no connections until that is done (about an hour for 300,000
+messages on a small server). The container is reported as unhealthy meanwhile.
+Compose does not restart it for that; a tool that does must be paused.
+
 ---
 
 ## 11. Known limitations / hardening TODO
 
-- **Cert reload:** mail-protocol TLS is loaded once at startup; restart after
-  renewal (§5).
 - **IMAP and POP3 read the cluster cert:** in this build, IMAP (143/993) and
   POP3 (110/995) both read their TLS cert from `cluster.tls`, which is why
   `bongo.prod.hcl` sets it to the same Let's Encrypt cert as `smtp.tls`. Worth

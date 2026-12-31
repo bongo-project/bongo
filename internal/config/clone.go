@@ -3,6 +3,7 @@ package config
 import (
 	"log/slog"
 	"reflect"
+	"strings"
 )
 
 // Clone returns a deep copy of c that shares no pointer or slice storage with
@@ -56,10 +57,10 @@ func deepCopy(dst, src reflect.Value) {
 	}
 }
 
-// SlogLevel maps the configured level name to a slog level. Unknown or empty
-// values mean info, which is what startup has always done.
+// SlogLevel maps the configured level name to a slog level, in any case. An
+// empty value means info; Validate refuses an unknown one.
 func (l LogConfig) SlogLevel() slog.Level {
-	switch l.Level {
+	switch strings.ToLower(l.Level) {
 	case "debug":
 		return slog.LevelDebug
 	case "warn":

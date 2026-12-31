@@ -1,0 +1,74 @@
+bongo-import --dry-run bool
+bongo-import --dst-host string
+bongo-import --dst-insecure bool
+bongo-import --dst-pass-file string
+bongo-import --dst-port int
+bongo-import --dst-tls bool
+bongo-import --dst-user string
+bongo-import --state string
+bongo-import directory --calendar-only bool
+bongo-import directory --contacts-only bool
+bongo-import directory --dry-run bool
+bongo-import directory --dst-host string
+bongo-import directory --dst-insecure bool
+bongo-import directory --dst-pass-file string
+bongo-import directory --dst-port int
+bongo-import directory --dst-tls bool
+bongo-import directory --dst-user string
+bongo-import directory --mail-only bool
+bongo-import directory --state string
+bongo-import directory --web-ca-file string
+bongo-import directory --web-url string
+bongo-import directory --yes bool
+bongo-import eml --dry-run bool
+bongo-import eml --dst-host string
+bongo-import eml --dst-insecure bool
+bongo-import eml --dst-pass-file string
+bongo-import eml --dst-port int
+bongo-import eml --dst-tls bool
+bongo-import eml --dst-user string
+bongo-import eml --folder string
+bongo-import eml --state string
+bongo-import imap --dry-run bool
+bongo-import imap --dst-host string
+bongo-import imap --dst-insecure bool
+bongo-import imap --dst-pass-file string
+bongo-import imap --dst-port int
+bongo-import imap --dst-tls bool
+bongo-import imap --dst-user string
+bongo-import imap --exclude stringArray
+bongo-import imap --folder-map stringArray
+bongo-import imap --gmail bool
+bongo-import imap --src-host string
+bongo-import imap --src-insecure bool
+bongo-import imap --src-pass-file string
+bongo-import imap --src-port int
+bongo-import imap --src-tls bool
+bongo-import imap --src-user string
+bongo-import imap --state string
+bongo-import maildir --dry-run bool
+bongo-import maildir --dst-host string
+bongo-import maildir --dst-insecure bool
+bongo-import maildir --dst-pass-file string
+bongo-import maildir --dst-port int
+bongo-import maildir --dst-tls bool
+bongo-import maildir --dst-user string
+bongo-import maildir --state string
+bongo-import mbox --dry-run bool
+bongo-import mbox --dst-host string
+bongo-import mbox --dst-insecure bool
+bongo-import mbox --dst-pass-file string
+bongo-import mbox --dst-port int
+bongo-import mbox --dst-tls bool
+bongo-import mbox --dst-user string
+bongo-import mbox --folder string
+bongo-import mbox --state string
+bongo-import thunderbird --dry-run bool
+bongo-import thunderbird --dst-host string
+bongo-import thunderbird --dst-insecure bool
+bongo-import thunderbird --dst-pass-file string
+bongo-import thunderbird --dst-port int
+bongo-import thunderbird --dst-tls bool
+bongo-import thunderbird --dst-user string
+bongo-import thunderbird --profile string
+bongo-import thunderbird --state string

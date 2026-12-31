@@ -58,7 +58,7 @@ directly; use the CLI, the web interface and the mail and calendar protocols.
 
 These paths keep working for browsers, mail clients and calendar clients:
 
-- `/login`, `/login/2fa`, `/logout`
+- `/login`, `/login/2fa`; `/logout` (a form post, not a link)
 - `/`, `/summary`, `/mail/{mailbox}` (for example `/mail/INBOX`),
   `/mail/{mailbox}/{uid}`, `/compose`, `/search`
 - `/calendar`, `/calendar/{year}/{month}`, `/calendar/week/{year}/{week}`,
