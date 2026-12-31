@@ -556,8 +556,10 @@ delivered about 16 a second on the same kind of server.
 
 Status: met on v0.23.0 on 2026-12-26, in two runs of 30 minutes: 95% found by
 search within 1.7 seconds, none missing, at about 0.7 of the 2 CPU cores
-(`docs/design/load-test-results-v0.23.0.md`). The final load test repeats it on
-the last release before 1.0.
+(`docs/design/load-test-results-v0.23.0.md`). The final load test repeated it on
+v0.23.2 on 2026-12-30. The same server plan then had a slower processor: the rate was
+held and nothing was missing in all three runs, but only one kept 95% within 5
+seconds (1.7, 6.8 and 7.6 seconds; `docs/design/load-test-results-v0.23.2.md`).
 
 With the bundle it is `./generator/run.sh target`. That is 7.1 with these
 differences:
