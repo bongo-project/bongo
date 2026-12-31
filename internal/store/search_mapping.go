@@ -19,8 +19,10 @@ import (
 // stores nothing but the contact and event fields display paths read, keeps no
 // term vectors and no doc values. An existing index keeps the mapping it was
 // created with, so a change needs the indexes rebuilt: bump this when the
-// mapping changes in a way an old index cannot answer for.
-const MailIndexMappingVersion = 2
+// mapping changes in a way an old index cannot answer for. Version 3 has the
+// mapping of version 2: it rebuilds every index once, because IMAP flag and
+// keyword changes before v0.23.4 removed the message text from the index.
+const MailIndexMappingVersion = 3
 
 // MailIndexMappingVersionFile is the file, in the search directory, holding
 // the mapping version the per-user indexes were built with. It is a file and

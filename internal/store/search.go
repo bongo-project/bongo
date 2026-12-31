@@ -92,8 +92,20 @@ type SearchManager struct {
 	// the legacy path, so a cache miss no longer stats it.
 	legacyGone atomic.Bool
 
+	// incomplete is set when a mail document could not be written; see
+	// MarkIncomplete.
+	incomplete atomic.Bool
+
 	gal bleve.Index
 }
+
+// MarkIncomplete records that a mail document Pebble holds did not reach its
+// index. It stays set until the process ends: the clean-shutdown marker is then
+// not written, so the next start rebuilds the indexes from Pebble.
+func (sm *SearchManager) MarkIncomplete() { sm.incomplete.Store(true) }
+
+// Incomplete reports whether MarkIncomplete was called.
+func (sm *SearchManager) Incomplete() bool { return sm.incomplete.Load() }
 
 type searchEntry struct {
 	userID   string

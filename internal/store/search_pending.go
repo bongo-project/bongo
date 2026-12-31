@@ -84,8 +84,8 @@ func (sm *SearchManager) QueueMail(userID string, docs []MailIndexDoc) error {
 }
 
 // flushQueuedMail writes every user's pending documents. It runs from the
-// timer QueueMail starts; a write error is logged like the FSM's batch errors:
-// the messages stay delivered and the next rebuild indexes them.
+// timer QueueMail starts; after a write error the messages stay delivered, and
+// MarkIncomplete makes the next start rebuild the indexes.
 func (sm *SearchManager) flushQueuedMail() {
 	q := &sm.queue
 	q.write.Lock()
@@ -97,6 +97,7 @@ func (sm *SearchManager) flushQueuedMail() {
 	q.mu.Unlock()
 	for userID, u := range users {
 		if err := sm.IndexMailBatch(userID, u.docs); err != nil {
+			sm.MarkIncomplete()
 			slog.Warn("index: failed to write queued search documents", "error", err, "user", userID, "messages", len(u.docs))
 		}
 	}
@@ -123,6 +124,7 @@ func (sm *SearchManager) flushUserMail(userID string) error {
 // failed write from the timer would have left it.
 func (sm *SearchManager) flushBeforeUse(userID string) {
 	if err := sm.flushUserMail(userID); err != nil {
+		sm.MarkIncomplete()
 		slog.Warn("index: failed to write queued search documents", "error", err, "user", userID)
 	}
 }
