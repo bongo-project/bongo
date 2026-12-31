@@ -201,6 +201,59 @@ document.addEventListener('alpine:init', () => {
     }
   }));
 
+  // Top bar search: a list of the field prefixes under the input. It opens with
+  // the focus on the input and never submits; Enter does.
+  Alpine.data('searchBox', () => ({
+    open: false,
+    show() {
+      this.open = true;
+    },
+    hide() {
+      this.open = false;
+    },
+    onFocusOut(event) {
+      if (event.relatedTarget && !this.$root.contains(event.relatedTarget)) this.open = false;
+    },
+    onKeydown(event) {
+      const input = this.$refs.input;
+      if (event.key === 'Escape') {
+        if (!this.open) return;
+        event.preventDefault();
+        input.focus();
+        this.open = false;
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      this.open = true;
+      event.preventDefault();
+      const down = event.key === 'ArrowDown';
+      this.$nextTick(() => {
+        const stops = [input, ...this.$root.querySelectorAll('.search-field')];
+        const at = Math.max(stops.indexOf(document.activeElement), 0);
+        stops[(at + (down ? 1 : stops.length - 1)) % stops.length].focus();
+      });
+    },
+    // insert puts the prefix before the word being typed, or after a space when
+    // there is none or it has a prefix already.
+    insert(event) {
+      const input = this.$refs.input;
+      const prefix = event.currentTarget.dataset.prefix;
+      const text = input.value;
+      const word = /(^|\s)([^\s:"-][^\s:"]*)$/.exec(text);
+      if (word && !this.inQuotes(text)) {
+        input.value = text.slice(0, text.length - word[2].length) + prefix + word[2];
+      } else {
+        input.value = text + (text === '' || /\s$/.test(text) ? '' : ' ') + prefix;
+      }
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      this.open = false;
+    },
+    inQuotes(text) {
+      return text.split('"').length % 2 === 0;
+    }
+  }));
+
   Alpine.data('settingsTabs', (count) => ({
     activeTab: 0,
     select(index, moveFocus) {

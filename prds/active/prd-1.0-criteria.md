@@ -1526,6 +1526,12 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - Tests pin the config keys, the command flags and the routes that
   `docs/compatibility.md` promises, and load the v0.17.0 config files.
 
+**Found by the operator on v0.23.4 (2026-12-31), fixed for 1.0.0**
+- The web search ran while typing and moved the focus to the results, so the
+  rest of a word went to the keyboard shortcuts. It runs on Enter now.
+- The start of a word finds it, `from:` and `to:` find a part of an address, and
+  the search box lists the field names (`docs/design/search.md`).
+
 **At the 1.0.0 release**
 - Wording that is wrong once 1.0.0 is out: README.md, SECURITY.md,
   docs/compatibility.md, deploy/README.md, deploy/release-README.md, and the
