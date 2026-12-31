@@ -14,7 +14,7 @@ section 8.4 of the PRD.
 | Compatibility | Config keys, command flags and routes are pinned by tests; config files of v0.17.0 load; the upgrade from v0.17.0 is tested in CI |
 | Configuration | Every key that can hold a wrong value is refused at load |
 | Load | Final test on v0.23.2 accepted (decision 18): `docs/design/load-test-results-v0.23.2.md` |
-| Production | v0.23.4 on the operator's server since 2026-12-31: 11 seconds of downtime including the index rebuild; login, sending, delivery, IMAP, CalDAV and CardDAV checked after it. Outgoing mail passes DKIM, SPF and DMARC at Gmail |
+| Production | v0.23.4 on the operator's server since 2026-12-31: 11 seconds of downtime including the index rebuild; login, sending, delivery, IMAP, CalDAV and CardDAV checked after it; the web search finds words in the text of older messages, which confirms the rebuild. Outgoing mail passes DKIM, SPF and DMARC at Gmail |
 
 **Not covered.** `bongo restore user` was not run on production, only in the tests.
 The benchmark's two runs do not agree within 10% on every figure (decision 20). The
