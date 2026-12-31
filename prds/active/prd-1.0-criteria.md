@@ -903,6 +903,10 @@ Not planned:
     server than the one v0.23.0 met it on. The target stays as it is; the
     short backlogs are followed up in 8.2 and do not hold up 1.0. This does
     not cover the US-P1 benchmark criterion, which is still open.
+19. (operator, 2026-12-31) A security fix may tighten a default, a limit or
+    the validation of a value within 1.x when no compatible fix closes the
+    hole. The release notes say so under "Before you upgrade". Keys are still
+    never removed (`docs/compatibility.md`, "Security fixes").
 
 ### 8.2 Candidates for later
 
