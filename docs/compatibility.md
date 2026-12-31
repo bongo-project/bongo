@@ -10,7 +10,8 @@ rule in [`SECURITY.md`](../SECURITY.md).
 ## Stable surfaces
 
 Within 1.x these surfaces do not break. A change to any of them that would need
-an operator or a client to act waits for 2.0.
+an operator or a client to act waits for 2.0. The one exception is a security
+fix that cannot be made any other way (see Security fixes).
 
 ### Configuration keys
 
@@ -96,6 +97,17 @@ refuses a non-loopback value. Its `/internal/*` endpoints are stable for the CLI
 of the same version and are not a public API. Never expose the control listener
 or put its routes on the public web port.
 
+## Security fixes
+
+A security fix may tighten a default, a limit or the validation of a
+configuration value in a patch or minor release when no compatible fix closes
+the hole. It does not remove a configuration key, and it does not change how
+stored mail and calendar data is upgraded. The release notes describe such a
+change under "Before you upgrade" and name the setting that restores the old
+behaviour, if there is a safe one. v0.23.0 made a change of this kind: outgoing
+mail is not delivered to private network addresses unless
+`smtp.relay.allow_private_networks` is set.
+
 ## Not covered
 
 These can change in any release:
@@ -152,7 +164,9 @@ read. The way back is to restore the backup taken before the upgrade
 - New config blocks stop an older binary at startup: `limits`, `pipeline.retry`,
   and any other block it does not know. The `antispam.rspamd` keys
   `learn_enabled`, `learn_url` and `learn_password` are keys, not a block, but an
-  older binary rejects them as unknown keys, which also stops startup.
+  older binary rejects them as unknown keys, which also stops startup. The same
+  goes for any key a newer release added, such as
+  `smtp.relay.allow_private_networks` (v0.23.0).
 - An older binary stores a new synthetic Raft command as a literal key, so the
   command has no effect and leaves a stray key. The per-feature notes in
   [`design/`](design/) and [`design/keyspace.md`](design/keyspace.md) say what
