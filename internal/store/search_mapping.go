@@ -299,8 +299,8 @@ func PlainSearchWords(text string) []string {
 }
 
 // mailSearchQuery parses a web mail search and applies the rules every mail
-// search shares: phrases need no term vectors (withoutPhrases) and every word
-// is required (requireEveryWord). Text the query-string parser rejects is
+// search shares: phrases need no term vectors (withoutPhrases), every word is
+// required (requireEveryWord) and may be the start of one (matchWordStarts). Text the query-string parser rejects is
 // retried once as its plain words, so a stray colon or quote is not an error;
 // nothing searchable left is a query that matches nothing.
 func mailSearchQuery(text string) (query.Query, error) {
@@ -315,7 +315,7 @@ func mailSearchQuery(text string) (query.Query, error) {
 			return nil, fmt.Errorf("mail search query: %w", err)
 		}
 	}
-	return requireEveryWord(q), nil
+	return matchWordStarts(requireEveryWord(q))
 }
 
 func rewriteChildren(children []query.Query) error {

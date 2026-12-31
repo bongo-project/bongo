@@ -66,6 +66,30 @@ func TestTopbarShell(t *testing.T) {
 	}
 }
 
+// The search runs on Enter only. While it ran on each pause in typing, the
+// swapped page took the focus and the rest of the word went to the shortcuts.
+func TestTopbarSearchRunsOnSubmitOnly(t *testing.T) {
+	out := renderLayoutShell(t, "a@b.c")
+	_, form, ok := strings.Cut(out, `<form class="search-box"`)
+	if !ok {
+		t.Fatal("the search box is not a form")
+	}
+	form, _, _ = strings.Cut(form, "</form>")
+	for _, want := range []string{`action="/search"`, `method="get"`, `hx-get="/search"`, `hx-target="#main-content"`, `id="global-search"`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("search form lacks %s", want)
+		}
+	}
+	for _, f := range searchFields {
+		if !strings.Contains(form, `data-prefix="`+f.Prefix+`"`) {
+			t.Errorf("the search box does not offer %s", f.Prefix)
+		}
+	}
+	if strings.Contains(form, "hx-trigger") {
+		t.Error("the search has a trigger other than submit")
+	}
+}
+
 func renderSidebar(t *testing.T, admin bool) string {
 	t.Helper()
 	ctx, _ := csrfRenderCtx(t)

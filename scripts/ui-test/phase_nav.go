@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
@@ -81,6 +82,35 @@ func phaseShell(c *checker, page *rod.Page) {
 	evalPage(page, `document.activeElement && document.activeElement.blur()`)
 	evalPage(page, `document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', metaKey: true, bubbles: true, cancelable: true}))`)
 	c.check("Shell", "Cmd-K focuses search", boolErr(active() == "global-search"))
+
+	// A pause while typing must neither search nor move the focus: the rest of
+	// the word would go to the page's shortcuts. Enter searches.
+	before := currentURL(page)
+	_ = page.Keyboard.Type('l', 'u')
+	time.Sleep(time.Second)
+	c.check("Shell", "Typing does not search", boolErr(active() == "global-search" && currentURL(page) == before))
+	_ = page.Keyboard.Type('n', 'c', 'h')
+	_ = page.Keyboard.Type(input.Enter)
+	time.Sleep(time.Second)
+	waitStable(page)
+	c.check("Shell", "Enter searches for the whole word",
+		boolErr(strings.HasSuffix(currentURL(page), "/search?q=lunch") && has(page, ".search-head")))
+
+	// The field list opens with the box; choosing one puts it before the word.
+	_ = nav(page, "/mail/INBOX")
+	waitStable(page)
+	evalPage(page, ctrlK)
+	waitStable(page)
+	c.check("Shell", "Search box offers its fields", boolErr(isVisible(page, ".search-fields")))
+	_ = page.Keyboard.Type('a', 'l', 'i')
+	_ = page.Keyboard.Type(input.ArrowDown)
+	time.Sleep(200 * time.Millisecond)
+	_ = page.Keyboard.Type(input.Enter)
+	time.Sleep(200 * time.Millisecond)
+	c.check("Shell", "A field is put before the word", boolErr(active() == "global-search" &&
+		evalPage(page, `document.getElementById("global-search").value`) == "from:ali" && !isVisible(page, ".search-fields")))
+	_ = nav(page, "/mail/INBOX")
+	waitStable(page)
 
 	// Ctrl-K inside another field must leave focus where it is.
 	if has(page, "#main-content input, #main-content textarea") {
