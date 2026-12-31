@@ -1,7 +1,7 @@
 # Searching mail
 
 This page describes what the search box in the web interface does. Press `/` or
-Ctrl-K (Cmd-K on a Mac) to reach it from any page, type the words and press Enter.
+Ctrl-K (Cmd-K on a Mac) to reach it from any page, type the words and press Enter. On a phone, tap the search icon in the top bar.
 
 ## The short version
 

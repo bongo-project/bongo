@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
+	"github.com/go-rod/rod/lib/proto"
 )
 
 func phase2Navigation(c *checker, browser *rod.Browser) *rod.Page {
@@ -109,6 +110,32 @@ func phaseShell(c *checker, page *rod.Page) {
 	time.Sleep(200 * time.Millisecond)
 	c.check("Shell", "A field is put before the word", boolErr(active() == "global-search" &&
 		evalPage(page, `document.getElementById("global-search").value`) == "from:ali" && !isVisible(page, ".search-fields")))
+	_ = nav(page, "/mail/INBOX")
+	waitStable(page)
+
+	// On a phone an icon opens the box over the top bar; Escape puts it away.
+	_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{Width: 390, Height: 800, DeviceScaleFactor: 1, Mobile: true})
+	_ = nav(page, "/mail/INBOX")
+	waitStable(page)
+	c.check("Shell", "Phone hides the search box", boolErr(!isVisible(page, "#global-search") && isVisible(page, ".search-toggle")))
+	_ = click(page, ".search-toggle")
+	time.Sleep(200 * time.Millisecond)
+	c.check("Shell", "Phone search icon opens the box",
+		boolErr(isVisible(page, "#global-search") && active() == "global-search" && isVisible(page, ".search-fields")))
+	_ = click(page, ".search-field[data-prefix='subject:']")
+	time.Sleep(200 * time.Millisecond)
+	c.check("Shell", "Phone field keeps the box open", boolErr(active() == "global-search"))
+	_ = page.Keyboard.Type(input.Escape)
+	time.Sleep(200 * time.Millisecond)
+	c.check("Shell", "Escape closes the phone search", boolErr(!isVisible(page, "#global-search")))
+	_ = click(page, ".search-toggle")
+	_ = page.Keyboard.Type('h', 'e', 'l')
+	_ = page.Keyboard.Type(input.Enter)
+	time.Sleep(time.Second)
+	waitStable(page)
+	c.check("Shell", "Phone search shows results and closes",
+		boolErr(has(page, ".search-head") && !isVisible(page, "#global-search")))
+	_ = page.SetViewport(nil)
 	_ = nav(page, "/mail/INBOX")
 	waitStable(page)
 

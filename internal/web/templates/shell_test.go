@@ -46,7 +46,7 @@ func TestTopbarShell(t *testing.T) {
 			`id="global-search"`, `name="q"`, `hx-get="/search"`,
 			`aria-haspopup="true"`, `x-ref="button"`, `x-data="accountMenu"`,
 			`method="post" action="/logout"`, `https://example.org/src`,
-			`brand-glyph`, `<kbd`, `x-text="searchHint"`,
+			`brand-glyph`, `<kbd`, `search-toggle`, `x-on:click="openSearch()"`, `x-text="searchHint"`,
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("email=%q: missing %s", email, want)

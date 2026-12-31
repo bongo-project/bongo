@@ -715,6 +715,8 @@ html[data-theme="dark"][data-accent="bongo"] {
   font-size: 1.05rem;
   transition: background var(--duration) var(--ease-out), color var(--duration) var(--ease-out);
 }
+.search-toggle { display: none; }
+.search-toggle svg { width: 18px; height: 18px; }
 .icon-btn:hover { background: var(--surface-2); color: var(--text-primary); }
 
 .account-menu { position: relative; }
