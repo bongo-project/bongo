@@ -34,8 +34,8 @@ templ Topbar(email string) {
 				hx-target="#main-content"
 				hx-push-url="true"
 				x-data="searchBox"
-				x-on:submit="hide()"
-				x-on:click.outside="hide()"
+				x-on:submit="collapse()"
+				x-on:click.outside="onClickOutside($event)"
 				x-on:focusout="onFocusOut($event)"
 				x-on:keydown="onKeydown($event)"
 			>
@@ -64,6 +64,10 @@ templ Topbar(email string) {
 			</form>
 		</div>
 		<div class="topbar-right">
+			// Narrow screens only: the search box is hidden there until asked for.
+			<button type="button" class="icon-btn search-toggle" x-on:click="openSearch()" aria-label={ t(ctx, "common.search") } title={ t(ctx, "common.search") }>
+				@Icon("search", "")
+			</button>
 			<button
 				type="button"
 				class="icon-btn"

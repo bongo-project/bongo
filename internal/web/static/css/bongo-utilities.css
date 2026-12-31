@@ -347,8 +347,23 @@
   .message .msg-snippet { max-width: 250px; }
   .toolbar { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 
-  /* Compose */
+  /* Search: an icon opens the box over the whole top bar */
   .topbar-center { display: none; }
+  .search-toggle { display: inline-flex; }
+  .search-open .topbar-center {
+    display: flex;
+    align-items: center;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    padding: 0 12px;
+    background: var(--surface-1);
+  }
+  .topbar-dark .search-open .topbar-center { background: var(--sidebar-bg); }
+  .search-open .search-box { max-width: none; }
+  .search-hint { display: none; }
+
+  /* Compose */
   .compose-area { padding: 12px; }
   .compose-card { border-radius: var(--radius); }
   .compose-header { padding: 10px 14px; }
@@ -397,7 +412,6 @@
 @media (max-width: 480px) {
   .topbar { padding: 0 8px; }
   .brand { font-size: 1rem; }
-  .search-box { max-width: 180px; }
   .toolbar { padding: 4px 8px; gap: 4px; }
   .tool-btn { padding: 4px 8px; font-size: 0.78rem; }
   .msg-row { padding: 8px 8px; }

@@ -176,6 +176,10 @@ document.addEventListener('alpine:init', () => {
       }
     },
 
+    openSearch() {
+      focusGlobalSearch();
+    },
+
     // Label for the search shortcut hint: the command key on Apple platforms,
     // Ctrl elsewhere.
     get searchHint() {
@@ -208,19 +212,31 @@ document.addEventListener('alpine:init', () => {
     show() {
       this.open = true;
     },
-    hide() {
+    // collapse closes the list and, on a narrow screen, the box itself, which
+    // focusGlobalSearch opened.
+    collapse() {
       this.open = false;
+      this.$root.closest('.topbar').classList.remove('search-open');
+    },
+    onClickOutside(event) {
+      if (!event.target.closest('.search-toggle')) this.collapse();
     },
     onFocusOut(event) {
-      if (event.relatedTarget && !this.$root.contains(event.relatedTarget)) this.open = false;
+      if (event.relatedTarget && !this.$root.contains(event.relatedTarget)) this.collapse();
     },
     onKeydown(event) {
       const input = this.$refs.input;
       if (event.key === 'Escape') {
-        if (!this.open) return;
+        const toggle = document.querySelector('.search-open .search-toggle');
+        if (!this.open && !toggle) return;
         event.preventDefault();
-        input.focus();
-        this.open = false;
+        if (this.open) {
+          input.focus();
+          this.open = false;
+          return;
+        }
+        this.collapse();
+        toggle.focus();
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
