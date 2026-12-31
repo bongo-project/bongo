@@ -680,14 +680,19 @@ release's `SHA256SUMS`. Done.
 **Size:** M. **Source:** TASKS 37.16.
 
 **Acceptance Criteria:**
-- [ ] The load-test stages run on the 1.0 release candidate on a published
+- [x] The load-test stages run on the 1.0 release candidate on a published
       machine size; results (message rate, connections, disk per message,
       memory) are on bongo-project.org.
-- [ ] Results include the before and after of Phases S and P.
-- [ ] Results include storage growth per account (Pebble, SQLite, Bleve and
+- [x] Results include the before and after of Phases S and P.
+- [x] Results include storage growth per account (Pebble, SQLite, Bleve and
       blobs) at the largest size. Anything that does not scale is planned as a
       layout change with an automatic upgrade (decision 15; 8.2, storage at
       scale).
+
+**Status (2026-12-31):** done on v0.23.2, published at
+<https://bongo-project.org/load-test/v0.23.2/>; the report is
+`docs/design/load-test-results-v0.23.2.md`. No layout change is needed for 1.0.
+The 5-second search target was met in one of three runs, accepted in decision 18.
 
 #### US-Q2: An external security review of the single-node server
 **Size:** L (mostly waiting). Decision 10: a community review, asked for

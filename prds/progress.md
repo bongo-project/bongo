@@ -2354,3 +2354,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 
 - Repeated on main f17a085d9967. Spread: every probe seen, p50 delay 0.2 s against 249 s, SMTP p95 43 ms against 1,573. Four: CPU per message 12 ms against 28. Merging 10% of CPU, guessing none. docs/design/load-test-results-phase63.md.
 - PATTERN: [testing] after restarting the server under test, wait for /metrics before the generator checks its tunnels
+
+## 2026-12-31 — 60.7 US-Q1: run the load tests on the release candidate and publish the results page, with before and after figures for Phases S and P — DONE
+
+- Final load test on v0.23.2 published: bongo-project.org/load-test/v0.23.2/ and docs/design/load-test-results-v0.23.2.md (PR 384). Search target met in one of three runs, accepted by the operator (decision 18)
