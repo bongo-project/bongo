@@ -1,0 +1,84 @@
+bongo address --http-addr string
+bongo address --session-secret-file string
+bongo address orphans --http-addr string
+bongo address orphans --session-secret-file string
+bongo address repair --http-addr string
+bongo address repair --session-secret-file string
+bongo alias list --domain string
+bongo alias list --http-addr string
+bongo alias list --json bool
+bongo alias list --session-secret-file string
+bongo backup search --from string
+bongo backup search --http-addr string
+bongo backup search --json bool
+bongo backup search --limit int
+bongo backup search --sender string
+bongo backup search --session-secret-file string
+bongo backup search --since string
+bongo backup search --subject string
+bongo backup search --until string
+bongo backup search --user string
+bongo backup user --http-addr string
+bongo backup user --json bool
+bongo backup user --session-secret-file string
+bongo backup user --to string
+bongo cluster --http-addr string
+bongo cluster --session-secret-file string
+bongo cluster snapshot --http-addr string
+bongo cluster snapshot --session-secret-file string
+bongo cluster status --http-addr string
+bongo cluster status --session-secret-file string
+bongo config check --config/-c string
+bongo domain list --http-addr string
+bongo domain list --json bool
+bongo domain list --session-secret-file string
+bongo mail --http-addr string
+bongo mail --session-secret-file string
+bongo mail dangling --http-addr string
+bongo mail dangling --session-secret-file string
+bongo mail purge-dangling --confirm bool
+bongo mail purge-dangling --http-addr string
+bongo mail purge-dangling --session-secret-file string
+bongo queue --http-addr string
+bongo queue --json bool
+bongo queue --session-secret-file string
+bongo queue drop --http-addr string
+bongo queue drop --json bool
+bongo queue drop --session-secret-file string
+bongo queue retry --http-addr string
+bongo queue retry --json bool
+bongo queue retry --session-secret-file string
+bongo queue status --http-addr string
+bongo queue status --json bool
+bongo queue status --session-secret-file string
+bongo restore user --at string
+bongo restore user --from string
+bongo restore user --http-addr string
+bongo restore user --ignore-quota bool
+bongo restore user --json bool
+bongo restore user --list bool
+bongo restore user --mailbox string
+bongo restore user --messages string
+bongo restore user --mode string
+bongo restore user --session-secret-file string
+bongo restore user --source-user string
+bongo serve --bind/-b string
+bongo serve --bootstrap-expect int
+bongo serve --config/-c string
+bongo serve --dev bool
+bongo serve --join/-j string
+bongo serve --log-level string
+bongo serve --plain-http bool
+bongo serve --role string
+bongo user create --admin bool
+bongo user create --email string
+bongo user create --http-addr string
+bongo user create --password-file string
+bongo user create --session-secret-file string
+bongo user list --domain string
+bongo user list --http-addr string
+bongo user list --json bool
+bongo user list --session-secret-file string
+bongo user reset-2fa --email string
+bongo user reset-2fa --http-addr string
+bongo user reset-2fa --session-secret-file string

@@ -56,7 +56,7 @@
   "mail.smimeInvalidBecause": "Firma no válida: %s",
   "mail.smimeReasonBadSignature": "el mensaje no coincide con su firma",
   "mail.smimeReasonUntrusted": "el certificado no es de confianza",
-  "mail.smimeReasonExpired": "el certificado había caducado o aún no era válido cuando llegó el mensaje",
+  "mail.smimeReasonExpired": "el certificado ha caducado o aún no es válido",
   "mail.smimeReasonAddressMismatch": "el certificado no nombra la dirección del remitente",
   "mail.smimeReasonUnsupported": "esta firma no se puede comprobar",
   "mail.smimeEncrypted": "Mensaje cifrado; ábralo en un cliente de correo que tenga su clave",

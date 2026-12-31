@@ -133,7 +133,7 @@ func TestShowMessageSMIMEBadge(t *testing.T) {
 		{"untrusted", smimeRaw([]byte{1}), smime.Result{Status: smime.Invalid, Reason: smime.Untrusted},
 			[]string{"Signature not valid", "certificate is not trusted"}, nil, false, false},
 		{"expired", smimeRaw([]byte{1}), smime.Result{Status: smime.Invalid, Reason: smime.Expired},
-			[]string{"Signature not valid", "expired or not yet valid"}, nil, false, false},
+			[]string{"Signature not valid", "expired or is not yet valid"}, nil, false, false},
 		{"address mismatch", smimeRaw([]byte{1}), smime.Result{Status: smime.Invalid, Reason: smime.AddressMismatch},
 			[]string{"Signature not valid", "does not name the sender address"}, nil, false, false},
 		{"unsupported", smimeRaw([]byte{1}), smime.Result{Status: smime.Invalid, Reason: smime.Unsupported},

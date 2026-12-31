@@ -1511,24 +1511,25 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - The upgrade text pointed to the per-user backup, which cannot restore a server,
   and did not mention the rebuild at the first start (US-C1).
 
-**To fix before 1.0.0**
-- `bongo config check` accepts a file without `web.session_secret` and a bad
-  `antispam.dnsbl.timeout`; `bongo serve` refuses both (US-C3).
-- 18 config keys are not validated. Decision 19 makes that hard to correct in
-  1.x (US-C3).
-- `docs/performance.md` and US-P5 give 512 MiB as the SQLite cache limit. They
-  assume one connection per database, and there can be several.
-- `storage.blob_gc` is off by default, so deleted mail stays on disk.
-  `docs/storage.md` and `docs/install.md` do not say so.
-- `deploy/README.md` has no upgrade section.
-- The S/MIME text for an expired certificate says it had expired when the message
-  arrived; it is judged when the message is opened.
-- Bulk spam and not spam do not update the spam score, because the message is
-  looked up in the old folder after the move.
+**Fixed after v0.23.4**
+- `bongo config check` refuses a file without a usable `web.session_secret`, and
+  every key that has a wrong value is validated at load (US-C3,
+  `internal/config/values.go`; the test no longer allows an unvalidated key).
+- The SQLite figure in `docs/performance.md`: the number of connections to one
+  database is not capped, so 512 MiB is not a limit. Two idle connections to each
+  of 256 databases make 1 GiB. The measured bound of US-P5 is unchanged.
+- `docs/install.md` and `docs/storage.md` say that `storage.blob_gc` is off by
+  default, so deleted mail stays on disk.
+- `deploy/README.md` has upgrade steps.
+- The S/MIME text for an expired certificate.
+- Bulk spam and not spam store the new spam score.
+- Tests pin the config keys, the command flags and the routes that
+  `docs/compatibility.md` promises, and load the v0.17.0 config files.
+
+**At the 1.0.0 release**
 - Wording that is wrong once 1.0.0 is out: README.md, SECURITY.md,
-  docs/compatibility.md, deploy/README.md, deploy/release-README.md.
-- Tests that pin the 1.0 promise: the config keys, flags and routes of
-  `docs/compatibility.md`, and a v0.17.0 config file loaded by the current build.
+  docs/compatibility.md, deploy/README.md, deploy/release-README.md, and the
+  website's pre-1.0 text.
 
 **Low; accept or fix**
 - A storage read error on an alias domain is treated as "not local".
@@ -1538,5 +1539,6 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - Small mailboxes use 2.22 times the raw mail on disk; the target was 2.2.
 - No test covers the wiring of `pipeline.retry`, the S/MIME chain limit or three
   cache times.
-- Stale statements in docs/performance.md, docs/storage.md, docs/design/auth.md,
-  docs/load-testing.md, deploy/README.md and deploy/bongo.example.hcl.
+- Bulk spam and not spam do not train the Bayes filter; the button in an open
+  message does.
+- `docs/storage.md` still says in places that ext4 figures are to come.

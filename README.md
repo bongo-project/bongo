@@ -131,7 +131,8 @@ profiles. See [`docs/importing.md`](docs/importing.md).
 - **`edge`** — intended as a stateless protocol proxy. Incomplete: it starts no
   mail protocol listeners today.
 - **`agent`** — intended as a remote processor that registers with servers over
-  gRPC. Incomplete: no server runs the registration endpoint yet.
+  gRPC. Incomplete: a server accepts registrations only with
+  `agent_server.enabled`, and sends the agents no work yet.
 - **`dev`** — all-in-one single node with ephemeral storage.
 
 Before you scale past one node, work through

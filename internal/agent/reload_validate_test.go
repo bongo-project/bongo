@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"github.com/bongo-project/bongo/internal/config"
 	"strings"
 	"testing"
 )
@@ -33,7 +34,7 @@ func TestValidateSessionSecret(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateSessionSecret(tc.role, tc.secret)
+			err := config.ValidateSessionSecret(tc.role, tc.secret)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}

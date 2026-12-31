@@ -188,7 +188,7 @@ func (a *Agent) reloadLocked(r *Reloader) error {
 	if err := merged.Antispam.DNSBL.Validate(); err != nil {
 		return fmt.Errorf("antispam dnsbl config: %w", err)
 	}
-	if err := validateSessionSecret(merged.Server.Role, merged.Web.SessionSecret); err != nil {
+	if err := config.ValidateSessionSecret(merged.Server.Role, merged.Web.SessionSecret); err != nil {
 		return err
 	}
 

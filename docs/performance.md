@@ -175,7 +175,7 @@ Reading these:
 ## Login caps and the verified-credential cache
 
 A reconnect wave is limited by CPU: a login is a TLS handshake plus a bcrypt
-comparison, about 16 to 17 a second per vCPU (`docs/design/load-test-results-v0.19.md`).
+comparison, about 16 to 17 a second on the two-vCPU test server (`docs/design/load-test-results-v0.19.md`).
 Past that rate, connections queue behind the CPU, clients time out and retry,
 and the open count falls. Bongo caps the two costs per node so that a login
 either proceeds or is refused at once, with a temporary error the client retries.
@@ -292,7 +292,7 @@ column is a formula, not a measurement.
 |---|---|---|
 | Pebble block cache | `storage.pebble.cache_size` (256MB) | 256 MiB, **inside the Go heap** in release binaries and the image: both are built with `CGO_ENABLED=0`, and Pebble v1.1.5 then allocates cache values with `make` (`internal/cache/value_normal.go`). It is counted in `go_memstats_heap_inuse_bytes` and `GOMEMLIMIT` covers it. Only a cgo build puts it in C memory outside the Go heap |
 | Pebble memtables | Pebble v1.1.5 defaults, not set by Bongo: `MemTableSize` 4 MiB x `MemTableStopWritesThreshold` 2 | 8 MiB, inside the Go heap in a `CGO_ENABLED=0` build (`internal/manual.New` is `make` without cgo); the local profile shows 8 MB there |
-| SQLite page caches | `storage.max_open_user_dbs` (256) x 1 connection (`SetMaxOpenConns(1)`) x `sqliteCacheSizeKiB` (2048 KiB, explicit `PRAGMA cache_size`) | 512 MiB, outside the Go heap and outside `go_memstats_sys_bytes`: modernc's libc `malloc` takes anonymous `mmap` pages through `modernc.org/memory`. A cache only fills to the size of its database, so small mailboxes stay well below 2 MiB each. `system.db` adds one more cache |
+| SQLite page caches | `storage.max_open_user_dbs` (256) x connections x `sqliteCacheSizeKiB` (2048 KiB, explicit `PRAGMA cache_size`). The number of connections to one database is not capped: up to two stay open when idle, and simultaneous reads of one mailbox open more | 512 MiB with one connection to each database, 1 GiB with the two idle ones, and more during simultaneous reads; outside the Go heap and outside `go_memstats_sys_bytes`: modernc's libc `malloc` takes anonymous `mmap` pages through `modernc.org/memory`. A cache only fills to the size of its database, so small mailboxes stay well below 2 MiB each. `system.db` adds one more cache |
 | Bleve indexes | `storage.max_open_search_indexes` (128) x per-index cost; unpersisted scorch segments stay in memory while the single persister worker lags (`NumPersisterWorkers` 1) | per-index anon cost not yet measured; zap and bbolt mmap is file-backed and counted separately |
 | Indexer queue | `indexQueueDepth` 4096 commands; a full queue marks the user for catch-up from Pebble instead of blocking Apply (catch-up state is per user) | 4096 x size of one `RaftCommand`; composite deliver and append commands carry `MailMeta` and a blob reference, not message bodies. The largest payload is not yet measured |
 | Pipeline | `pipeline.workers` (5) x one message in flight each | 5 x `smtp.max_message_size` (25MB) = 125 MiB if a worker holds a whole message; the spool is a directory, not memory. Checked: `spool.List`, which reads every envelope, has one caller, the error-purge path (`internal/pipeline/errorpurge.go`), and none on the incoming path. Whether a stage holds more than one copy of a message per worker is unconfirmed and not profiled |
@@ -343,7 +343,7 @@ Apply). These are candidates ranked by evidence, not a settled cause:
 
 Not an explanation: the SQLite and Bleve open-handle caps. With 20 accounts
 `max_open_user_dbs` (256) and `max_open_search_indexes` (128) were never
-reached, so the 512 MiB SQLite worst case could not have been in play.
+reached, so the SQLite worst case could not have been in play.
 Repeating the run with the step in section 7.7a will say which candidate held
 the memory.
 

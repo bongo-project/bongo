@@ -56,7 +56,7 @@
   "mail.smimeInvalidBecause": "Signatur ungültig: %s",
   "mail.smimeReasonBadSignature": "die Nachricht passt nicht zur Signatur",
   "mail.smimeReasonUntrusted": "dem Zertifikat wird nicht vertraut",
-  "mail.smimeReasonExpired": "das Zertifikat war beim Eingang der Nachricht abgelaufen oder noch nicht gültig",
+  "mail.smimeReasonExpired": "das Zertifikat ist abgelaufen oder noch nicht gültig",
   "mail.smimeReasonAddressMismatch": "das Zertifikat nennt nicht die Absenderadresse",
   "mail.smimeReasonUnsupported": "diese Signatur kann nicht geprüft werden",
   "mail.smimeEncrypted": "Verschlüsselte Nachricht; öffnen Sie sie in einem Mailprogramm, das Ihren Schlüssel besitzt",

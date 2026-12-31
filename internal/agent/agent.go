@@ -925,7 +925,7 @@ func (a *Agent) initSRS(sessionSecret []byte) {
 // cookie, so a meaningful minimum length is required outside dev. In dev an
 // empty secret is replaced by a random one.
 func (a *Agent) initInternalSecret() ([]byte, error) {
-	if err := validateSessionSecret(a.Config.Server.Role, a.Config.Web.SessionSecret); err != nil {
+	if err := config.ValidateSessionSecret(a.Config.Server.Role, a.Config.Web.SessionSecret); err != nil {
 		return nil, err
 	}
 	sessionSecret := []byte(a.Config.Web.SessionSecret)
@@ -939,26 +939,6 @@ func (a *Agent) initInternalSecret() ([]byte, error) {
 	a.internalSecret = sessionSecret
 	a.initSRS(sessionSecret)
 	return sessionSecret, nil
-}
-
-// validateSessionSecret applies the session-secret rules shared by startup
-// and reload. Every session/2FA/setup cookie is HMAC'd with a key derived from
-// this value; a weak secret is offline-guessable from a single observed
-// cookie, after which an attacker can forge any cookie. Outside dev a secret
-// is required and must be at least minSessionSecretLen bytes. The error never
-// contains the secret.
-func validateSessionSecret(role, secret string) error {
-	const minSessionSecretLen = 32
-	if secret == "" {
-		if role != "dev" {
-			return fmt.Errorf("web.session_secret is required outside dev mode")
-		}
-		return nil
-	}
-	if role != "dev" && len(secret) < minSessionSecretLen {
-		return fmt.Errorf("web.session_secret must be at least %d bytes (got %d); generate one with `openssl rand -base64 32`", minSessionSecretLen, len(secret))
-	}
-	return nil
 }
 
 // currentHotConfig runs fn with the config that holds the live hot values.
@@ -1204,7 +1184,7 @@ func (a *Agent) newAgentSMTPBackend(deliverer bongosmtp.Deliverer) (*bongosmtp.B
 	// from any other, and the HMAC check decides every SRS-shaped recipient
 	// instead. The key is derived from the configured secret exactly as the
 	// server role derives it, so the secret must match the servers'. This
-	// deliberately skips validateSessionSecret: an agent with no secret still
+	// deliberately skips ValidateSessionSecret: an agent with no secret still
 	// starts, and fails closed on SRS recipients only.
 	a.initSRS([]byte(a.Config.Web.SessionSecret))
 	if a.SRS != nil {

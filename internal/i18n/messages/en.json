@@ -56,7 +56,7 @@
   "mail.smimeInvalidBecause": "Signature not valid: %s",
   "mail.smimeReasonBadSignature": "the message does not match its signature",
   "mail.smimeReasonUntrusted": "the certificate is not trusted",
-  "mail.smimeReasonExpired": "the certificate was expired or not yet valid when the message arrived",
+  "mail.smimeReasonExpired": "the certificate has expired or is not yet valid",
   "mail.smimeReasonAddressMismatch": "the certificate does not name the sender address",
   "mail.smimeReasonUnsupported": "this signature cannot be checked",
   "mail.smimeEncrypted": "Encrypted message; open it in a mail client that holds your key",

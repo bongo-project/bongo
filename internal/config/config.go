@@ -382,13 +382,22 @@ func (s *StorageConfig) MinFreeBytes() uint64 {
 // BlobGCMode returns the normalised blob-GC mode: "off" (default), "dryrun", or
 // "on". Unrecognised values fall back to "off".
 func (s *StorageConfig) BlobGCMode() string {
-	switch strings.ToLower(strings.TrimSpace(s.BlobGC)) {
+	mode, _ := parseBlobGCMode(s.BlobGC)
+	return mode
+}
+
+// parseBlobGCMode normalises a storage.blob_gc value. An unknown one is "off"
+// and not ok, which Validate refuses.
+func parseBlobGCMode(v string) (mode string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "dryrun", "dry-run", "dry_run":
-		return "dryrun"
+		return "dryrun", true
 	case "on", "enabled", "true":
-		return "on"
+		return "on", true
+	case "", "off", "disabled", "false":
+		return "off", true
 	default:
-		return "off"
+		return "off", false
 	}
 }
 
@@ -1651,7 +1660,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("storage.pebble.cache_size: invalid value %q (use a positive size like \"256MB\" or \"1GB\"): %w", c.Storage.Pebble.CacheSize, err)
 	}
 
-	return nil
+	return c.validateValues()
 }
 
 // knownStageNames is the set of valid inbound pipeline stage names.

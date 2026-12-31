@@ -350,7 +350,7 @@ func TestShowMessageSMIMEBackdatedDateIsExpired(t *testing.T) {
 	if strings.Contains(body, "Signed by") || strings.Contains(body, "smime-valid") {
 		t.Error("an expired certificate verified at the backdated Date")
 	}
-	if !strings.Contains(body, "expired or not yet valid") {
+	if !strings.Contains(body, "expired or is not yet valid") {
 		t.Error("badge lacks the expired reason")
 	}
 }

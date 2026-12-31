@@ -122,9 +122,9 @@ cluster {
     snapshot_threshold = 8192
     # trailing_logs — raft log entries kept after a snapshot, so a lagging
     # follower can catch up from the log instead of receiving a full snapshot.
-    # It MUST be below snapshot_threshold, otherwise a snapshot reclaims
-    # nothing and the log grows without bound; config load rejects a value at
-    # or above it. Unset (0) leaves hashicorp/raft's default of 10240, which is
+    # It MUST be below snapshot_threshold, otherwise a snapshot never removes
+    # the entries that triggered it and the log stays long; config load rejects
+    # a value at or above it. Unset (0) leaves hashicorp/raft's default of 10240, which is
     # above the default threshold of 8192, so the server logs a warning at
     # startup. Raise both together on a busier deployment.
     trailing_logs      = 4096

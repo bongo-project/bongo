@@ -16,6 +16,20 @@ import (
 	"github.com/bongo-project/bongo/internal/config"
 )
 
+const testSessionSecret = "0123456789abcdef0123456789abcdef"
+
+// agentRoleBlock completes the example configuration for role "agent".
+const agentRoleBlock = `
+agent_server {
+  address = "192.0.2.1:8400"
+  tls {
+    cert_file = "c"
+    key_file  = "k"
+    ca_file   = "a"
+  }
+}
+`
+
 const secretSentinel = "SENTINEL-s3cr3t-value-9f2"
 
 func clearConfigEnv(t *testing.T) {
@@ -57,6 +71,7 @@ func TestConfigCheck(t *testing.T) {
 	tests := []struct {
 		name    string
 		body    string
+		secret  string // BONGO_WEB_SESSION_SECRET
 		inject  bool
 		wantErr string
 		wantOut []string
@@ -64,7 +79,24 @@ func TestConfigCheck(t *testing.T) {
 		{
 			name:    "valid",
 			body:    exampleWith(t),
+			secret:  testSessionSecret,
 			wantOut: []string{"config file:", "config valid"},
+		},
+		{
+			name:    "no session secret",
+			body:    exampleWith(t),
+			wantErr: "web.session_secret is required",
+		},
+		{
+			name:    "short session secret",
+			body:    exampleWith(t),
+			secret:  secretSentinel,
+			wantErr: "web.session_secret must be at least 32 bytes",
+		},
+		{
+			name:    "agent role needs no session secret",
+			body:    exampleWith(t, `role = "server"`, "role = \"agent\"\n  agents = [\"smtp\"]") + agentRoleBlock,
+			wantOut: []string{"config valid"},
 		},
 		{
 			name:    "invalid",
@@ -74,6 +106,7 @@ func TestConfigCheck(t *testing.T) {
 		{
 			name:    "deprecated key",
 			body:    exampleWith(t, "web {\n", "web {\n"+`  session_secret = "`+secretSentinel+`"`+"\n", "rspamd {\n    enabled = false\n", "rspamd {\n    enabled = false\n"+`    password = "`+secretSentinel+`"`+"\n"),
+			secret:  testSessionSecret,
 			inject:  true,
 			wantOut: []string{"deprecated: web.session_secret (since 1.2.0): use web.new_secret", "config valid"},
 		},
@@ -91,6 +124,7 @@ func TestConfigCheck(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			clearConfigEnv(t)
+			t.Setenv(sessionEnvVar, tt.secret)
 			if tt.inject {
 				old := deprecatedLookup
 				deprecatedLookup = func(fk config.FileKeys) []config.Deprecation {
@@ -128,6 +162,7 @@ func TestConfigCheck(t *testing.T) {
 
 func TestConfigCheckCommandExitStatus(t *testing.T) {
 	clearConfigEnv(t)
+	t.Setenv(sessionEnvVar, testSessionSecret)
 	good := writeCheckConfig(t, exampleWith(t))
 	bad := writeCheckConfig(t, exampleWith(t, `role = "server"`, `role = "bogus"`))
 	t.Cleanup(func() {

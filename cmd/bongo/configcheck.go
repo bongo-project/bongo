@@ -42,7 +42,14 @@ var configCheckCmd = &cobra.Command{
 
 // runConfigCheck is the body of `bongo config check`.
 func runConfigCheck(out io.Writer, v *viper.Viper) error {
-	_, configFile, _, fileKeys, err := loadServeConfigKeys(v)
+	cfg, configFile, _, fileKeys, err := loadServeConfigKeys(v)
+	// Serve checks the session secret when it builds the web server. An agent
+	// starts without one.
+	if err == nil && cfg.Server.Role != "agent" {
+		if serr := config.ValidateSessionSecret(cfg.Server.Role, cfg.Web.SessionSecret); serr != nil {
+			err = fmt.Errorf("invalid config: %w (when it comes from %s, run this command with the server's environment file loaded)", serr, sessionEnvVar)
+		}
+	}
 	if err != nil {
 		// Validate messages do not quote values; the error is the one serve
 		// would refuse with. Deprecated keys are reported once the file is valid.

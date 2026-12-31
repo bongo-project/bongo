@@ -9,6 +9,13 @@ a file layout that holds at scale). It is written from runs of
 Nothing here changes the server. The tool is in `scripts/loadgen` and uses the
 bulk loader, so it needs no running node.
 
+## Deleted mail and disk space
+
+`storage.blob_gc` is `"off"` by default: deleting mail removes its metadata and
+index entries, but the message file stays on disk. Every figure below that shows
+space coming back was measured with `"on"`. `"dryrun"` logs what would be
+deleted. See [`install.md`](install.md), "Deleted mail".
+
 ## How it is measured
 
 `loadgen storage` loads fresh scratch data directories with the bulk loader

@@ -56,8 +56,8 @@ A container image is also published: `ghcr.io/bongo-project/bongo`.
 ## Known limitations
 
 - Use the `server` role (or `dev` for evaluation). The `edge` and `agent` roles are incomplete: an
-  `edge` node starts no mail protocol listeners, and no `server` runs the gRPC endpoint that
-  `agent` nodes register with.
+  `edge` node starts no mail protocol listeners, and an `agent` node can register with a
+  server but gets no work.
 - Multi-node clustering is implemented but less tested than a single server. A server refuses to
   join a cluster unless raft mTLS and gossip encryption are configured.
 - Antivirus scanning needs a running ClamAV daemon and is off by default. With the default

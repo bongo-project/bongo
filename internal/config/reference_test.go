@@ -147,36 +147,31 @@ var documentedDefaults = map[string]string{
 
 // keyValidation covers the keys Validate does not reject a bad value for when
 // the key is set on its own (TestEveryKeyHasValidationOrReason finds those by
-// probing). Each entry is "any value valid: <reason>", "validated: <where>"
-// (the check is conditional or lives outside Config.Validate) or
-// "unvalidated: <gap>" (a bad value is accepted or silently replaced; a known
-// gap recorded here, not fixed). A key the probe proves validated needs no
+// probing). Each entry is "any value valid: <reason>" or "validated: <where>"
+// (the check is conditional or lives outside Config.Validate). A key the probe proves validated needs no
 // entry, and an entry for such a key is stale.
 var keyValidation = map[string]string{
+	"web.tls.acme.directory_url":                    "validated: validateACME, only while web.tls.acme.enabled is set",
+	"antispam.spamassassin.host":                    "any value valid: a free host name; a bad one fails each scan",
+	"antivirus.clamav.socket":                       "any value valid: a path; an unreachable socket is found when a scan runs",
 	"server.name":                                   "validated: Validate, for role \"agent\" only (it names the agent)",
 	"server.datacenter":                             "any value valid: a free label; nothing reads it today",
 	"server.agents":                                 "validated: Validate, for role \"agent\" only",
 	"server.update_check":                           "any value valid: a switch; both values are supported settings",
 	"cluster.raft.data_dir":                         "any value valid: nothing reads it today (reload class noop)",
-	"cluster.raft.snapshot_threshold":               "unvalidated: a zero or negative value is passed to raft unchecked",
-	"cluster.raft.snapshot_interval":                "unvalidated: an unparsable value silently falls back to 120s",
-	"cluster.raft.trailing_logs":                    "validated: RaftConfig.Validate requires it below snapshot_threshold; a negative value is not refused",
 	"cluster.gossip.encryption_key":                 "validated: at startup by NewGossipNode (base64, 16, 24 or 32 bytes), and Validate requires it with cluster.join",
 	"cluster.tls.cert_file":                         "validated: Validate requires all three with cluster.join; the files are loaded at startup",
 	"cluster.tls.key_file":                          "validated: Validate requires all three with cluster.join; the files are loaded at startup",
 	"cluster.tls.ca_file":                           "validated: Validate requires all three with cluster.join; the files are loaded at startup",
 	"storage.data_dir":                              "validated: at startup, when the store opens",
 	"storage.pebble.wal_dir":                        "any value valid: nothing reads it today (reload class noop)",
-	"storage.attachment_dedup_min_size":             "unvalidated: an unparsable size silently falls back to 32KB",
 	"storage.compress_blobs":                        "any value valid: a switch; both values are supported settings",
-	"storage.blob_gc":                               "unvalidated: an unrecognised mode silently means off (BlobGCMode)",
 	"smtp.enabled":                                  "any value valid: a switch; both values are supported settings",
 	"smtp.hostname":                                 "any value valid: a free host name; an unqualified one is ignored for the HELO name",
 	"smtp.proxy_protocol":                           "validated: Validate refuses it without server.trusted_proxies",
 	"smtp.tls.cert_file":                            "validated: the pair is loaded at startup and a bad pair stops the server",
 	"smtp.tls.key_file":                             "validated: the pair is loaded at startup and a bad pair stops the server",
 	"smtp.tls.ca_file":                              "any value valid: nothing reads it today (reload class noop)",
-	"smtp.limits.max_message_size":                  "unvalidated: an unparsable size is not refused at load",
 	"smtp.limits.max_recipients":                    "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"smtp.limits.max_connections":                   "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"smtp.limits.flood_threshold":                   "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
@@ -186,14 +181,12 @@ var keyValidation = map[string]string{
 	"smtp.limits.outbound_recipients_per_hour":      "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"smtp.limits.send_as_verify_max_per_hour":       "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"smtp.relay.enabled":                            "any value valid: a switch; both values are supported settings",
-	"smtp.relay.host":                               "unvalidated: host:port is not checked; a bad value fails each delivery",
 	"smtp.relay.username":                           "any value valid: a free credential",
 	"smtp.relay.password":                           "any value valid: a free credential",
 	"smtp.relay.allow_insecure_auth":                "any value valid: a switch; both values are supported settings",
 	"smtp.relay.mta_sts_enabled":                    "any value valid: a switch; both values are supported settings",
 	"smtp.relay.dane_enabled":                       "any value valid: a switch; both values are supported settings",
 	"smtp.relay.allow_private_networks":             "any value valid: a switch; both values are supported settings",
-	"smtp.relay.dnssec_resolver":                    "unvalidated: host:port is not checked",
 	"smtp.dkim.selector":                            "any value valid: a free label",
 	"smtp.dkim.domain":                              "any value valid: a free domain name",
 	"smtp.dkim.private_key_file":                    "validated: the key is read at startup and an unreadable one is an error",
@@ -212,7 +205,6 @@ var keyValidation = map[string]string{
 	"web.tls.acme.enabled":                          "validated: validateACME, only while web.tls.acme.enabled is set",
 	"web.tls.acme.email":                            "validated: validateACME, only while web.tls.acme.enabled is set",
 	"web.tls.acme.domains":                          "validated: validateACME, only while web.tls.acme.enabled is set",
-	"web.tls.acme.directory_url":                    "unvalidated: not checked; a bad URL fails when the certificate is requested",
 	"web.https_redirect":                            "any value valid: a switch; both values are supported settings",
 	"web.http_redirect_port":                        "validated: validateListenerPorts, while the redirect listener is on",
 	"web.plain_http":                                "any value valid: a switch; both values are supported settings",
@@ -221,36 +213,21 @@ var keyValidation = map[string]string{
 	"calendar.subscriptions.allow_private_networks": "any value valid: a switch; both values are supported settings",
 	"fetch.allow_private_networks":                  "any value valid: a switch; both values are supported settings",
 	"antispam.builtin.enabled":                      "any value valid: a switch; both values are supported settings",
-	"antispam.builtin.threshold":                    "validated: SpamThresholds.Validate, run by the agent at startup and reload",
-	"antispam.builtin.high_threshold":               "validated: SpamThresholds.Validate, run by the agent at startup and reload",
 	"antispam.rspamd.enabled":                       "any value valid: a switch; both values are supported settings",
-	"antispam.rspamd.url":                           "unvalidated: not parsed until the first scan",
 	"antispam.rspamd.learn_enabled":                 "any value valid: a switch; both values are supported settings",
 	"antispam.spamassassin.enabled":                 "any value valid: a switch; both values are supported settings",
-	"antispam.spamassassin.host":                    "unvalidated: not checked; a bad host fails each scan",
-	"antispam.spamassassin.port":                    "unvalidated: not checked; an out-of-range value fails each scan",
-	"antispam.spamassassin.timeout":                 "unvalidated: an unparsable duration silently falls back to 30s",
-	"antispam.spamassassin.threshold":               "unvalidated: zero or below silently falls back to 5.0",
 	"antispam.dnsbl.enabled":                        "any value valid: a switch; both values are supported settings",
-	"antispam.dnsbl.timeout":                        "validated: DNSBLConfig.Validate, which the agent runs at startup and reload; Config.Validate does not",
-	"antispam.dnsbl.cache_ttl":                      "validated: DNSBLConfig.Validate, which the agent runs at startup and reload; Config.Validate does not",
-	"antispam.dnsbl.zone.name":                      "validated: DNSBLConfig.Validate, which the agent runs at startup and reload; Config.Validate does not",
-	"antispam.dnsbl.zone.weight":                    "validated: DNSBLConfig.Validate, which the agent runs at startup and reload; Config.Validate does not",
+	"antispam.dnsbl.zone.name":                      "validated: DNSBLConfig.Validate refuses an empty or repeated zone name",
 	"antispam.dmarc_disabled":                       "any value valid: a switch; both values are supported settings",
 	"antispam.dmarc_monitor_only":                   "any value valid: a switch; both values are supported settings",
 	"antivirus.clamav.enabled":                      "any value valid: a switch; both values are supported settings",
-	"antivirus.clamav.socket":                       "unvalidated: a path; an unreachable socket is only found when a scan runs",
-	"pipeline.poll_interval":                        "unvalidated: an unparsable duration silently falls back to the default",
 	"pipeline.forward_max_per_hour":                 "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"pipeline.forward_verify_max_per_hour":          "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
 	"pipeline.stage.enabled":                        "any value valid: a switch; both values are supported settings",
 	"auth.ldap.auto_provision":                      "validated: refused on the agent role (ldap.go); otherwise both values are supported settings",
-	"queue.poll_interval":                           "unvalidated: an unparsable duration silently falls back to 5s",
 	"queue.bounce_copy_postmaster":                  "any value valid: a switch; both values are supported settings",
 	"telemetry.prometheus.enabled":                  "any value valid: nothing reads it today (reload class noop)",
 	"telemetry.prometheus.port":                     "any value valid: nothing reads it today (reload class noop)",
-	"telemetry.log.level":                           "unvalidated: an unknown level silently means info",
-	"telemetry.log.format":                          "unvalidated: any value other than \"text\" silently means json",
 	"telemetry.log.components":                      "validated: validateComponents refuses an unknown component or level",
 	"telemetry.log.file":                            "any value valid: a path; whether it exists is only known when the server opens it",
 	"telemetry.log.max_size_mb":                     "any value valid: zero or below is a documented setting (disables the limit or takes the default)",
@@ -616,7 +593,7 @@ func TestEveryKeyHasValidationOrReason(t *testing.T) {
 			t.Errorf("keyValidation has stale entry %q: Validate already rejects a bad value", path)
 		case probed:
 		case !listed:
-			t.Errorf("config key %q has no validation that rejects a bad value; add it to keyValidation as %q, %q or %q", path, "validated: <where>", "any value valid: <reason>", "unvalidated: <gap>")
+			t.Errorf("config key %q has no validation that rejects a bad value; add it to keyValidation as %q or %q", path, "validated: <where>", "any value valid: <reason>")
 		case !slices.ContainsFunc(validationPrefixes, func(p string) bool { return strings.HasPrefix(entry, p) }):
 			t.Errorf("keyValidation[%q] must start with one of %q", path, validationPrefixes)
 		case strings.TrimSpace(entry[strings.Index(entry, ": ")+2:]) == "":
@@ -630,7 +607,7 @@ func TestEveryKeyHasValidationOrReason(t *testing.T) {
 	}
 }
 
-var validationPrefixes = []string{"validated: ", "any value valid: ", "unvalidated: "}
+var validationPrefixes = []string{"validated: ", "any value valid: "}
 
 var docDefaultNumber = regexp.MustCompile(`(?i)\bdefaults?(?: to| is| of)? (\d+)\b`)
 
