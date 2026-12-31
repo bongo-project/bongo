@@ -55,8 +55,9 @@ type indexCatchup struct {
 	active  bool
 	// pending counts users awaiting a catch-up, including the running one.
 	pending int
-	// failed is set when a catch-up could not finish. The indexes may then
-	// miss entries, so the clean-shutdown marker must not be written.
+	// failed is set when a catch-up could not finish or a live index write
+	// failed. The indexes may then miss entries, so the clean-shutdown marker
+	// must not be written.
 	failed bool
 }
 
@@ -125,6 +126,13 @@ func (c *indexCatchup) finish(failed bool) {
 	}
 }
 
+// markFailed records a live index write that was lost.
+func (c *indexCatchup) markFailed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failed = true
+}
+
 // snapshot returns the users awaiting a catch-up and the earliest time one was
 // marked.
 func (c *indexCatchup) snapshot() (users int, since time.Time) {
@@ -142,7 +150,7 @@ func (c *indexCatchup) snapshot() (users int, since time.Time) {
 }
 
 // incomplete reports whether the derived indexes may miss entries Pebble has:
-// a user is waiting, or a catch-up failed.
+// a user is waiting, or a catch-up or a live write failed.
 func (c *indexCatchup) incomplete() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -191,11 +199,22 @@ func (f *FSM) IndexLag() IndexLag {
 }
 
 // DerivedIndexesComplete reports whether the derived indexes hold everything
-// Pebble does as far as this node knows: no user is awaiting a catch-up and
-// none failed. Shutdown writes the clean-shutdown marker only when it is true;
+// Pebble does as far as this node knows: no user is awaiting a catch-up, none
+// failed, and no index write was lost. Shutdown writes the clean-shutdown marker only when it is true;
 // otherwise the next start rebuilds the indexes from Pebble.
 func (f *FSM) DerivedIndexesComplete() bool {
+	if ic, ok := f.searchIndexer().(incompleteMarker); ok && ic.Incomplete() {
+		return false
+	}
 	return !f.catchup.incomplete()
+}
+
+// incompleteMarker is implemented by a search index that records lost writes
+// itself (store.SearchManager): its delayed writes return no error to the FSM,
+// and a start-up rebuild runs before the FSM's own state is in use.
+type incompleteMarker interface {
+	MarkIncomplete()
+	Incomplete() bool
 }
 
 // userOfKey returns the user id of a /user/{id}/... key.

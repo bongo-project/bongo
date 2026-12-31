@@ -5908,14 +5908,6 @@ func (a *Agent) Shutdown() error {
 	if indexesClean {
 		markerIndex = cluster.AppliedIndex(a.Store)
 	}
-	// A user the indexer never caught up (or whose catch-up failed) leaves
-	// entries Pebble has out of the indexes; no marker then, so the next start
-	// rebuilds them. The worker's drain normally finishes every catch-up.
-	if !a.derivedIndexesComplete() {
-		indexesClean = false
-		a.logger.Warn("fsm: search index catch-up unfinished at shutdown; the next start will rebuild the indexes")
-	}
-
 	// 6. Search manager.
 	if a.Search != nil {
 		if err := a.Search.Close(); err != nil {
@@ -5924,6 +5916,15 @@ func (a *Agent) Shutdown() error {
 		} else {
 			a.logger.Info("search manager closed")
 		}
+	}
+
+	// A user the indexer never caught up, or an index write that failed, leaves
+	// entries Pebble has out of the indexes; no marker then, so the next start
+	// rebuilds them. The worker's drain normally finishes every catch-up. Asked
+	// after the search manager closed, because that writes its last documents.
+	if !a.derivedIndexesComplete() {
+		indexesClean = false
+		a.logger.Warn("fsm: search indexes incomplete at shutdown; the next start will rebuild the indexes")
 	}
 
 	// 7. Metadata (per-user SQLite + system.db).

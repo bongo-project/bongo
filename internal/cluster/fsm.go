@@ -368,13 +368,14 @@ func (f *FSM) indexChunk(items []indexItem) {
 	f.flushLiveBatch(write, batch)
 }
 
-// flushLiveBatch writes and empties the batch. A failed write is logged like
-// a failed per-message write: the messages stay delivered and the next
-// rebuild indexes them.
+// flushLiveBatch writes and empties the batch. After a failed write the
+// messages stay delivered, and markFailed makes the next start rebuild the
+// indexes, as after a failed per-message write.
 func (f *FSM) flushLiveBatch(write func(string, []store.MailIndexDoc) error, batch *liveMailBatch) {
 	for _, userID := range batch.users {
 		docs := batch.docs[userID]
 		if err := write(userID, docs); err != nil {
+			f.catchup.markFailed()
 			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "messages", len(docs))
 		}
 	}
@@ -950,10 +951,12 @@ func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.Ra
 		f.logger.Debug("fsm: derived index delete", "user", userID, "guid", guid)
 		if docType == store.DocTypeMail {
 			if err := f.metadata.DeleteMail(userID, guid); err != nil {
+				f.catchup.markFailed()
 				f.logger.Warn("fsm: failed to delete mail from sqlite index", "error", err, "user", userID, "guid", guid)
 			}
 			if search := f.searchIndexer(); search != nil {
 				if err := search.DeleteMailIndex(userID, guid); err != nil {
+					f.catchup.markFailed()
 					f.logger.Warn("fsm: failed to delete mail from bleve", "error", err, "user", userID, "guid", guid)
 				}
 			}
@@ -969,10 +972,12 @@ func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.Ra
 		}
 
 		if err := f.metadata.IndexMail(userID, guid, meta.Subject, meta.From, meta.ReceivedAt, meta.GetRawMessage().GetSize()); err != nil {
+			f.catchup.markFailed()
 			f.logger.Warn("fsm: failed to index mail in sqlite", "error", err, "user", userID, "guid", guid)
 		} else if mine, err := f.metadata.UserAddresses(userID); err != nil {
 			f.logger.Warn("fsm: failed to read user addresses", "error", err, "user", userID, "guid", guid)
 		} else if err := indexMailHeaders(f.metadata, userID, guid, &meta, mine, true); err != nil {
+			f.catchup.markFailed()
 			f.logger.Warn("fsm: failed to index mail headers in sqlite", "error", err, "user", userID, "guid", guid)
 		}
 
@@ -1001,6 +1006,7 @@ func (f *FSM) indexStoreObject(userID, guid string, docType int, cmd *bongov1.Ra
 			return
 		}
 		if err := search.IndexMail(userID, guid, meta.Subject, meta.From, meta.To, body, meta.ReceivedAt, hasAttachment, meta.Tags, float64(meta.SpamScore)); err != nil {
+			f.catchup.markFailed()
 			f.logger.Warn("fsm: failed to index mail in bleve", "error", err, "user", userID, "guid", guid)
 		}
 	} else {

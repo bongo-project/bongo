@@ -1157,7 +1157,8 @@ const maxLayoutSegments = 10000
 // each BlobRef size with the verified count (quota, IMAP QUOTA and the index
 // all read it) and checks the layout against those blobs: literal lengths are
 // non-negative and sum to exactly the skeleton, attachment indexes are in
-// range, and the rebuilt message is within the blob bound. It returns false
+// range and have a verified blob, and the rebuilt message is within the blob
+// bound. It returns false
 // for a record that fails, which the caller counts as corrupt.
 //
 // The authentication verdicts and spam score of the record (dkim_result,
@@ -1176,6 +1177,14 @@ func (rs *Restorer) sealMeta(meta *bongov1.MailMeta, sizes map[string]int64) boo
 	meta.RawMessage.Size = skel
 	attSizes := make([]int64, len(meta.Attachments))
 	for i, att := range meta.Attachments {
+		if att.GetHash() == "" {
+			// Delivery lists the attachments of a message it keeps whole
+			// without a blob of their own. The size is only shown, and no
+			// layout may use the attachment; keep it within the message.
+			att.Size = min(max(att.Size, 0), skel)
+			attSizes[i] = -1
+			continue
+		}
 		n, ok := sizes[att.GetHash()]
 		if !ok {
 			return false
@@ -1184,8 +1193,10 @@ func (rs *Restorer) sealMeta(meta *bongov1.MailMeta, sizes map[string]int64) boo
 		attSizes[i] = n
 	}
 	if len(meta.Layout) == 0 {
-		// An unsplit record is the whole message in one blob.
-		return len(meta.Attachments) == 0
+		// An unsplit record is the whole message in one blob. It lists its
+		// attachments all the same: without a hash from delivery, with one
+		// from IMAP APPEND.
+		return true
 	}
 	if len(meta.Layout) > maxLayoutSegments {
 		return false
@@ -1202,7 +1213,7 @@ func (rs *Restorer) sealMeta(meta *bongov1.MailMeta, sizes map[string]int64) boo
 			total += n
 		case bongov1.MessageSegment_ATTACHMENT:
 			idx := int(seg.AttachmentIndex)
-			if idx < 0 || idx >= len(attSizes) {
+			if idx < 0 || idx >= len(attSizes) || attSizes[idx] < 0 {
 				return false
 			}
 			if attSizes[idx] > limit-total {

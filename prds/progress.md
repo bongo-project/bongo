@@ -2358,3 +2358,7 @@ Asked about the tag, the operator reversed decision 21: both findings fixed firs
 ## 2026-12-31 — 60.7 US-Q1: run the load tests on the release candidate and publish the results page, with before and after figures for Phases S and P — DONE
 
 - Final load test on v0.23.2 published: bongo-project.org/load-test/v0.23.2/ and docs/design/load-test-results-v0.23.2.md (PR 384). Search target met in one of three runs, accepted by the operator (decision 18)
+
+## 2026-12-31 — 60.4 US-Q4: put the compatibility document on bongo-project.org with the website sync — DONE
+
+- Published at bongo-project.org/docs/compatibility/ after the security review and the load tests (PR 385). Security-fix rule added (decision 19)

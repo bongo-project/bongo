@@ -200,9 +200,10 @@ type rebuildMailScope struct {
 	bleve      *store.BorrowedMailIndex
 	releaseIdx func()
 
-	// failed is the first index that could not be borrowed or flushed. The
-	// whole-node rebuild logs it and goes on; a per-user catch-up returns it,
-	// so the user stays unfinished and no clean-shutdown marker is written.
+	// failed is the first index that could not be borrowed or written. A
+	// per-user catch-up returns it; the whole-node rebuild goes on with the
+	// other users and marks the search index incomplete. Either way no
+	// clean-shutdown marker is written.
 	failed error
 }
 
@@ -346,8 +347,10 @@ func (r *mailRebuilder) indexMail(userID, guid string, meta *bongov1.MailMeta) {
 	scope.ensureSQLite()
 	if scope.sqlite != nil {
 		if err := scope.sqlite.IndexMail(guid, meta.Subject, meta.From, meta.ReceivedAt, meta.GetRawMessage().GetSize()); err != nil {
+			scope.fail(fmt.Errorf("indexing mail in sqlite: %w", err))
 			logger.Warn("fsm rebuild: failed to index mail in sqlite", "user", userID, "guid", guid, "error", err)
 		} else if err := fillMailHeaders(scope.sqlite, guid, meta, r.userAddresses(userID), false); err != nil {
+			scope.fail(fmt.Errorf("indexing mail headers: %w", err))
 			logger.Warn("fsm rebuild: failed to index mail headers", "user", userID, "guid", guid, "error", err)
 		}
 	}
@@ -387,6 +390,8 @@ func (r *mailRebuilder) indexMail(userID, guid string, meta *bongov1.MailMeta) {
 		err = fmt.Errorf("search index unavailable")
 	}
 	if err != nil {
+		// A full batch is written by QueueMail and lost whole.
+		scope.fail(fmt.Errorf("writing search index: %w", err))
 		logger.Warn("fsm rebuild: failed to index mail in bleve", "user", userID, "guid", guid, "error", err)
 	}
 }
@@ -459,6 +464,13 @@ func rebuildMail(ps *store.PebbleStore, blobs *store.BlobStore, metadata *store.
 		}
 	}
 
+	scope.close() // writes the last user's documents
+	if scope.failed != nil {
+		logger.Warn("fsm rebuild: some mail could not be indexed; the next start rebuilds again", "error", scope.failed)
+		if ic, ok := search.(incompleteMarker); ok {
+			ic.MarkIncomplete()
+		}
+	}
 	return counts, nil
 }
 

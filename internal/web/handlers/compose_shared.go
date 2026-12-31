@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"errors"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -21,7 +20,7 @@ const sendStepSentShared = "sent_shared"
 // and every skip is logged. The copy shares the sender's blobs, has its own
 // GUID derived from the send ID (a retry finds it and places no second one) and
 // is marked Seen.
-func (h *ComposeHandler) fileSharedSentCopy(lg *sendLog, sharedID, userID, sendID string, sent *bongov1.MailMeta, subject, searchBody string) {
+func (h *ComposeHandler) fileSharedSentCopy(lg *sendLog, sharedID, userID, sendID string, sent *bongov1.MailMeta) {
 	if _, err := h.mailboxes.GetMailbox(sharedID, "Sent"); err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			h.logger.Warn("web: shared Sent lookup failed; no shared Sent copy", "shared", sharedID, "error", err)
@@ -41,11 +40,6 @@ func (h *ComposeHandler) fileSharedSentCopy(lg *sendLog, sharedID, userID, sendI
 		if _, err := h.mailboxes.DeliverMessage(sharedID, "Sent", copyMeta, store.FlagSeen); err != nil {
 			h.logger.Warn("web: shared Sent copy failed", "shared", sharedID, "error", err)
 			return
-		}
-		if h.search != nil {
-			if err := h.search.IndexMail(sharedID, copyMeta.Guid, subject, copyMeta.From, copyMeta.To, searchBody, time.Now().Unix(), false, nil); err != nil {
-				h.logger.Warn("web: failed to index shared Sent copy", "guid", copyMeta.Guid, "error", err)
-			}
 		}
 	}
 	if err := lg.mark(sendStepSentShared); err != nil {
