@@ -37,26 +37,26 @@ or password hashes.
 
    ```bash
    cd deploy
-   docker compose stop bongo
+   docker compose stop bongo        # with systemd: sudo systemctl stop bongo
    ```
 
 2. Archive `storage.data_dir` (`/data` in the compose file, `./data` on the
    host). The directory holds Pebble (which also holds the Raft log), the blobs,
-   the spool, the Raft snapshots and the SQLite and Bleve indexes.
+   the spool, the Raft snapshots and the SQLite and Bleve indexes. With the
+   systemd install the directory is `/var/lib/bongo`: use that after `-C`.
 
    ```bash
    sudo tar czf bongo-data-$(date +%F).tgz -C ./data .
    sudo chmod 600 bongo-data-*.tgz
    ```
 
-3. If `storage.pebble.wal_dir` is set, archive that directory in the same way.
-   `cluster.raft.data_dir` is not read by a `server` node today, so it needs no
-   archive; a restored node starts with it empty.
+3. `storage.pebble.wal_dir` and `cluster.raft.data_dir` are not read by a
+   `server` node today, so they need no archive.
 
 4. Start the node again.
 
    ```bash
-   docker compose start bongo
+   docker compose start bongo       # with systemd: sudo systemctl start bongo
    ```
 
 The archive is as sensitive as the data directory. It holds password hashes,

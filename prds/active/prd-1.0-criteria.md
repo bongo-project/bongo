@@ -1496,3 +1496,47 @@ native-speaker check (US-Q3); the infra repo's "behind Traefik" comment
 - The offline bulk loader turns the per-blob flush off
   (`BlobStore.SetDurable(false)`); an interrupted or power-cut load is
   reloaded, which the bulk marker already forces.
+
+### 8.4 Final check for 1.0 (2026-12-31)
+
+Every 1.0 requirement was compared again with the code at 89691924 (#365).
+
+**Fixed in v0.23.4**
+- `bongo restore user` skipped messages that list attachments but are kept whole,
+  and messages over the SMTP size limit (v0.17 PRD, US-013).
+- An IMAP flag or keyword change removed the message text from the search index
+  (US-S2). The upgrade rebuilds every index once.
+- A failed search index write was lost for good: the clean-shutdown marker was
+  still written (US-P2).
+- The upgrade text pointed to the per-user backup, which cannot restore a server,
+  and did not mention the rebuild at the first start (US-C1).
+
+**To fix before 1.0.0**
+- `bongo config check` accepts a file without `web.session_secret` and a bad
+  `antispam.dnsbl.timeout`; `bongo serve` refuses both (US-C3).
+- 18 config keys are not validated. Decision 19 makes that hard to correct in
+  1.x (US-C3).
+- `docs/performance.md` and US-P5 give 512 MiB as the SQLite cache limit. They
+  assume one connection per database, and there can be several.
+- `storage.blob_gc` is off by default, so deleted mail stays on disk.
+  `docs/storage.md` and `docs/install.md` do not say so.
+- `deploy/README.md` has no upgrade section.
+- The S/MIME text for an expired certificate says it had expired when the message
+  arrived; it is judged when the message is opened.
+- Bulk spam and not spam do not update the spam score, because the message is
+  looked up in the old folder after the move.
+- Wording that is wrong once 1.0.0 is out: README.md, SECURITY.md,
+  docs/compatibility.md, deploy/README.md, deploy/release-README.md.
+- Tests that pin the 1.0 promise: the config keys, flags and routes of
+  `docs/compatibility.md`, and a v0.17.0 config file loaded by the current build.
+
+**Low; accept or fix**
+- A storage read error on an alias domain is treated as "not local".
+- Mail released from quarantine after more than 24 hours gets no retry.
+- Autocomplete does not mark shared inboxes, and the LDAP directory shows no
+  kinds (v0.17 PRD, US-015 and US-015b).
+- Small mailboxes use 2.22 times the raw mail on disk; the target was 2.2.
+- No test covers the wiring of `pipeline.retry`, the S/MIME chain limit or three
+  cache times.
+- Stale statements in docs/performance.md, docs/storage.md, docs/design/auth.md,
+  docs/load-testing.md, deploy/README.md and deploy/bongo.example.hcl.
