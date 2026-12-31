@@ -3,7 +3,7 @@ package store
 import "testing"
 
 // TestSearchSyntaxAsDocumented pins the claims made in docs/searching-mail.md
-// that no other test covers: field prefixes, keyword matching of from and to,
+// that no other test covers: field prefixes, matching of from and to,
 // tag names in a bare-word search, and the loss of exclusions when a query
 // falls back to plain words.
 func TestSearchSyntaxAsDocumented(t *testing.T) {
@@ -33,11 +33,17 @@ func TestSearchSyntaxAsDocumented(t *testing.T) {
 		{"a word after a field searches anywhere", `subject:report domain`, []string{"C", "F"}},
 		{"a bare word matches a tag name", `urgent`, []string{"E"}},
 		{"to matches the whole recipient", `to:team@example.com`, []string{"E"}},
-		{"to is not a word search", `to:team`, nil},
+		{"to matches the start of a word", `to:team`, []string{"E"}},
+		{"to matches a domain", `to:@example.com`, []string{"E"}},
+		{"to does not match inside a word", `to:eam`, nil},
 		{"from with display name", `from:"Alice <alice@example.com>"`, []string{"A"}},
-		{"bare address misses a named sender", `from:alice@example.com`, nil},
+		{"bare address finds a named sender", `from:alice@example.com`, []string{"A"}},
+		{"part of a name", `from:ali`, []string{"A"}},
+		{"an unknown sender is not skipped", `from:zoe report`, nil},
+		{"sender and word", `from:alice report`, []string{"A"}},
+		{"excluded sender", `report -from:alice`, []string{"B", "C", "D", "F"}},
 		{"bare address matches a bare From", `from:bob@example.com`, []string{"B"}},
-		{"from is case-sensitive", `from:Bob@example.com`, nil},
+		{"from ignores case", `from:Bob@Example.com`, []string{"B"}},
 		{"unparseable query loses the exclusion", `report -domain:`, []string{"C", "D", "F"}},
 		{"parseable query keeps the exclusion", `report -domain`, []string{"A", "B"}},
 		{"only an exclusion returns everything without the word", `-domain`, []string{"A", "B", "E"}},

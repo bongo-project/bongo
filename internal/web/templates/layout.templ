@@ -1,5 +1,16 @@
 package templates
 
+// searchFields are the prefixes the search box offers, as docs/searching-mail.md
+// describes them.
+var searchFields = []struct{ Prefix, Label string }{
+	{"from:", "search.fieldFrom"},
+	{"to:", "search.fieldTo"},
+	{"subject:", "search.fieldSubject"},
+	{"body:", "search.fieldBody"},
+	{"tags:", "search.fieldTag"},
+	{"-", "search.fieldExclude"},
+}
+
 // Topbar is the three-column application header shared by Layout and
 // LayoutWithContent: brand, search pill, and theme toggle plus account menu.
 templ Topbar(email string) {
@@ -12,7 +23,22 @@ templ Topbar(email string) {
 			</a>
 		</div>
 		<div class="topbar-center">
-			<div class="search-box" role="search">
+			// Submitted with Enter, never while typing: a swap of #main-content moves
+			// the focus there, and the next letters would act as shortcuts.
+			<form
+				class="search-box"
+				role="search"
+				action="/search"
+				method="get"
+				hx-get="/search"
+				hx-target="#main-content"
+				hx-push-url="true"
+				x-data="searchBox"
+				x-on:submit="hide()"
+				x-on:click.outside="hide()"
+				x-on:focusout="onFocusOut($event)"
+				x-on:keydown="onKeydown($event)"
+			>
 				@Icon("search", "search-icon")
 				<input
 					id="global-search"
@@ -20,13 +46,22 @@ templ Topbar(email string) {
 					name="q"
 					placeholder={ t(ctx, "nav.searchPlaceholder") }
 					aria-label={ t(ctx, "nav.searchPlaceholder") }
-					hx-get="/search"
-					hx-trigger="keyup changed delay:300ms"
-					hx-target="#main-content"
-					hx-push-url="true"
+					enterkeyhint="search"
+					autocomplete="off"
+					x-ref="input"
+					x-on:focus="show()"
+					x-on:click="show()"
 				/>
 				<kbd class="search-hint" aria-hidden="true" x-text="searchHint">&#8984;K</kbd>
-			</div>
+				<div class="search-fields" role="group" aria-label={ t(ctx, "search.fields") } hidden x-bind:hidden="!open" x-cloak="">
+					for _, f := range searchFields {
+						<button type="button" class="search-field" data-prefix={ f.Prefix } x-on:click="insert($event)">
+							<span>{ t(ctx, f.Label) }</span>
+							<code>{ f.Prefix }</code>
+						</button>
+					}
+				</div>
+			</form>
 		</div>
 		<div class="topbar-right">
 			<button
