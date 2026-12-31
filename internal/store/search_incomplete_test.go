@@ -15,7 +15,11 @@ func TestLostQueuedMailMarksIncomplete(t *testing.T) {
 		"close":      func(sm *SearchManager) { _ = sm.Close() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			sm := newTestSearchManager(t)
+			// Not newTestSearchManager: it closes the manager again at cleanup.
+			sm, err := NewSearchManager(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			// A file where the user's index directory belongs.
 			dir := sm.indexDir("u1")
 			if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
@@ -31,6 +35,9 @@ func TestLostQueuedMailMarksIncomplete(t *testing.T) {
 				t.Fatal("incomplete before the write")
 			}
 			flush(sm)
+			if name != "close" {
+				defer func() { _ = sm.Close() }()
+			}
 			if !sm.Incomplete() {
 				t.Error("a lost write was not recorded")
 			}
