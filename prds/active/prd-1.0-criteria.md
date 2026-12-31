@@ -283,7 +283,11 @@ in Phase S its effect on speed, measured by US-P1.
       (docs/performance.md). 2026-12-31, on the load test's generator with no
       other work (#362): not met. Four pairs, none agreed on every gated figure;
       delivered messages a second agreed in all four
-      (`docs/design/load-test-results-v0.23.2.md`, "Short benchmark").
+      (`docs/design/load-test-results-v0.23.2.md`, "Short benchmark"). The
+      same day the operator made the small fetch p99 and the number of search
+      index files informational (`--gate-skip-noisy`). Under that rule two of
+      the four pairs agree; the others differ on drain time and unsent
+      messages, and on SMTP p50. Still not met.
 - [x] `report-compare` (from the load-test tool) compares two reports and
       flags any figure that is worse by more than 10%.
 - [x] Figures for v0.17.0 are recorded as the baseline in `docs/storage.md`
@@ -680,14 +684,19 @@ release's `SHA256SUMS`. Done.
 **Size:** M. **Source:** TASKS 37.16.
 
 **Acceptance Criteria:**
-- [ ] The load-test stages run on the 1.0 release candidate on a published
+- [x] The load-test stages run on the 1.0 release candidate on a published
       machine size; results (message rate, connections, disk per message,
       memory) are on bongo-project.org.
-- [ ] Results include the before and after of Phases S and P.
-- [ ] Results include storage growth per account (Pebble, SQLite, Bleve and
+- [x] Results include the before and after of Phases S and P.
+- [x] Results include storage growth per account (Pebble, SQLite, Bleve and
       blobs) at the largest size. Anything that does not scale is planned as a
       layout change with an automatic upgrade (decision 15; 8.2, storage at
       scale).
+
+**Status (2026-12-31):** done on v0.23.2, published at
+<https://bongo-project.org/load-test/v0.23.2/>; the report is
+`docs/design/load-test-results-v0.23.2.md`. No layout change is needed for 1.0.
+The 5-second search target was met in one of three runs, accepted in decision 18.
 
 #### US-Q2: An external security review of the single-node server
 **Size:** L (mostly waiting). Decision 10: a community review, asked for
@@ -894,10 +903,14 @@ Not planned:
     server than the one v0.23.0 met it on. The target stays as it is; the
     short backlogs are followed up in 8.2 and do not hold up 1.0. This does
     not cover the US-P1 benchmark criterion, which is still open.
+19. (operator, 2026-12-31) A security fix may tighten a default, a limit or
+    the validation of a value within 1.x when no compatible fix closes the
+    hole. The release notes say so under "Before you upgrade". Keys are still
+    never removed (`docs/compatibility.md`, "Security fixes").
 
 ### 8.2 Candidates for later
 
-- (US-P1, found 2026-12-31) Two gated benchmark figures vary by more than 10% between
+- (US-P1, found 2026-12-31, both made informational the same day) Two gated benchmark figures vary by more than 10% between
   runs on a quiet machine: the p99 of the small fetch (under 1.3 ms, resting on the
   few slowest of 1,000 samples) and the number of search index files (it depends on when the last
   merge ran). Either report them as informational or take more samples.

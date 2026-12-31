@@ -902,6 +902,10 @@ when the difference is large enough to be more than process noise:
 - `--gate-skip-bucket-edges` (default true): the WAL fsync p99 is the upper
   bound of a histogram bucket, so it moves by a whole bucket (27.5 to 51.2 ms)
   or not at all, and is not gated. A report that lost the figure still fails.
+- `--gate-skip-noisy` (default true): the p99 of the small fetch and the number
+  of search index files vary by more than 10% between two runs of one build on a
+  quiet machine, so they are reported but not gated. A report that lost one of
+  them still fails.
 
 Every other measured figure is printed after the gated table, under
 `not gated (informational)`, with both values, both sample counts, its
@@ -910,8 +914,8 @@ It never sets exit 5, and nothing is dropped. A figure whose count a report
 does not hold (a report written before the counts existed) stays gated; a
 figure that one report lacks stays gated as missing unless the other report
 holds it on fewer samples than the minimum. `--gate-min-samples 0
---gate-min-latency-ms 0 --gate-min-bytes 0 --gate-skip-bucket-edges=false`
-gates every figure, as before the rule.
+--gate-min-latency-ms 0 --gate-min-bytes 0 --gate-skip-bucket-edges=false
+--gate-skip-noisy=false` gates every figure, as before the rule.
 
 ### A quick baseline on one machine
 

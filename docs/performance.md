@@ -567,6 +567,11 @@ Since 2026-12-28 the WAL fsync p99 is not gated either, because it is a
 histogram's bucket bound, and a total in bytes must differ by at least 1 MiB
 (`--gate-skip-bucket-edges`, `--gate-min-bytes`; `docs/load-testing.md`).
 
+Since 2026-12-31 the p99 of the small fetch and the number of search index files
+are not gated (`--gate-skip-noisy`). On a quiet machine they moved by more than 10%
+between runs of one build
+([load test results](design/load-test-results-v0.23.2.md), "Short benchmark").
+
 The SMTP p99 under the overload burst stays gated: it rests on 999 samples a
 run (about 10 above the p99), so the rule has no grounds to exclude it, and in
 the reruns below it agreed (118.8 against 122.9 ms and 110.6 against 114.7 ms).
