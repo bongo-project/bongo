@@ -3,7 +3,8 @@
 The second series, on v0.19, is in `docs/design/load-test-results-v0.19.md`. The
 delivery cost before and after Phase 63 (December 2026) is in
 `docs/design/load-test-results-phase63.md`. The runs of the 1.0 delivery target on
-v0.23.0 are in `docs/design/load-test-results-v0.23.0.md`.
+v0.23.0 are in `docs/design/load-test-results-v0.23.0.md`, and those of the final load
+test for 1.0 in `docs/design/load-test-results-v0.23.2.md`.
 
 The first run of the load test (`docs/load-testing.md`, PRD
 `prds/active/prd-load-test-v0.15.4.md`) on rented machines, 2026-11-08 to

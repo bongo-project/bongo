@@ -280,8 +280,10 @@ in Phase S its effect on speed, measured by US-P1.
       2026-12-28: with the fsync bucket bound and byte totals under 1 MiB no
       longer gated, the two runs of both invocations agreed on a busy machine;
       the invocations differed from each other on three latencies
-      (docs/performance.md). Repeat on the final load test's machine (#362)
-      before ticking.
+      (docs/performance.md). 2026-12-31, on the load test's generator with no
+      other work (#362): not met. Four pairs, none agreed on every gated figure;
+      delivered messages a second agreed in all four
+      (`docs/design/load-test-results-v0.23.2.md`, "Short benchmark").
 - [x] `report-compare` (from the load-test tool) compares two reports and
       flags any figure that is worse by more than 10%.
 - [x] Figures for v0.17.0 are recorded as the baseline in `docs/storage.md`
@@ -303,6 +305,8 @@ in Phase S its effect on speed, measured by US-P1.
       the target set from the baseline: 50 messages a second, 95% searchable
       within 5 seconds, none missing (8.1 decision 16). Met on v0.23.0,
       2026-12-26 (`docs/design/load-test-results-v0.23.0.md`).
+      v0.23.2 met it in one of three runs on a slower server, accepted by
+      the operator (8.1 decision 18; `docs/design/load-test-results-v0.23.2.md`).
 - [x] No message is missing from search after the backlog drains (the
       existing probe check), and a crash during a backlog loses no index
       entry for good (the rebuild or catch-up finds it).
@@ -884,9 +888,23 @@ Not planned:
     of es and fr (US-Q3). Both catalogues are complete. Corrections go into
     whichever release follows them. The Spanish review (#339) is to be done
     by a volunteer, not paid for.
+18. (operator, 2026-12-31) The final load test result is accepted for US-P2.
+    v0.23.2 held 50 messages a second and lost nothing in all three runs, but
+    met the 5-second search target in only one of them, on a slower (Intel)
+    server than the one v0.23.0 met it on. The target stays as it is; the
+    short backlogs are followed up in 8.2 and do not hold up 1.0. This does
+    not cover the US-P1 benchmark criterion, which is still open.
 
 ### 8.2 Candidates for later
 
+- (US-P1, found 2026-12-31) Two gated benchmark figures vary by more than 10% between
+  runs on a quiet machine: the p99 of the small fetch (under 1.3 ms, resting on the
+  few slowest of 1,000 samples) and the number of search index files (it depends on when the last
+  merge ran). Either report them as informational or take more samples.
+- (US-P2, found 2026-12-30) On an Intel Skylake server of the reference plan a message costs
+  about 22 to 23 ms of CPU, against about 14 on AMD EPYC, and the 5-second search target was
+  met in one of three runs. Short backlogs near the end of each run decide it; profile
+  them, starting with the backfill pass below.
 - (found 2026-12-30, fixed for v0.23.3) An authenticated submission without a
   `Message-ID` or `Date` was relayed without one, though RFC 6409 section 8.3
   says a submission server SHOULD add the first. Both are now added when they

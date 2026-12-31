@@ -211,7 +211,8 @@ within one minute were all logged in after about 4.5 minutes, with no timeouts. 
 the login cache filled it took about 1.5 minutes. 25,000 idle connections used up to
 2.4 GB (`docs/design/load-test-results-v0.23.0.md`, "Reconnect wave"). Keep
 `imap.max_connections` at a number the memory can hold: about 40,000 connections
-were too many for 4 GB.
+were too many for 4 GB. On v0.23.2, on a slower processor, the same wave took about 5.5
+minutes (`docs/design/load-test-results-v0.23.2.md`).
 
 ## Known follow-ups
 
@@ -254,8 +255,11 @@ A catch-up re-indexes the user's whole mailbox, not only the missed messages,
 so on a large mailbox it can hold the indexer for minutes.
 
 The target for 1.0 is 50 messages a second delivered on 2 shared vCPU and 4 GB,
-with 95% of the mail searchable within 5 seconds and none missing. v0.23.0 meets it
-(`docs/design/load-test-results-v0.23.0.md`). How it is measured is in
+with 95% of the mail searchable within 5 seconds and none missing. v0.23.0 met it on an
+AMD EPYC server (`docs/design/load-test-results-v0.23.0.md`). On a slower Intel Skylake
+server of the same plan, v0.23.2 held the rate and lost nothing in three runs, but met
+the 5 seconds in only one. There 60 a second was the limit, and from 70 it fell
+behind (`docs/design/load-test-results-v0.23.2.md`). How it is measured is in
 `docs/load-testing.md` ("Delivery with the index keeping up").
 
 ## Memory under backlog (US-P5)
