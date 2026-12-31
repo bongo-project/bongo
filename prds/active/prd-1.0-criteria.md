@@ -305,6 +305,8 @@ in Phase S its effect on speed, measured by US-P1.
       the target set from the baseline: 50 messages a second, 95% searchable
       within 5 seconds, none missing (8.1 decision 16). Met on v0.23.0,
       2026-12-26 (`docs/design/load-test-results-v0.23.0.md`).
+      v0.23.2 met it in one of three runs on a slower server, accepted by
+      the operator (8.1 decision 18; `docs/design/load-test-results-v0.23.2.md`).
 - [x] No message is missing from search after the backlog drains (the
       existing probe check), and a crash during a backlog loses no index
       entry for good (the rebuild or catch-up finds it).
@@ -886,6 +888,12 @@ Not planned:
     of es and fr (US-Q3). Both catalogues are complete. Corrections go into
     whichever release follows them. The Spanish review (#339) is to be done
     by a volunteer, not paid for.
+18. (operator, 2026-12-31) The final load test result is accepted for US-P2.
+    v0.23.2 held 50 messages a second and lost nothing in all three runs, but
+    met the 5-second search target in only one of them, on a slower (Intel)
+    server than the one v0.23.0 met it on. The target stays as it is; the
+    short backlogs are followed up in 8.2 and do not hold up 1.0. This does
+    not cover the US-P1 benchmark criterion, which is still open.
 
 ### 8.2 Candidates for later
 
