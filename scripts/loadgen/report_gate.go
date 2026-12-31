@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -39,11 +40,27 @@ type gateRule struct {
 	// are more than any useful threshold apart, so two runs either match
 	// exactly or differ by a whole bucket.
 	SkipBucketEdges bool
+	// SkipNoisy leaves the figures in noisyFigures out of the gate.
+	SkipNoisy bool
+}
+
+// noisyFigures are well-sampled figures that still move by more than 10%
+// between two runs of one build on a quiet machine (measured 2026-12-31), so
+// a difference is no evidence of a change.
+var noisyFigures = []string{
+	// About 1 ms, set by the ten slowest of 1,000 fetches.
+	"fetch.small.p99_ms",
+	// Depends on when Bleve's last merge ran.
+	"disk.components.bleve_user.files",
+}
+
+func isNoisyKey(key string) bool {
+	return slices.Contains(noisyFigures, strings.TrimPrefix(key, benchPrefix))
 }
 
 func defaultGateRule() gateRule {
 	return gateRule{MinSamples: defaultGateMinSamples, MinLatencyMs: defaultGateMinLatencyMs,
-		MinBytes: defaultGateMinBytes, SkipBucketEdges: true}
+		MinBytes: defaultGateMinBytes, SkipBucketEdges: true, SkipNoisy: true}
 }
 
 // addGateFlags registers the rule's flags on a subcommand's flag set.
@@ -57,6 +74,8 @@ func addGateFlags(fs *flag.FlagSet, r *gateRule, sub string) {
 		sub+": absolute difference in bytes a total in bytes outside the threshold needs to be gated; a smaller one is reported as informational (0 gates every difference)")
 	fs.BoolVar(&r.SkipBucketEdges, "gate-skip-bucket-edges", true,
 		sub+": report figures that are a histogram's bucket bound (the fsync p99) as informational; false gates them")
+	fs.BoolVar(&r.SkipNoisy, "gate-skip-noisy", true,
+		sub+": report figures known to vary between runs of one build (the small fetch p99 and the number of search index files) as informational; false gates them")
 }
 
 // check refuses a rule that cannot be applied.
@@ -77,6 +96,9 @@ func (r gateRule) String() string {
 		fmtCount(r.MinSamples), fmtCount(r.MinLatencyMs), fmtCount(r.MinBytes))
 	if r.SkipBucketEdges {
 		s += "; a histogram's bucket bound is not gated"
+	}
+	if r.SkipNoisy {
+		s += "; " + strings.Join(noisyFigures, " and ") + " are not gated"
 	}
 	return s
 }
@@ -188,6 +210,9 @@ func (g gateRule) informational(r metricRow) string {
 	}
 	if g.SkipBucketEdges && isBucketEdgeKey(r.Name) {
 		return "not gated: a histogram bucket bound"
+	}
+	if g.SkipNoisy && isNoisyKey(r.Name) {
+		return "not gated: varies between runs of one build"
 	}
 	if !r.Agree && isBytesKey(r.Name) {
 		if d := math.Abs(*r.Cand - *r.Base); d < g.MinBytes {

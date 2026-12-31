@@ -283,7 +283,11 @@ in Phase S its effect on speed, measured by US-P1.
       (docs/performance.md). 2026-12-31, on the load test's generator with no
       other work (#362): not met. Four pairs, none agreed on every gated figure;
       delivered messages a second agreed in all four
-      (`docs/design/load-test-results-v0.23.2.md`, "Short benchmark").
+      (`docs/design/load-test-results-v0.23.2.md`, "Short benchmark"). The
+      same day the operator made the small fetch p99 and the number of search
+      index files informational (`--gate-skip-noisy`). Under that rule two of
+      the four pairs agree; the others differ on drain time and unsent
+      messages, and on SMTP p50. Still not met.
 - [x] `report-compare` (from the load-test tool) compares two reports and
       flags any figure that is worse by more than 10%.
 - [x] Figures for v0.17.0 are recorded as the baseline in `docs/storage.md`
@@ -902,7 +906,7 @@ Not planned:
 
 ### 8.2 Candidates for later
 
-- (US-P1, found 2026-12-31) Two gated benchmark figures vary by more than 10% between
+- (US-P1, found 2026-12-31, both made informational the same day) Two gated benchmark figures vary by more than 10% between
   runs on a quiet machine: the p99 of the small fetch (under 1.3 ms, resting on the
   few slowest of 1,000 samples) and the number of search index files (it depends on when the last
   merge ran). Either report them as informational or take more samples.

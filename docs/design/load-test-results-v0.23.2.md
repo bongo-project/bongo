@@ -153,6 +153,10 @@ on every gated figure. **No pair did.**
 Delivered messages a second agreed in all four. The small fetch p99 is under 1.3 ms and
 moves by 0.15 to 0.4 ms. The number of index files depends on when the last merge ran.
 
+Since 2026-12-31 these two figures are reported but not gated (`--gate-skip-noisy`,
+`docs/load-testing.md`). Compared again under that rule, pairs 3 and 4 agree. Pair 1
+still differs on drain time and unsent messages, and pair 2 on SMTP p50.
+
 ## Before and after the storage and performance work
 
 | | Before | v0.23.2 |
