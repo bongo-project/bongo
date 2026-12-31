@@ -743,10 +743,9 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// correct d= value without any additional signing code.
 	bodyMode := r.FormValue("body_mode")
 	var rawMsg []byte
-	var searchBody string
 	if bodyMode == "rich" {
 		var buildErr error
-		rawMsg, searchBody, buildErr = h.buildRichMessage(fromAddr, to, cc, subject, body, userID, messageID, inReplyTo, references, attachmentFiles, true)
+		rawMsg, _, buildErr = h.buildRichMessage(fromAddr, to, cc, subject, body, userID, messageID, inReplyTo, references, attachmentFiles, true)
 		if buildErr != nil {
 			// Reject before any user-visible writes (blob store, Sent copy, enqueue),
 			// mirroring the attachment-size rejection above.
@@ -763,7 +762,6 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		rawMsg = buildRFC5322WithAttachments(fromAddr, to, cc, subject, body, messageID, inReplyTo, references, attachmentFiles)
-		searchBody = body
 	}
 
 	// rawMsg is what every recipient receives and never names Bcc. The sender's
@@ -1207,7 +1205,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if sharedID != "" && !stepDone[sendStepSentShared] {
-		h.fileSharedSentCopy(lg, sharedID, userID, sendID, sharedMeta, subject, searchBody)
+		h.fileSharedSentCopy(lg, sharedID, userID, sendID, sharedMeta)
 	}
 
 	if !sentSkipped {
@@ -1221,12 +1219,6 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Index sender's copy. Use searchBody (derived plain text in rich mode).
-		if h.search != nil {
-			if err := h.search.IndexMail(userID, guid, subject, fromAddr, store.SplitAddressHeader(to), searchBody, time.Now().Unix(), false, nil); err != nil {
-				h.logger.Warn("web: failed to index sender copy", "guid", guid, "error", err)
-			}
-		}
 	}
 
 	h.logger.Info("web: message sent", "from", fromAddr, "to_count", len(allRecipients), "local", len(localRecipients), "group_members", len(members), "external", len(externalRecipients), "user", userID)

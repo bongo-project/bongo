@@ -1046,16 +1046,9 @@ func (s *session) Append(mailbox string, r imap.LiteralReader, options *imap.App
 
 	s.logger.Info("imap: mail stored", "mailbox", mailbox, "user", s.userID, "guid", guid, "size", size)
 
-	// Index for search.
-	if s.search != nil {
-		body := ""
-		if envelope != nil {
-			body = envelope.Text
-		}
-		if err := s.search.IndexMail(dest.owner, guid, subject, headerFrom, toAddrs, body, internalDate.Unix(), false, nil); err != nil {
-			s.logger.Warn("imap: search index failed on append", "guid", guid, "error", err)
-		}
-	}
+	// The FSM's index worker indexes the message for search from the MailMeta
+	// write above. A second write here, without the attachment flag and the
+	// text limit, could replace the worker's document.
 
 	// IDLE watchers are told by the apply of the delivery itself, which runs on
 	// every node. Announcing it here as well sent an idling client two EXISTS
@@ -2263,12 +2256,9 @@ func (s *session) applyKeywords(owner, mailbox, mailGUID string, uid uint32, op 
 		}
 	}
 
-	// Update Bleve index (best-effort).
-	if s.search != nil {
-		if err := s.search.IndexMail(owner, mailGUID, meta.Subject, meta.From, meta.To, "", meta.ReceivedAt, false, meta.Tags); err != nil {
-			s.logger.Warn("imap: search index failed on store", "guid", mailGUID, "error", err)
-		}
-	}
+	// The FSM's index worker re-indexes the message for search from the blob on
+	// the MailMeta write above. Never index it here: this path has no body, and
+	// Bleve replaces the whole document.
 
 	return nil
 }
