@@ -1526,6 +1526,11 @@ Every 1.0 requirement was compared again with the code at 89691924 (#365).
 - Tests pin the config keys, the command flags and the routes that
   `docs/compatibility.md` promises, and load the v0.17.0 config files.
 
+**Added for 1.0.0 (operator, 2026-12-31)**
+- The admin dashboard has a version card: the running version, whether it is up
+  to date, the last check and its problem, and "Check now" (global admins, at
+  most once a minute, the same request as the daily check).
+
 **At the 1.0.0 release**
 - Wording that is wrong once 1.0.0 is out: README.md, SECURITY.md,
   docs/compatibility.md, deploy/README.md, deploy/release-README.md, and the

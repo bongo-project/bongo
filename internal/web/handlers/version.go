@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"github.com/bongo-project/bongo/internal/updatecheck"
 	"github.com/bongo-project/bongo/internal/version"
 	"github.com/bongo-project/bongo/internal/web/middleware"
+	"github.com/bongo-project/bongo/internal/web/templates"
 )
 
 // UpdateStatus is what the admin pages need to report the version check: the
@@ -20,6 +23,57 @@ type UpdateStatus struct {
 	Store    interface {
 		Get(key []byte) ([]byte, error)
 	}
+	// CheckNow makes a check at once and returns when its result is stored.
+	CheckNow func(ctx context.Context) error
+}
+
+// Why CheckNow made no check: the last one was less than a minute ago, or this
+// node does not check (turned off, not the leader, or not a release build).
+var (
+	ErrUpdateCheckTooSoon     = errors.New("the last version check was less than a minute ago")
+	ErrUpdateCheckUnavailable = errors.New("this node does not check for new versions")
+)
+
+// updateCheckNowTimeout bounds how long the "Check now" request waits.
+const updateCheckNowTimeout = 20 * time.Second
+
+// view returns the version card of the dashboard. Only validated fields of the
+// stored record reach it.
+func (s *UpdateStatus) view() templates.VersionCard {
+	c := templates.VersionCard{State: templates.VersionCheckOff}
+	if s == nil || !s.Enabled {
+		return c
+	}
+	running, ok := updatecheck.RunningVersion(version.Version)
+	if !ok {
+		c.State = templates.VersionNotRelease
+		return c
+	}
+	c.CanCheck = s.CheckNow != nil
+	c.State = templates.VersionNotChecked
+	rec, ok := s.record()
+	if !ok || rec.CheckedAt <= 0 {
+		return c
+	}
+	c.CheckedAt = time.Unix(rec.CheckedAt, 0).UTC()
+	_, latestOK := updatecheck.ParseSemver(rec.Latest)
+	switch {
+	case latestOK && updatecheck.Newer(rec.Latest, running):
+		c.State, c.Latest = templates.VersionNewer, rec.Latest
+	case rec.Result == updatecheck.ResultOK && latestOK:
+		c.State = templates.VersionCurrent
+	default:
+		// The last check failed, so "up to date" would be a guess.
+		c.State = templates.VersionUnknown
+	}
+	switch rec.Result {
+	case updatecheck.ResultOK, "":
+	case updatecheck.ResultError:
+		c.Problem = templates.VersionUnreachable
+	default:
+		c.Problem = templates.VersionBadAnswer
+	}
+	return c
 }
 
 // record returns the stored result, if there is one that parses.
