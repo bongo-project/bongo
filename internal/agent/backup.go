@@ -29,8 +29,10 @@ func (a *Agent) newRestorer(runner *backup.Runner) *backup.Restorer {
 			OtherUsers: a.Config.IMAP.OtherUsersPrefix,
 			Shared:     a.Config.IMAP.SharedPrefix,
 		},
-		Resolve:      func(who string) (string, string, error) { return backup.Resolve(a.Store, who) },
-		IsLeader:     a.IsLeader,
-		MaxBlobBytes: a.Config.SMTP.Limits.MaxMessageSizeBytes(),
+		Resolve:  func(who string) (string, string, error) { return backup.Resolve(a.Store, who) },
+		IsLeader: a.IsLeader,
+		// Not the SMTP limit alone: IMAP APPEND and the mbox import accept
+		// more, and an operator may have lowered it since the backup.
+		MaxBlobBytes: max(a.Config.SMTP.Limits.MaxMessageSizeBytes(), backup.MaxValueLen),
 	}
 }
