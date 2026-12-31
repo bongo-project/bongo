@@ -47,14 +47,14 @@ Reporters are credited by name when a fix ships, unless they ask otherwise.
 
 ## Supported versions
 
-Bongo is pre-1.0. Only the most recent tagged release receives security fixes.
+The support window is set in [`docs/compatibility.md`](docs/compatibility.md).
 Older tags remain in the repository for history and are not maintained.
-From 1.0 the support window is in [`docs/compatibility.md`](docs/compatibility.md).
 
 | Version | Supported |
 |---------|-----------|
-| Latest release (see the repository's tags) | Yes |
-| Anything older | No |
+| Latest 1.x minor release | All fixes |
+| The 1.x minor release before it | Security fixes |
+| Anything older, including every 0.x release | No |
 
 ## Known limitations
 

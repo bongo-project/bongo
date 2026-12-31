@@ -2,8 +2,7 @@
 
 This document states what Bongo keeps stable within the 1.x series, what it does
 not promise, how to upgrade, how long a release is supported and why downgrading
-is unsupported. It applies from 1.0.0. Releases before 1.0 follow the pre-1.0
-rule in [`SECURITY.md`](../SECURITY.md).
+is unsupported. It applies from 1.0.0.
 
 1.0 is a single-node release. Clustering is not part of the 1.0 promise.
 
@@ -152,8 +151,8 @@ From 1.0.0:
 - the previous minor release receives security fixes only;
 - anything older is not maintained.
 
-Before 1.0.0 the rule in [`SECURITY.md`](../SECURITY.md) stands: only the latest
-tagged release receives security fixes.
+The 0.x releases are not maintained; upgrade to 1.x. How to report a
+vulnerability is in [`SECURITY.md`](../SECURITY.md).
 
 ## Downgrade
 

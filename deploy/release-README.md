@@ -5,8 +5,8 @@ CardDAV, with a web interface, its own storage (no separate database to install)
 search. `bongo` is the server. `bongo-import` imports existing mail from mbox, maildir, .eml
 files, another IMAP server or Thunderbird.
 
-Bongo is pre-1.0. A single-server installation is the supported shape. Only the latest release
-receives fixes.
+A single-server installation is the supported shape. What stays the same during 1.x, and how long a
+release gets fixes, is in the compatibility policy: <https://bongo-project.org/docs/compatibility/>
 
 Source, issues and releases: <https://github.com/bongo-project/bongo>
 

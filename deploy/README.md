@@ -3,9 +3,8 @@
 A step-by-step guide to running Bongo as a real, internet-facing mail server
 for **example.com** on a single Docker host, behind an existing Traefik.
 
-> Status: this is an early-preview build. Expect rough edges. This guide gets you
-> to a working "send and receive real mail" test, not a hardened production setup.
-> See **Known limitations** at the end.
+> This guide sets up a single server, which is the supported shape. Take
+> backups (§10), and see **Known limitations** at the end.
 
 ---
 
@@ -545,7 +544,6 @@ Compose does not restart it for that; a tool that does must be paused.
   the SMTP and IMAP listeners (`proxy_protocol = true` in `bongo.prod.hcl`), so
   SPF, DNSBL, per-IP limits and logs see the real client address rather than
   Traefik's. This depends on `server.trusted_proxies` naming Traefik (above).
-- **This is preview software** — do not put irreplaceable mail here yet.
 
 ---
 
