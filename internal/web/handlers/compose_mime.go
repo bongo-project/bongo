@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/quotedprintable"
+	netmail "net/mail"
 	"net/textproto"
 	"regexp"
 	"strings"
@@ -223,6 +226,62 @@ func writeBase64Wrapped(buf *bytes.Buffer, data []byte) {
 	}
 }
 
+// maxTextLine is the longest line RFC 5322 allows, without its CRLF.
+const maxTextLine = 998
+
+// encodeText returns text with CRLF line ends and its transfer encoding: 7bit
+// for plain ASCII with lines of a legal length, otherwise quoted-printable. The
+// rich editor writes a whole message as one line.
+func encodeText(text string) (encoding string, body []byte) {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	plain := true
+	line := 0
+	for i := 0; plain && i < len(text); i++ {
+		line++
+		if text[i] == '\n' {
+			line = 0
+		}
+		plain = text[i] < 0x80 && text[i] != 0 && line <= maxTextLine
+	}
+	if plain {
+		return "7bit", []byte(strings.ReplaceAll(text, "\n", "\r\n"))
+	}
+	var buf bytes.Buffer
+	w := quotedprintable.NewWriter(&buf)
+	// Writes to a bytes.Buffer do not fail.
+	_, _ = io.WriteString(w, text)
+	_ = w.Close()
+	return "quoted-printable", buf.Bytes()
+}
+
+// writeTextPart writes the headers and the body of one text part.
+func writeTextPart(buf *bytes.Buffer, contentType, text string) {
+	encoding, body := encodeText(text)
+	fmt.Fprintf(buf, "Content-Type: %s\r\n", contentType)
+	fmt.Fprintf(buf, "Content-Transfer-Encoding: %s\r\n\r\n", encoding)
+	buf.Write(body)
+}
+
+// encodeAddressHeader encodes the names in an address list that are not ASCII
+// (RFC 2047). An ASCII list, or one that does not parse, is returned as it is.
+func encodeAddressHeader(list string) string {
+	if !strings.ContainsFunc(list, func(r rune) bool { return r >= 0x80 }) {
+		return list
+	}
+	addrs, err := netmail.ParseAddressList(list)
+	if err != nil {
+		return list
+	}
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.Address
+		if a.Name != "" {
+			out[i] = a.String()
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // buildAlternativeBody returns the Content-Type string (with boundary) and body
 // bytes for a multipart/alternative containing a text/plain and text/html part.
 func buildAlternativeBody(plain, html string) (contentType string, body []byte) {
@@ -231,15 +290,11 @@ func buildAlternativeBody(plain, html string) (contentType string, body []byte) 
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "--%s\r\n", boundary)
-	buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-	buf.WriteString("\r\n")
-	buf.WriteString(plain)
+	writeTextPart(&buf, "text/plain; charset=utf-8", plain)
 	buf.WriteString("\r\n")
 
 	fmt.Fprintf(&buf, "--%s\r\n", boundary)
-	buf.WriteString("Content-Type: text/html; charset=utf-8\r\n")
-	buf.WriteString("\r\n")
-	buf.WriteString(html)
+	writeTextPart(&buf, "text/html; charset=utf-8", html)
 	buf.WriteString("\r\n")
 
 	fmt.Fprintf(&buf, "--%s--\r\n", boundary)
@@ -291,10 +346,10 @@ func buildRelatedBody(plain, html string, imgs []inlineImage) (contentType strin
 //	any of the above + attachments     → multipart/mixed { <above>, atts… }
 func buildMIME(p mimeParts) []byte {
 	// Sanitize every user-controlled header value to prevent header injection.
-	from := mail.SanitizeHeaderValue(p.from)
-	to := mail.SanitizeHeaderValue(p.to)
-	cc := mail.SanitizeHeaderValue(p.cc)
-	subject := mail.SanitizeHeaderValue(p.subject)
+	from := encodeAddressHeader(mail.SanitizeHeaderValue(p.from))
+	to := encodeAddressHeader(mail.SanitizeHeaderValue(p.to))
+	cc := encodeAddressHeader(mail.SanitizeHeaderValue(p.cc))
+	subject := mime.QEncoding.Encode("utf-8", mail.SanitizeHeaderValue(p.subject))
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "From: %s\r\n", from)
@@ -318,25 +373,23 @@ func buildMIME(p mimeParts) []byte {
 	hasInline := len(p.inline) > 0
 	hasAttachments := len(p.attachments) > 0
 
-	// Plain-only with no attachments: produce a single text/plain part that is
-	// byte-identical to the original buildRFC5322WithAttachments plain path.
+	// Plain-only with no attachments: a single text/plain part.
 	if !hasHTML && !hasInline && !hasAttachments {
-		buf.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
-		buf.WriteString("\r\n")
-		buf.WriteString(p.plain)
+		writeTextPart(&buf, "text/plain; charset=utf-8", p.plain)
 		return buf.Bytes()
 	}
 
 	// Build the body sub-tree. bodyCT is a complete Content-Type value (including
 	// any boundary parameter); bodyBytes is the sub-tree body (not the header).
-	var bodyCT string
+	// bodyEnc is the transfer encoding of a body that is a single text part.
+	var bodyCT, bodyEnc string
 	var bodyBytes []byte
 
 	switch {
 	case !hasHTML && !hasInline:
 		// Plain text body; will be wrapped in multipart/mixed below.
 		bodyCT = "text/plain; charset=utf-8"
-		bodyBytes = []byte(p.plain)
+		bodyEnc, bodyBytes = encodeText(p.plain)
 	case hasHTML && !hasInline:
 		bodyCT, bodyBytes = buildAlternativeBody(p.plain, p.html)
 	default:
@@ -359,6 +412,9 @@ func buildMIME(p mimeParts) []byte {
 	// Body sub-tree as the first part.
 	fmt.Fprintf(&buf, "--%s\r\n", mixedBoundary)
 	fmt.Fprintf(&buf, "Content-Type: %s\r\n", bodyCT)
+	if bodyEnc != "" {
+		fmt.Fprintf(&buf, "Content-Transfer-Encoding: %s\r\n", bodyEnc)
+	}
 	buf.WriteString("\r\n")
 	buf.Write(bodyBytes)
 	buf.WriteString("\r\n")

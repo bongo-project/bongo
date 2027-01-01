@@ -15,6 +15,7 @@ import (
 // so that write-then-read assertions work (stubApplier in preferences_test.go does
 // not persist to Pebble).
 type prefsTestEnv struct {
+	ps        *store.PebbleStore
 	prefStore *store.PreferenceStore
 	handler   *PreferencesHandler
 }
@@ -34,6 +35,7 @@ func newPrefsTestEnv(t *testing.T) *prefsTestEnv {
 	prefStore := store.NewPreferenceStore(ps, applier)
 
 	return &prefsTestEnv{
+		ps:        ps,
 		prefStore: prefStore,
 		handler:   NewPreferencesHandler(prefStore),
 	}

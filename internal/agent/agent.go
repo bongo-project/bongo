@@ -2237,6 +2237,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if a.Preferences != nil {
 			prefH := handlers.NewPreferencesHandler(a.Preferences)
 			prefH.SetForwardVerifier(fwdVerifier)
+			prefH.SetProfiles(a.Store, a)
 			r.Get("/settings", prefH.ShowSettings)
 			r.Post("/settings", prefH.SaveSettings)
 			r.Get("/api/user-prefs", prefH.UserPrefsJSON)

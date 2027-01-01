@@ -13,7 +13,7 @@ func TestSettingsSidebarsLinkToVacation(t *testing.T) {
 	ctx, _ := csrfRenderCtx(t)
 	pages := map[string]func(*bytes.Buffer) error{
 		"settings": func(b *bytes.Buffer) error {
-			return SettingsPage(store.DefaultPreferences(), "u@example.com", "", ForwardView{}).Render(ctx, b)
+			return SettingsPage(store.DefaultPreferences(), "u@example.com", "", "", ForwardView{}).Render(ctx, b)
 		},
 		"security": func(b *bytes.Buffer) error {
 			return SecuritySettings(false, "u@example.com", "", AppPasswordView{}).Render(ctx, b)
@@ -36,7 +36,7 @@ func TestSettingsSidebarsLinkToVacation(t *testing.T) {
 func TestSettingsTabsExposeKeyboardTabSemantics(t *testing.T) {
 	ctx, _ := csrfRenderCtx(t)
 	var buf bytes.Buffer
-	if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", ForwardView{}).Render(ctx, &buf); err != nil {
+	if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", "", ForwardView{}).Render(ctx, &buf); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()

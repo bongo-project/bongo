@@ -47,7 +47,7 @@ func TestSettingsPageHidesDisabledFeatures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := middleware.WithDisabledFeatures(base, tt.disabled...)
 			var buf bytes.Buffer
-			if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", fwd).Render(ctx, &buf); err != nil {
+			if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", "", fwd).Render(ctx, &buf); err != nil {
 				t.Fatal(err)
 			}
 			out := buf.String()

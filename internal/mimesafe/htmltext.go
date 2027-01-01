@@ -6,15 +6,16 @@ import (
 	"golang.org/x/net/html"
 )
 
-// maxQuotePrefix is the deepest quoting that htmlToText marks. Every line gets
+// maxQuotePrefix is the deepest quoting that HTMLToText marks. Every line gets
 // the marks, so the number bounds how far the text can outgrow the HTML.
 const maxQuotePrefix = 8
 
-// htmlToText derives the plain text of a message that has only HTML. It reads
+// HTMLToText derives the plain text of an HTML message, with its line breaks,
+// lists, links and quotes. It reads
 // the tokens once and builds no tree, so its cost is linear in src. An HTML tree
 // is not: the parser repeats every open <b> in every paragraph that follows, and
 // a 20 KB message can become half a gigabyte of nodes.
-func htmlToText(src string) string {
+func HTMLToText(src string) string {
 	var w textWriter
 	var href string   // target of the open link
 	var linkText bool // the open link has had text
