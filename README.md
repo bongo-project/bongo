@@ -26,7 +26,8 @@ clustering is experimental until 2.0; the `edge` and `agent` roles are incomplet
 
 Releases are published as container images at `ghcr.io/bongo-project/bongo` and
 as [GitHub releases](https://github.com/bongo-project/bongo/releases) with Linux
-binaries (amd64 and arm64).
+binaries (amd64 and arm64). The container images are for amd64; from 1.0.1 they are
+also for arm64.
 
 The repository history was rewritten on 2026-10-26, before it went public, to
 remove operational details and old demo data. Release tags were moved to the

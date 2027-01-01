@@ -60,6 +60,10 @@ Running your own MTA has requirements that live **outside** this codebase:
 3. **Control of the `example.com` DNS zone** to add the records in §3.
 4. **Docker + docker compose** on the server, and your existing **Traefik**
    running and attached to a known Docker network.
+5. **The right processor for the image.** The images up to 1.0.0 are for Intel and
+   AMD (`amd64`) only. From 1.0.1 they are also for 64-bit ARM (`arm64`). On ARM
+   with 1.0.0, use the `linux_arm64` zip and [`docs/install.md`](../docs/install.md),
+   or build the image yourself (§6).
 
 ---
 

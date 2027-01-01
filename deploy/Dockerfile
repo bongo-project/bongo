@@ -10,10 +10,14 @@ ARG DATE=unknown
 # Both bases are pinned by digest as well as tag: the tag is for readability,
 # the digest is what is pulled. Refresh with
 # `docker buildx imagetools inspect <image:tag>` and review the diff.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+# The stage runs on the builder's own architecture and cross-compiles for the
+# target, so an arm64 image does not compile under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 ARG VERSION
 ARG COMMIT
 ARG DATE
+ARG TARGETOS
+ARG TARGETARCH
 
 # Install the exact templ version the repo uses so generated code matches.
 RUN go install github.com/a-h/templ/cmd/templ@v0.3.1118
@@ -32,8 +36,8 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     templ generate && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/bongo-project/bongo/internal/version.Version=${VERSION} -X github.com/bongo-project/bongo/internal/version.Commit=${COMMIT} -X github.com/bongo-project/bongo/internal/version.Date=${DATE}" -o /out/bongo     ./cmd/bongo && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/bongo-project/bongo/internal/version.Version=${VERSION} -X github.com/bongo-project/bongo/internal/version.Commit=${COMMIT} -X github.com/bongo-project/bongo/internal/version.Date=${DATE}" -o /out/bongo-import ./cmd/bongo-import
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/bongo-project/bongo/internal/version.Version=${VERSION} -X github.com/bongo-project/bongo/internal/version.Commit=${COMMIT} -X github.com/bongo-project/bongo/internal/version.Date=${DATE}" -o /out/bongo     ./cmd/bongo && \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/bongo-project/bongo/internal/version.Version=${VERSION} -X github.com/bongo-project/bongo/internal/version.Commit=${COMMIT} -X github.com/bongo-project/bongo/internal/version.Date=${DATE}" -o /out/bongo-import ./cmd/bongo-import
 
 # ---- Runtime stage ----------------------------------------------------------
 # Alpine keeps a shell for debugging and ships ca-certificates + tzdata, both
