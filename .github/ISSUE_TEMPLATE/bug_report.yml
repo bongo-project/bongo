@@ -1,0 +1,61 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove addresses, host names, message text and passwords from everything you paste.
+        Is it a security problem? [Report it privately](https://github.com/bongo-project/bongo/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Bongo version
+      description: The output of `bongo version`, or the image tag.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Web interface
+        - Sending or receiving mail (SMTP)
+        - IMAP or POP3
+        - Calendar or contacts (CalDAV, CardDAV)
+        - Administration
+        - Installing or upgrading
+        - bongo-import
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How it is installed
+      placeholder: Docker Compose on Debian 13, amd64
+  - type: input
+    id: client
+    attributes:
+      label: Browser or mail program
+      placeholder: Firefox 150, Thunderbird 150
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines around the problem
+      render: text

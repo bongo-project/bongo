@@ -171,8 +171,10 @@ rebuildable. A backup is the Pebble keyspace plus referenced blobs. See
 
 ## Contributing and security
 
-Bug reports and pull requests are welcome. Report security problems privately,
-as described in [SECURITY.md](SECURITY.md), not in a public issue. The project
+Bug reports, fixes and translations are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Report security problems privately, as described in [SECURITY.md](SECURITY.md),
+not in a public issue. The project
 plans its work in `prds/` (requirements and task list) and is developed with the
 workflow in `.claude/` (see `AGENTS.md` for other assistants).
 
