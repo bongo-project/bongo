@@ -109,6 +109,8 @@ func main() {
 	// Phase 9: Send & receive (alice -> bob)
 	phase9Send(c, browser)
 
+	phaseComposeFormat(c, alicePage)
+
 	// Phase 10: CSS & layout checks
 	phase10CSS(c, alicePage)
 

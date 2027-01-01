@@ -111,20 +111,20 @@ templ ComposePage(mode string, to string, cc string, bcc string, subject string,
 							/>
 						</div>
 					</div>
-					<div x-data={ `{"bodyMode":"` + composeDefaultBodyMode(mode, htmlBody) + `"}` }>
+					<div x-data={ `composeBody("` + composeDefaultBodyMode(mode, htmlBody) + `")` } data-signature={ composeSignature(ctx) }>
 						<div class="compose-mode-toggle">
 							<button
 								type="button"
 								class="format-btn"
 								x-bind:class="{'active': bodyMode === 'rich'}"
-								x-on:click="bodyMode = 'rich'"
+								x-on:click="switchMode('rich')"
 								aria-label={ t(ctx, "compose.bodyModeRich") }
 							>{ t(ctx, "compose.bodyModeRich") }</button>
 							<button
 								type="button"
 								class="format-btn"
 								x-bind:class="{'active': bodyMode === 'plain'}"
-								x-on:click="bodyMode = 'plain'"
+								x-on:click="switchMode('plain')"
 								aria-label={ t(ctx, "compose.bodyModePlain") }
 							>{ t(ctx, "compose.bodyModePlain") }</button>
 						</div>
@@ -133,8 +133,10 @@ templ ComposePage(mode string, to string, cc string, bcc string, subject string,
 						     Using x-if (not x-show) ensures the element is completely removed from
 						     the DOM in rich mode, so it is not submitted — no HTML entities or tags
 						     can leak into the text/plain MIME part. Reply/forward default to plain so
-						     the quoted body (with '>' markers) is submitted as literal plain text. -->
-						<template x-if="bodyMode === 'plain'">
+						     the quoted body (with '>' markers) is submitted as literal plain text.
+						     Removing it drops what was typed, so composeBody.switchMode() first
+						     carries the text over to the other template. -->
+						<template data-body-template="plain" x-if="bodyMode === 'plain'">
 							<textarea
 								name="body"
 								class="compose-plain-body"
@@ -147,7 +149,7 @@ templ ComposePage(mode string, to string, cc string, bcc string, subject string,
 						     New messages default to rich mode and start with an empty editor;
 						     the HTML signature is appended server-side in buildRichMessage so
 						     that it appears exactly once in the sent mail. -->
-						<template x-if="bodyMode === 'rich'">
+						<template data-body-template="rich" x-if="bodyMode === 'rich'">
 							@RichEditorField("body", htmlBody, "compose")
 						</template>
 					</div>

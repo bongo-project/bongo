@@ -14,3 +14,17 @@ func composeNotice(ctx context.Context) string {
 	s, _ := ctx.Value(composeNoticeKey{}).(string)
 	return s
 }
+
+type composeSignatureKey struct{}
+
+// WithComposeSignature sets the user's plain-text signature block. The compose
+// form needs it to move the text between the plain editor, which shows the
+// signature, and the rich editor, where the server adds it on send.
+func WithComposeSignature(ctx context.Context, block string) context.Context {
+	return context.WithValue(ctx, composeSignatureKey{}, block)
+}
+
+func composeSignature(ctx context.Context) string {
+	s, _ := ctx.Value(composeSignatureKey{}).(string)
+	return s
+}

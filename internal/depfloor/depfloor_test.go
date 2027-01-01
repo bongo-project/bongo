@@ -88,7 +88,7 @@ func TestDockerBuilderMatchesGoDirective(t *testing.T) {
 		t.Fatal("go directive not found in go.mod")
 	}
 	dockerfile := readRepoFile(t, "deploy/Dockerfile")
-	m := regexp.MustCompile(`(?m)^FROM golang:(\S+?)-bookworm@sha256:[0-9a-f]{64} AS build$`).FindStringSubmatch(dockerfile)
+	m := regexp.MustCompile(`(?m)^FROM (?:--platform=\$BUILDPLATFORM )?golang:(\S+?)-bookworm@sha256:[0-9a-f]{64} AS build$`).FindStringSubmatch(dockerfile)
 	if m == nil {
 		t.Fatal("digest-pinned golang builder stage not found in deploy/Dockerfile")
 	}
