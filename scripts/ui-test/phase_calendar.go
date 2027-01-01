@@ -50,8 +50,8 @@ func phase5Calendar(c *checker, page *rod.Page) {
 	}
 
 	// --- Week view ---
-	_, week := now.ISOWeek()
-	weekURL := fmt.Sprintf("/calendar/week/%d/%d", now.Year(), week)
+	isoYear, week := now.ISOWeek()
+	weekURL := fmt.Sprintf("/calendar/week/%d/%d", isoYear, week)
 	if err := nav(page, weekURL); err != nil {
 		c.check("Calendar", "Navigate to week view", err)
 		return

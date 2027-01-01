@@ -1254,6 +1254,12 @@ func eventShowAs(e *bongov1.Event, isNew bool) string {
 	return "busy"
 }
 
+// isoWeeksInYear returns 52 or 53. 28 December is always in the last ISO week.
+func isoWeeksInYear(year int) int {
+	_, week := time.Date(year, time.December, 28, 12, 0, 0, 0, time.UTC).ISOWeek()
+	return week
+}
+
 func prevWeekYear(year, week int) int {
 	if week <= 1 {
 		return year - 1
@@ -1263,20 +1269,20 @@ func prevWeekYear(year, week int) int {
 
 func prevWeekNum(year, week int) int {
 	if week <= 1 {
-		return 52
+		return isoWeeksInYear(year - 1)
 	}
 	return week - 1
 }
 
 func nextWeekYear(year, week int) int {
-	if week >= 52 {
+	if week >= isoWeeksInYear(year) {
 		return year + 1
 	}
 	return year
 }
 
 func nextWeekNum(year, week int) int {
-	if week >= 52 {
+	if week >= isoWeeksInYear(year) {
 		return 1
 	}
 	return week + 1
