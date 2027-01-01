@@ -916,6 +916,18 @@ Not planned:
 
 ### 8.2 Candidates for later
 
+- (asked by a user, 2027-01-01; release scope 1.x, after 1.0) A full server backup
+  without stopping the server. Today `docs/node-restore.md` stops the node for a
+  copy of the data directory, and only `bongo backup user` runs online, one
+  account at a time. Proposal: one command that writes a Pebble checkpoint (the
+  Raft snapshot already makes one), then copies the blobs and the spool, into a
+  directory that the node-restore runbook can start from. To settle in its own
+  PRD: blobs that the GC could delete between the checkpoint and the copy, spool
+  files that change meanwhile, leaving out the derived indexes, incremental runs,
+  and a restore test like `TestNodeRestoreEndToEnd`. Until then, say in the docs
+  whether a filesystem snapshot of the running node is supported, and test it:
+  `deploy/README.md` section 10 allows it and `docs/node-restore.md` does not
+  mention it.
 - (US-P1, found 2026-12-31, both made informational the same day) Two gated benchmark figures vary by more than 10% between
   runs on a quiet machine: the p99 of the small fetch (under 1.3 ms, resting on the
   few slowest of 1,000 samples) and the number of search index files (it depends on when the last
