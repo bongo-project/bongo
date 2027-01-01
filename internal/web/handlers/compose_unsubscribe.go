@@ -57,6 +57,7 @@ func (h *ComposeHandler) UnsubscribeMailto(w http.ResponseWriter, r *http.Reques
 	body := mailtoBody(target.Body)
 
 	fromOpts, fromSel := h.buildFromPickerOptions(userID, email)
+	r = r.WithContext(templates.WithComposeSignature(r.Context(), h.signatureBody(userID)))
 	if r.Header.Get("HX-Request") == "true" {
 		templ.Handler(templates.ComposePage("new", to, "", "", subject, body, "", 0, fromOpts, fromSel, "", h.selfCardOption(userID, false))).ServeHTTP(w, r)
 		return

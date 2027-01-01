@@ -140,8 +140,8 @@ func TestEditDraftRichReopensAsHTML(t *testing.T) {
 	}
 	body := w.Body.String()
 	// templ HTML-escapes the x-data quotes, so match the escaped form.
-	if !strings.Contains(body, "&#34;bodyMode&#34;:&#34;rich&#34;") {
-		t.Fatal("rich draft should reopen in rich mode (bodyMode rich)")
+	if !strings.Contains(body, "composeBody(&#34;rich&#34;)") {
+		t.Fatal("rich draft should reopen in rich mode ")
 	}
 	if !strings.Contains(body, "data-initial-html") {
 		t.Fatal("rich draft should seed the editor via data-initial-html")
@@ -165,7 +165,7 @@ func TestEditDraftPlainReopensAsText(t *testing.T) {
 		t.Fatalf("EditDraft: want 200, got %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "&#34;bodyMode&#34;:&#34;plain&#34;") {
+	if !strings.Contains(body, "composeBody(&#34;plain&#34;)") {
 		t.Fatal("plain draft should reopen in plain mode")
 	}
 	if !strings.Contains(body, "just plain text") {
