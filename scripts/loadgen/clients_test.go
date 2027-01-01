@@ -457,7 +457,8 @@ func readFile(t *testing.T, path string) string {
 func TestClientsAuthFailureOutputHasNoSecrets(t *testing.T) {
 	e := newClientsEnv(t, 2, "plain", func(o *clientsOptions) {
 		o.IMAPIdle, o.IMAPActive, o.DAV = 1, 1, 1
-		o.Duration = time.Second
+		// Long enough for three refusals with backoff on a loaded machine.
+		o.Duration = 5 * time.Second
 	})
 	// The servers hold different passwords from the state file, so every
 	// login is refused: valid input to the negative path.

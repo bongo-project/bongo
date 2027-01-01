@@ -55,7 +55,14 @@ jobs:
       # Explicit timeout: internal/web/handlers alone takes minutes under -race
       # and a standard runner is 2-4x slower than a dev machine, so Go's default
       # 10 minutes is too close.
-      - run: go test -race -cover -timeout 20m ./...
+      # The load test tool has its own workflow (loadgen.yml), which runs when
+      # the tool changes. It is still built, linted and scanned here.
+      - name: go test
+        shell: bash
+        run: |
+          pkgs=$(go list ./... | grep -v '/scripts/loadgen$')
+          go vet ./scripts/loadgen
+          go test -race -cover -timeout 20m $pkgs
 
   security:
     runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
