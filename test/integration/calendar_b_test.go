@@ -38,8 +38,9 @@ func TestWeekDayViews(t *testing.T) {
 	resp.Body.Close()
 
 	// Test week view.
-	_, week := now.ISOWeek()
-	resp, err = client.Get(baseURL + fmt.Sprintf("/calendar/week/%d/%d", now.Year(), week))
+	// The ISO year differs from the calendar year around 1 January.
+	isoYear, week := now.ISOWeek()
+	resp, err = client.Get(baseURL + fmt.Sprintf("/calendar/week/%d/%d", isoYear, week))
 	if err != nil {
 		t.Fatalf("GET /calendar/week: %v", err)
 	}
