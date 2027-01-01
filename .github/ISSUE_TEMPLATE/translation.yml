@@ -1,0 +1,21 @@
+name: Translation
+description: A wrong or awkward text, or a new language
+labels: [translation]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: The text, and where you see it
+      description: For a new language, say so here and whether you can review it.
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: What it should say

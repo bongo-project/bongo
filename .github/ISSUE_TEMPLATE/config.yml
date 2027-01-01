@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/bongo-project/bongo/security/advisories/new
+    about: Report it privately. Do not open a public issue.
+  - name: Documentation
+    url: https://bongo-project.org/docs/
+    about: Installing, configuring, backup and restore, and the user features.
