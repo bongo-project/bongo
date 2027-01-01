@@ -100,8 +100,8 @@ func TestDockerBuilderMatchesGoDirective(t *testing.T) {
 // TestComposeImageTag keeps the deploy template on the release it ships with.
 func TestComposeImageTag(t *testing.T) {
 	compose := readRepoFile(t, "deploy/docker-compose.yml")
-	if !strings.Contains(compose, "image: ghcr.io/bongo-project/bongo:0.23.4\n") {
-		t.Error("deploy/docker-compose.yml does not use ghcr.io/bongo-project/bongo:0.23.4")
+	if !strings.Contains(compose, "image: ghcr.io/bongo-project/bongo:1.0.0\n") {
+		t.Error("deploy/docker-compose.yml does not use ghcr.io/bongo-project/bongo:1.0.0")
 	}
 }
 

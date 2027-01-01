@@ -8,10 +8,11 @@ Bongo is a reimplementation in Go of the [Bongo project](https://bongo-project.o
 a mail and calendar server from the Hula and Novell days. The server binary is
 `bongo` and the import tool is `bongo-import`.
 
-**Status:** pre-1.0. A single-node deployment runs in production and has had
-several security reviews (see [SECURITY.md](SECURITY.md)). Multi-node clustering
-is implemented but less tested; the `edge` and `agent` roles are incomplete.
-Only the latest release receives fixes.
+**Status:** stable since 1.0.0 for a single server, which runs in production and
+has had several security reviews by the project (see [SECURITY.md](SECURITY.md)).
+What stays the same during 1.x, how upgrades work and how long a release gets
+fixes is in the [compatibility policy](docs/compatibility.md). Multi-node
+clustering is experimental until 2.0; the `edge` and `agent` roles are incomplete.
 
 - **Protocols:** SMTP (25/587/465), IMAP (143/993), POP3 (110/995), CalDAV/CardDAV,
   plus client autoconfig (Thunderbird/Outlook/Apple).

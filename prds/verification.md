@@ -1,4 +1,27 @@
-# Verification: v0.20 and v0.21
+# Verification: final check for 1.0
+
+PRD: `prds/active/prd-1.0-criteria.md`, every story, under #365. Done 2026-12-31 on
+`89691924` by five independent reviews (features, compatibility and upgrades,
+reliability and data safety, performance and storage, documents and release) and the
+full test suites, then again on the fixes. The findings and what became of each are in
+section 8.4 of the PRD.
+
+| Area | Result |
+|------|--------|
+| Security | No vulnerability found. The outside review stays open and does not block 1.0 (decision 10) |
+| Data safety | One bug: `bongo restore user` skipped messages with attachments. Fixed in v0.23.4 |
+| Search | Two bugs: text lost after an IMAP flag change, and lost index writes never repaired. Fixed in v0.23.4 |
+| Compatibility | Config keys, command flags and routes are pinned by tests; config files of v0.17.0 load; the upgrade from v0.17.0 is tested in CI |
+| Configuration | Every key that can hold a wrong value is refused at load |
+| Load | Final test on v0.23.2 accepted (decision 18): `docs/design/load-test-results-v0.23.2.md` |
+| Production | v0.23.4 on the operator's server since 2026-12-31: 11 seconds of downtime including the index rebuild; login, sending, delivery, IMAP, CalDAV and CardDAV checked after it; the web search finds words in the text of older messages, which confirms the rebuild. Outgoing mail passes DKIM, SPF and DMARC at Gmail |
+
+**Not covered.** `bongo restore user` was not run on production, only in the tests.
+The benchmark's two runs do not agree within 10% on every figure (decision 20). The
+Spanish and French reviews by native speakers are open (decision 17). The low
+findings accepted for 1.0 are listed in section 8.4.
+
+# Earlier report: v0.20 and v0.21
 
 PRD: `prds/active/prd-1.0-criteria.md`, the stories shipped in v0.20 and v0.21 (US-A1,
 US-P2, US-P3, US-P5, US-R1 to US-R4, US-C1 to US-C4), plus a check of every open criterion
