@@ -7,7 +7,7 @@ import (
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
-templ SettingsPage(prefs *bongov1.UserPreferences, email string, flash string, fwd ForwardView) {
+templ SettingsPage(prefs *bongov1.UserPreferences, email string, name string, flash string, fwd ForwardView) {
 	@LayoutWithContent(t(ctx, "settings.settings"), email) {
 		<aside class="sidebar" id="sidebar" x-bind:class="{'open': sidebarOpen}">
 			@SettingsSidebar("settings")
@@ -114,6 +114,13 @@ templ SettingsPage(prefs *bongov1.UserPreferences, email string, flash string, f
 							<h2 class="settings-section-title">{ t(ctx, "settings.composition") }</h2>
 							<p class="settings-section-desc">{ t(ctx, "settings.compositionDesc") }</p>
 							<div class="settings-card">
+								<div class="settings-row">
+									<div class="settings-row-label">
+										<label class="settings-row-title" for="display_name">{ t(ctx, "settings.displayName") }</label>
+										<div class="settings-row-desc">{ t(ctx, "settings.displayNameDesc") }</div>
+									</div>
+									<input type="text" name="display_name" id="display_name" class="settings-input" maxlength="100" autocomplete="name" value={ name }/>
+								</div>
 								<div class="settings-row">
 									<div class="settings-row-label">
 										<div class="settings-row-title">{ t(ctx, "settings.defaultReply") }</div>

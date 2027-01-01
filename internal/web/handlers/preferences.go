@@ -3,15 +3,17 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"html"
+	"log/slog"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/a-h/templ"
 
 	"github.com/bongo-project/bongo/internal/i18n"
+	"github.com/bongo-project/bongo/internal/mimesafe"
 	"github.com/bongo-project/bongo/internal/store"
 	"github.com/bongo-project/bongo/internal/web/middleware"
 	"github.com/bongo-project/bongo/internal/web/sanitize"
@@ -19,23 +21,54 @@ import (
 	bongov1 "github.com/bongo-project/bongo/proto/bongo/v1"
 )
 
-// htmlTagRe matches any HTML tag for stripping in plainTextFromHTML.
-var htmlTagRe = regexp.MustCompile(`<[^>]+>`)
-
-// plainTextFromHTML strips all HTML tags from sanitized HTML, unescapes HTML
-// entities, and collapses whitespace to a single space. The input must already
-// have been sanitized (via sanitize.Compose) so that <script> element content
-// has been removed before this function is called.
+// plainTextFromHTML returns the text of sanitized HTML with its line breaks. It
+// is the text/plain copy of a rich message: a copy that differs from the HTML
+// reads badly and counts against the message in spam filters.
 func plainTextFromHTML(sanitizedHTML string) string {
-	stripped := htmlTagRe.ReplaceAllString(sanitizedHTML, " ")
-	unescaped := html.UnescapeString(stripped)
-	return strings.Join(strings.Fields(unescaped), " ")
+	return strings.TrimSpace(strings.ReplaceAll(mimesafe.HTMLToText(sanitizedHTML), "\u00a0", " "))
 }
 
 // PreferencesHandler handles user preference endpoints.
 type PreferencesHandler struct {
 	prefs     *store.PreferenceStore
 	forwarder *ForwardVerifier
+	pebble    *store.PebbleStore
+	applier   store.RaftApplier
+}
+
+// SetProfiles gives access to the user profile, which holds the name that the
+// user's mail is sent under.
+func (h *PreferencesHandler) SetProfiles(ps *store.PebbleStore, applier store.RaftApplier) {
+	h.pebble, h.applier = ps, applier
+}
+
+// maxDisplayNameLen is the longest name, in characters, a user can set.
+const maxDisplayNameLen = 100
+
+// cleanDisplayName returns name as it is stored, and whether it is allowed. A
+// name must not look like an address, or hold characters that are invisible or
+// change the direction of the text: mail programs show it beside the address.
+func cleanDisplayName(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	bad := func(r rune) bool { return r == '@' || r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf) }
+	return name, utf8.RuneCountInString(name) <= maxDisplayNameLen && !strings.ContainsFunc(name, bad)
+}
+
+// saveDisplayName stores the user's own name in the profile.
+func (h *PreferencesHandler) saveDisplayName(userID, name string) error {
+	if h.pebble == nil || h.applier == nil {
+		return errors.New("no profile store")
+	}
+	defer lockUser(userID)()
+	profile, err := store.LoadUserProfile(h.pebble, userID)
+	if err != nil {
+		return err
+	}
+	if profile.DisplayName == name {
+		return nil
+	}
+	profile.DisplayName = name
+	return saveUserProfile(h.applier, userID, profile)
 }
 
 // SetForwardVerifier injects the forwarding-target verifier. Without it the
@@ -58,7 +91,17 @@ func (h *PreferencesHandler) ShowSettings(w http.ResponseWriter, r *http.Request
 		fwd.Targets = h.forwarder.View(userID)
 		fwd.Error = knownError(r, nil, forwardErrorIDs...)
 	}
-	templ.Handler(templates.SettingsPage(prefs, email, flash, fwd)).ServeHTTP(w, r)
+	name := ""
+	if h.pebble != nil {
+		profile, err := store.LoadUserProfile(h.pebble, userID)
+		if err != nil {
+			// An empty field would clear the name on the next save.
+			http.Error(w, "Failed to load profile", http.StatusInternalServerError)
+			return
+		}
+		name = profile.DisplayName
+	}
+	templ.Handler(templates.SettingsPage(prefs, email, name, flash, fwd)).ServeHTTP(w, r)
 }
 
 // SaveSettings processes the settings form.
@@ -212,6 +255,21 @@ func (h *PreferencesHandler) SaveSettings(w http.ResponseWriter, r *http.Request
 		// Default to keeping a copy when no forwarding address is set.
 		if fwdAddr == "" {
 			prefs.ForwardKeepCopy = true
+		}
+	}
+
+	// The name is in the profile, not in the preferences: two writes. Saving the
+	// form again repairs a failure between them.
+	if r.Form.Has("display_name") {
+		name, ok := cleanDisplayName(r.FormValue("display_name"))
+		if !ok {
+			fwdError(w, r, "settings.errDisplayName", http.StatusBadRequest)
+			return
+		}
+		if err := h.saveDisplayName(userID, name); err != nil {
+			slog.Error("settings: display name not saved", "user_id", userID, "error", err)
+			http.Error(w, "Failed to save profile", http.StatusInternalServerError)
+			return
 		}
 	}
 

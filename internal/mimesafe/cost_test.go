@@ -118,7 +118,7 @@ func TestHTMLToText(t *testing.T) {
 		{"only markup", "<p><br></p>", ""},
 	}
 	for _, tt := range tests {
-		if got := htmlToText(tt.html); got != tt.want {
+		if got := HTMLToText(tt.html); got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
 	}

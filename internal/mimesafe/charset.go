@@ -68,14 +68,14 @@ func parseFull(raw []byte) (env *enmime.Envelope, reparsed bool, err error) {
 }
 
 // buildEnvelope collects the text, HTML and attachments of parsed parts. The text
-// of a message with only HTML comes from htmlToText, not from enmime's conversion.
+// of a message with only HTML comes from HTMLToText, not from enmime's conversion.
 func buildEnvelope(root *enmime.Part) (*enmime.Envelope, error) {
 	env, err := trustingParser.EnvelopeFromPart(root)
 	if err != nil {
 		return nil, fmt.Errorf("mimesafe: build envelope: %w", err)
 	}
 	if env.Text == "" && env.HTML != "" {
-		env.Text = htmlToText(env.HTML)
+		env.Text = HTMLToText(env.HTML)
 	}
 	if err := env.GatherNestedErrors(); err != nil {
 		return nil, fmt.Errorf("mimesafe: gather part errors: %w", err)

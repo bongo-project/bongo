@@ -3376,16 +3376,7 @@ func (h *AdminHandler) loadProfile(userID string) (*bongov1.UserProfile, error) 
 }
 
 func (h *AdminHandler) saveProfile(userID string, profile *bongov1.UserProfile) error {
-	data, err := proto.Marshal(profile)
-	if err != nil {
-		return err
-	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   []byte(fmt.Sprintf("/user/%s/profile", userID)),
-		Value: data,
-	}
-	return h.applier.ApplyCommand(cmd, 5*time.Second)
+	return saveUserProfile(h.applier, userID, profile)
 }
 
 func (h *AdminHandler) updateProfileFields(userID string, isAdmin, disabled bool, quotaStr, displayName string) {

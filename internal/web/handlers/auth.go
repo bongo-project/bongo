@@ -425,16 +425,7 @@ func (h *AuthHandler) saveProfile(userID string, profile *bongov1.UserProfile) e
 	if h.raft == nil {
 		return errors.New("no raft applier")
 	}
-	data, err := proto.Marshal(profile)
-	if err != nil {
-		return fmt.Errorf("marshaling profile: %w", err)
-	}
-	cmd := &bongov1.RaftCommand{
-		Op:    bongov1.Op_OP_PUT,
-		Key:   []byte(fmt.Sprintf("/user/%s/profile", userID)),
-		Value: data,
-	}
-	if err := h.raft.ApplyCommand(cmd, 5*time.Second); err != nil {
+	if err := saveUserProfile(h.raft, userID, profile); err != nil {
 		return fmt.Errorf("applying profile: %w", err)
 	}
 	return nil

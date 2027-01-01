@@ -553,6 +553,12 @@ func (h *SecurityHandler) loadProfile(userID string) (*bongov1.UserProfile, erro
 }
 
 func (h *SecurityHandler) saveProfile(userID string, profile *bongov1.UserProfile) error {
+	return saveUserProfile(h.applier, userID, profile)
+}
+
+// saveUserProfile writes the whole profile through Raft. A caller that read it
+// first must hold lockUser over both.
+func saveUserProfile(applier store.RaftApplier, userID string, profile *bongov1.UserProfile) error {
 	data, err := proto.Marshal(profile)
 	if err != nil {
 		return fmt.Errorf("marshaling profile: %w", err)
@@ -562,7 +568,7 @@ func (h *SecurityHandler) saveProfile(userID string, profile *bongov1.UserProfil
 		Key:   []byte(fmt.Sprintf("/user/%s/profile", userID)),
 		Value: data,
 	}
-	return h.applier.ApplyCommand(cmd, 5*time.Second)
+	return applier.ApplyCommand(cmd, 5*time.Second)
 }
 
 func (h *SecurityHandler) setTOTPPendingCookie(w http.ResponseWriter, secret, userID, epoch string) {

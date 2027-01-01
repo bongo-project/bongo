@@ -20,7 +20,7 @@ func settingsPages(t *testing.T) map[string]string {
 	prefs := &bongov1.UserPreferences{InfiniteScroll: true, ForwardKeepCopy: true}
 	return map[string]string{
 		"tags":     renderToString(t, TagSettingsPage(TagSettingsData{Email: "a@b.c"})),
-		"settings": renderToString(t, SettingsPage(prefs, "a@b.c", "", ForwardView{})),
+		"settings": renderToString(t, SettingsPage(prefs, "a@b.c", "", "", ForwardView{})),
 		"security": renderToString(t, SecuritySettings(false, "a@b.c", "", AppPasswordView{})),
 	}
 }

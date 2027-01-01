@@ -744,11 +744,12 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 	// fromAddr (not email) is used as the From header so DKIM signing via the
 	// registry (which keys on the From-header domain) automatically uses the
 	// correct d= value without any additional signing code.
+	fromHeader := h.fromHeader(firstNonEmpty(sharedID, userID), fromAddr)
 	bodyMode := r.FormValue("body_mode")
 	var rawMsg []byte
 	if bodyMode == "rich" {
 		var buildErr error
-		rawMsg, _, buildErr = h.buildRichMessage(fromAddr, to, cc, subject, body, userID, messageID, inReplyTo, references, attachmentFiles, true)
+		rawMsg, _, buildErr = h.buildRichMessage(fromHeader, to, cc, subject, body, userID, messageID, inReplyTo, references, attachmentFiles, true)
 		if buildErr != nil {
 			// Reject before any user-visible writes (blob store, Sent copy, enqueue),
 			// mirroring the attachment-size rejection above.
@@ -764,7 +765,7 @@ func (h *ComposeHandler) Send(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		rawMsg = buildRFC5322WithAttachments(fromAddr, to, cc, subject, body, messageID, inReplyTo, references, attachmentFiles)
+		rawMsg = buildRFC5322WithAttachments(fromHeader, to, cc, subject, body, messageID, inReplyTo, references, attachmentFiles)
 	}
 
 	// rawMsg is what every recipient receives and never names Bcc. The sender's
@@ -1812,6 +1813,24 @@ func (h *ComposeHandler) signatureHTML(userID string) string {
 		return ""
 	}
 	return "<div>" + up.SignatureHtml + "</div>"
+}
+
+// fromHeader returns the From header for address with the display name of the
+// account it belongs to, as other mail programs write it. An account without a
+// name, or whose name is an address, sends the bare address.
+func (h *ComposeHandler) fromHeader(accountID, address string) string {
+	if h.pebble == nil {
+		return address
+	}
+	p, err := store.LoadUserProfile(h.pebble, accountID)
+	if err != nil || p == nil {
+		return address
+	}
+	name := strings.TrimSpace(mail.SanitizeHeaderValue(p.DisplayName))
+	if name == "" || strings.Contains(name, "@") {
+		return address
+	}
+	return (&netmail.Address{Name: name, Address: address}).String()
 }
 
 // buildRichMessage constructs a multipart/alternative (or multipart/related /

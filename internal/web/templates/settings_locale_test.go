@@ -55,7 +55,7 @@ func TestSettingsLanguageSelector(t *testing.T) {
 			prefs := store.DefaultPreferences()
 			prefs.Locale = tc.stored
 			var buf bytes.Buffer
-			if err := SettingsPage(prefs, "u@example.com", "", ForwardView{}).Render(ctx, &buf); err != nil {
+			if err := SettingsPage(prefs, "u@example.com", "", "", ForwardView{}).Render(ctx, &buf); err != nil {
 				t.Fatal(err)
 			}
 			opts := localeOptions(t, buf.String())
@@ -95,7 +95,7 @@ func TestSettingsPageRendersBrazilianPortuguese(t *testing.T) {
 	ctx, _ := csrfRenderCtx(t)
 	ctx = middleware.WithLocale(ctx, "pt-BR")
 	var buf bytes.Buffer
-	if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", ForwardView{}).Render(ctx, &buf); err != nil {
+	if err := SettingsPage(store.DefaultPreferences(), "u@example.com", "", "", ForwardView{}).Render(ctx, &buf); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
