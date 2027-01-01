@@ -1,0 +1,40 @@
+name: Load test tool
+
+# The tests of scripts/loadgen. They run only when the tool, the Go
+# dependencies or this file change, so a timing problem in the tool cannot hold
+# up a server change or a release. Some of them start a real server, and a
+# server change does not start this workflow: run it by hand before building a
+# load test bundle (docs/load-testing.md).
+# Path-filtered like deploy.yml, so do not make it a required status check.
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/loadgen/**
+      - go.mod
+      - go.sum
+      - .github/workflows/loadgen.yml
+  pull_request:
+    paths:
+      - scripts/loadgen/**
+      - go.mod
+      - go.sum
+      - .github/workflows/loadgen.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  loadgen:
+    runs-on: ${{ vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -cover -timeout 20m ./scripts/loadgen

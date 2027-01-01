@@ -33,6 +33,10 @@ are not headline figures.
 
 ### Running from the bundle
 
+Before building a bundle, run the workflow "Load test tool" by hand on GitHub, or
+`go test -race ./scripts/loadgen`. CI runs the tool's tests only when the tool or
+the Go dependencies change, so a server change can break the tool unnoticed.
+
 `make loadtest-bundle VERSION=vX.Y.Z` builds
 `dist/bongo-loadtest-vX.Y.Z-linux-amd64.zip` (`ARCH=arm64` for arm64). It holds
 the release binary from that tag's published zip, checked against its
