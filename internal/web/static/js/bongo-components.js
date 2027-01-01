@@ -2247,6 +2247,47 @@ document.addEventListener('alpine:init', () => {
     }
   }));
 
+  // Body of the compose form: the rich or the plain editor. Only the one in use is
+  // in the DOM (x-if), and Alpine builds it from its <template> on every switch.
+  // switchMode therefore writes the text into the other template first; without
+  // that, what was typed is lost.
+  //
+  // data-signature is the plain signature block. The server adds the signature to
+  // a rich message when it is sent, so it is in the plain text only.
+  Alpine.data('composeBody', (initialMode) => ({
+    bodyMode: initialMode,
+    // The text and the HTML of the last switch. An editor left unchanged gives
+    // the other one back exactly, with its formatting.
+    lastText: null,
+    lastHTML: null,
+
+    switchMode(mode) {
+      if (mode === this.bodyMode) return;
+      var RE = window.RichEditor;
+      var signature = this.$root.dataset.signature || '';
+      var template = this.$root.querySelector('template[data-body-template="' + mode + '"]').content;
+      if (mode === 'plain') {
+        var source = this.$root.querySelector('[data-source]');
+        var editor = this.$root.querySelector('[data-editor]');
+        // The HTML view is a visible textarea; the editor is then out of date.
+        var html = source.style.display !== 'none' ? RE.canonicalHTML(source.value) : editor.innerHTML;
+        if (this.lastHTML === null || html !== this.lastHTML) {
+          this.lastText = RE.withSignature(RE.htmlToText(html), signature);
+          this.lastHTML = html;
+        }
+        template.querySelector('textarea').textContent = this.lastText;
+      } else {
+        var text = this.$root.querySelector('textarea[name="body"]').value;
+        if (this.lastText === null || text !== this.lastText) {
+          this.lastHTML = RE.canonicalHTML(RE.textToHTML(RE.withoutSignature(text, signature)));
+          this.lastText = text;
+        }
+        template.querySelector('[data-field-name]').dataset.initialHtml = this.lastHTML;
+      }
+      this.bodyMode = mode;
+    }
+  }));
+
   // Rich-text editor component. Expects the following structure inside the x-data root:
   //   [data-editor]       — contenteditable div for visual editing
   //   [data-source]       — <textarea> for raw HTML source view
@@ -2264,12 +2305,14 @@ document.addEventListener('alpine:init', () => {
   Alpine.data('richEditor', () => ({
     isSourceMode: false,
 
+    // The lookups start at $root: in a click handler $el is the button.
+
     _editor() {
-      return this.$el.querySelector('[data-editor]');
+      return this.$root.querySelector('[data-editor]');
     },
 
     _source() {
-      return this.$el.querySelector('[data-source]');
+      return this.$root.querySelector('[data-source]');
     },
 
     // _hidden locates the hidden input whose value is submitted with the form.
@@ -2279,8 +2322,8 @@ document.addEventListener('alpine:init', () => {
     // it can be unit-tested independently.
     _hidden() {
       var RE = window.RichEditor;
-      var name = RE ? RE.resolveFieldName(this.$el.dataset) : (this.$el.dataset.fieldName || 'body');
-      return this.$el.querySelector('input[type="hidden"][name="' + name + '"]');
+      var name = RE ? RE.resolveFieldName(this.$root.dataset) : (this.$root.dataset.fieldName || 'body');
+      return this.$root.querySelector('input[type="hidden"][name="' + name + '"]');
     },
 
     _syncHidden() {
@@ -2301,7 +2344,7 @@ document.addEventListener('alpine:init', () => {
         // data-initial-body is set by the template from the server-supplied body string.
         // innerText is used so plain-text newlines become visual line breaks and any
         // HTML characters in the server value are safely displayed, not parsed as markup.
-        var initial = this.$el.dataset.initialBody;
+        var initial = this.$root.dataset.initialBody;
         if (initial) {
           var editor = this._editor();
           if (editor) editor.innerText = initial;
@@ -2310,7 +2353,7 @@ document.addEventListener('alpine:init', () => {
         // HTML signature). innerHTML is used because the value is already sanitized
         // on the server side (via sanitize.Compose) before being stored.
         // This path takes precedence over data-initial-body when both are set.
-        var initialHtml = this.$el.dataset.initialHtml;
+        var initialHtml = this.$root.dataset.initialHtml;
         if (initialHtml) {
           var editor = this._editor();
           if (editor) editor.innerHTML = initialHtml;
@@ -2319,7 +2362,7 @@ document.addEventListener('alpine:init', () => {
 
         // Sync the hidden field on form submission regardless of which mode the
         // editor is in when the user clicks Send or Save Draft.
-        var form = this.$el.closest('form');
+        var form = this.$root.closest('form');
         if (form) {
           var self = this;
           form.addEventListener('submit', function () { self._syncHidden(); });
@@ -2358,7 +2401,7 @@ document.addEventListener('alpine:init', () => {
 
     // triggerImagePicker clicks the hidden file input to open the OS picker.
     triggerImagePicker() {
-      var input = this.$el.querySelector('[data-img-input]');
+      var input = this.$root.querySelector('[data-img-input]');
       if (input) input.click();
     },
 

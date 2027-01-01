@@ -306,6 +306,7 @@ func (h *ComposeHandler) NewMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	body := h.signatureBody(userID)
 	fromOpts, fromSel := h.buildFromPickerOptions(userID, email)
+	r = r.WithContext(templates.WithComposeSignature(r.Context(), h.signatureBody(userID)))
 
 	if r.Header.Get("HX-Request") == "true" {
 		templ.Handler(templates.ComposePage("new", to, "", "", "", body, "", 0, fromOpts, fromSel, "", h.selfCardOption(userID, false))).ServeHTTP(w, r)
@@ -396,6 +397,7 @@ func (h *ComposeHandler) serveReply(w http.ResponseWriter, r *http.Request, toLi
 	}
 
 	fromOpts, fromSel := h.buildFromPickerOptions(userID, replyEmail)
+	r = r.WithContext(templates.WithComposeSignature(r.Context(), h.signatureBody(userID)))
 
 	if r.Header.Get("HX-Request") == "true" {
 		templ.Handler(templates.ComposePage("reply", replyTo, replyCc, "", subject, body, mailbox, uint32(uid), fromOpts, fromSel, "", h.selfCardOption(userID, false))).ServeHTTP(w, r)
@@ -532,6 +534,7 @@ func (h *ComposeHandler) Forward(w http.ResponseWriter, r *http.Request) {
 
 	_, fwdEmail := middleware.UserFromContext(r.Context())
 	fromOpts, fromSel := h.buildFromPickerOptions(userID, fwdEmail)
+	r = r.WithContext(templates.WithComposeSignature(r.Context(), h.signatureBody(userID)))
 
 	if r.Header.Get("HX-Request") == "true" {
 		templ.Handler(templates.ComposePage("forward", "", "", "", subject, body, mailbox, uint32(uid), fromOpts, fromSel, "", h.selfCardOption(userID, false))).ServeHTTP(w, r)
@@ -1459,6 +1462,7 @@ func (h *ComposeHandler) EditDraft(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fromOpts, fromSel := h.buildFromPickerOptions(userID, email)
+	r = r.WithContext(templates.WithComposeSignature(r.Context(), h.signatureBody(userID)))
 
 	if r.Header.Get("HX-Request") == "true" {
 		templ.Handler(templates.ComposePage("draft", to, cc, bcc, subject, plainBody, mailbox, uint32(uid), fromOpts, fromSel, htmlBody, h.selfCardOption(userID, attachSelf))).ServeHTTP(w, r)
